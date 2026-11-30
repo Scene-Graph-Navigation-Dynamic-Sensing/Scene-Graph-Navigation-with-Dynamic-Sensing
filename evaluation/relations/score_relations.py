@@ -187,8 +187,8 @@ def main():
                          f"{100 * c['correct'] / max(c['n'], 1):.0f}% |")
     if has_extra:
         lines += ["", "Voxel recall counts only pairs whose subject is an object (3DSSG also has wall attached to "
-                  "floor, ceiling attached to wall, ...). 3DSSG does not list every 'higher than' pair, so the "
-                  "precision of 'above' is a lower bound."]
+                  "floor, ceiling attached to wall, ...). 3DSSG does not list every 'higher than' or 'leaning "
+                  "against' pair, so the precision of 'above' and 'leaning against' is a lower bound."]
     lines += ["", "RA top-1 / top-3 are over co-visible pairs: its best (or top three) of the 20 predicates is the GT one.",
               "", "## Where the two disagree (first 25)", ""] + [f"- {e}" for e in examples]
     out = args.root / f"report_{args.model}.md"

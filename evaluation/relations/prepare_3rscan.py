@@ -131,7 +131,12 @@ def main():
                     z.extractall(seq)
             info = read_info(seq)
 
-        ply = PlyData.read(str(sdir / "labels.instances.annotated.v2.ply"))
+        try:
+            ply = PlyData.read(str(sdir / "labels.instances.annotated.v2.ply"))
+        except Exception as e:   # one scan's mesh file is not a PLY (a broken download)
+            log.warning("[%d/%d] %s: mesh unreadable (%s); skipped, its relations stay as they were",
+                        si + 1, len(chosen), scan, e)
+            continue
         v = ply["vertex"]
         xyz = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
         vid = np.asarray(v["objectId"], np.int64)
@@ -221,19 +226,23 @@ def main():
                               stand_floor_threshold=sg["stand_floor_threshold"],
                               alpha_shape_overleaf_rate_threshold=sg["alpha_shape_overleaf_rate_threshold"],
                               support_max_gap_m=sg["support_max_gap_m"])
-        # a detected wall is scored as the GT wall instance most of its points lie on
+        # A detected wall is scored as the GT wall instance next to the subject: one plane can span
+        # several GT wall instances (a long wall split by a corner or a door), so the instance is taken
+        # where the edge touches it, from the GT wall surface within 0.3 m of the subject.
         from scipy.spatial import cKDTree
-        wall_gt = {}
-        if graph.walls:
-            _, nearest = cKDTree(dense).query(np.vstack([w["points"] for w in graph.walls]))
-            start = 0
-            for w in graph.walls:
-                ids_here = dense_id[nearest[start:start + len(w["points"])]]
-                start += len(w["points"])
-                walls_here = ids_here[np.isin(ids_here, [i for i, l in labels.items() if l == "wall"])]
-                if len(walls_here):
-                    wall_gt[w["id"]] = str(np.bincount(walls_here).argmax())
-        vox_extra = [[e["subject"], e["predicate"], wall_gt.get(e["object"], e["object"])]
+        gt_walls = np.isin(dense_id, [i for i, l in labels.items() if l == "wall"])
+        wall_tree = cKDTree(dense[gt_walls]) if gt_walls.any() else None
+        wall_ids = dense_id[gt_walls]
+
+        def gt_wall(subject):
+            if wall_tree is None or subject not in points_by_id:
+                return None
+            d, j = wall_tree.query(points_by_id[subject], distance_upper_bound=0.3)
+            near = wall_ids[j[np.isfinite(d)]]
+            return str(np.bincount(near).argmax()) if len(near) else None
+
+        vox_extra = [[e["subject"], e["predicate"],
+                      (gt_wall(e["subject"]) or e["object"]) if e["object"].startswith("wall_") else e["object"]]
                      for e in graph.relations]
 
         gt = [[str(s), str(o), p] for s, o, _, p in rel[scan]["relationships"]]
