@@ -27,7 +27,10 @@ attached to
            lowest point is above `stand_floor_threshold` (DoVSG's "unseen
            legs" case). The object is attached to the wall or object that the
            largest share of its points lies within `contact_m` of, if that
-           share is at least `attach_min_contact`. A picture on a wall has
+           share is at least `attach_min_contact`, and that anchor reaches at
+           least the object's mid-height (so it holds the object from the
+           side or above, not from below: a pillow left "support unknown" on
+           a bed is not attached to the bed). A picture on a wall has
            nearly all its points at the wall; a table pushed against a wall
            has only its back edge there. "hanging on" is not separated from
            "attached to": geometry cannot tell them apart, a semantic model
@@ -182,6 +185,8 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
             descendants.setdefault(anc, set()).add(cid)
 
     trees = {w["id"]: _tree(w["points"]) for w in walls if len(w["points"])}
+    top_z = {w["id"]: float(np.percentile(np.asarray(w["points"])[:, 2], 95)) for w in walls if len(w["points"])}
+    top_z.update({cid: mapping[cid]["upper_z"] for cid in ids})
     for cid in ids:
         if len(points_by_id[cid]):
             trees[cid] = _tree(points_by_id[cid])
@@ -208,7 +213,10 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
         unsupported = relation is None or (parent == root_id and info["lower_z"] >= stand_floor_threshold)
         if unsupported:
             best, best_share = None, 0.0
+            mid_z = 0.5 * (info["base_z"] + info["upper_z"])
             for b in near_candidates(a):
+                if top_z.get(b, np.inf) < mid_z:   # it would hold the object from below: a support miss
+                    continue
                 share = _contact_share(points, trees[b], contact_m)
                 if share > best_share:
                     best, best_share = b, share

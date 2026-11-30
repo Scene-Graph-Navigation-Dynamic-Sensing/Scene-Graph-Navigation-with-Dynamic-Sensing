@@ -99,3 +99,11 @@ def test_upright_cabinet_by_a_wall_is_not_leaning():
     cabinet = _box([0.02, 1.0, 0.0], [0.5, 1.6, 1.8], rng, 3000)
     _, edges = _run({"cabinet_0": cabinet}, {"cabinet_0": (ROOT, "on")}, [_wall_points(rng)])
     assert not any(p == "leaning against" for _, p, _ in edges)
+
+
+def test_pillow_left_unsupported_on_a_bed_is_not_attached_to_it():
+    rng = np.random.default_rng(6)
+    bed = _box([1.0, 1.0, 0.0], [3.0, 2.6, 0.5], rng, 4000)
+    pillow = _box([1.2, 1.2, 0.48], [1.7, 1.6, 0.63], rng)         # touches the bed only from below
+    _, edges = _run({"bed_0": bed, "pillow_0": pillow}, {"bed_0": (ROOT, "on"), "pillow_0": (ROOT, None)})
+    assert not any(p == "attached to" for _, p, _ in edges)
