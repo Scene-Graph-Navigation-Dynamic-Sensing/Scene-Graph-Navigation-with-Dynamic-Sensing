@@ -128,7 +128,10 @@ def main():
                 continue
             b = B[p]
             b["n"] += 1
-            b["vox_n"] += p == "part of" or "voxel_extra" in meta   # Voxel column: scans that have the edges
+            # Voxel column: scans that have the edges, and only pairs an object rule can give (3DSSG also
+            # has "wall attached to floor", "ceiling attached to wall", ...)
+            structural = lab.get(s) in STRUCT_NOT_FLOOR or lab.get(s) == "floor"
+            b["vox_n"] += not structural and (p == "part of" or "voxel_extra" in meta)
             sc_n = Pc.get((canon(s), canon(o)))
             if sc_n is not None:
                 sc = sc_n[0]
@@ -136,7 +139,9 @@ def main():
                 top = np.argsort(-sc)
                 b["ra_top1"] += vocab[top[0]] == SEM[p]
                 b["ra_top3"] += SEM[p] in [vocab[i] for i in top[:3]]
-            if p == "part of":
+            if structural:
+                pass
+            elif p == "part of":
                 b["vox"] += vox.get(s, (None, None)) == (canon(o), "belong")
             elif p in GEO_EXTRA:
                 b["vox"] += (s, o, GEO_EXTRA[p]) in extra
@@ -170,7 +175,7 @@ def main():
         cv = max(b["covered"], 1)
         geo = p == "part of" or (p in GEO_EXTRA and has_extra)
         lines.append(f"| {p} | {b['n']} | {100 * b['covered'] / b['n']:.0f}% | {100 * b['ra_top1'] / cv:.0f}% | "
-                     f"{100 * b['ra_top3'] / cv:.0f}% | " + (f"{100 * b['vox'] / max(b['vox_n'], 1):.0f}%" if geo else "n/a") + " |")
+                     f"{100 * b['ra_top3'] / cv:.0f}% | " + (f"{100 * b['vox'] / max(b['vox_n'], 1):.0f}% of {b['vox_n']}" if geo else "n/a") + " |")
     cv = max(tot["covered"], 1)
     lines.append(f"| **all** | {tot['n']} | {100 * tot['covered'] / max(tot['n'], 1):.0f}% | "
                  f"{100 * tot['ra_top1'] / cv:.0f}% | {100 * tot['ra_top3'] / cv:.0f}% | |")
@@ -180,6 +185,10 @@ def main():
         for p, c in sorted(C.items()):
             lines.append(f"| {p} | {c['n']} | {', '.join(sorted(GEO_EXTRA_GT.get(p, [])))} | "
                          f"{100 * c['correct'] / max(c['n'], 1):.0f}% |")
+    if has_extra:
+        lines += ["", "Voxel recall counts only pairs whose subject is an object (3DSSG also has wall attached to "
+                  "floor, ceiling attached to wall, ...). 3DSSG does not list every 'higher than' pair, so the "
+                  "precision of 'above' is a lower bound."]
     lines += ["", "RA top-1 / top-3 are over co-visible pairs: its best (or top three) of the 20 predicates is the GT one.",
               "", "## Where the two disagree (first 25)", ""] + [f"- {e}" for e in examples]
     out = args.root / f"report_{args.model}.md"

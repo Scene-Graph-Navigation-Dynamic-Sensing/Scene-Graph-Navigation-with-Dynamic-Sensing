@@ -48,6 +48,24 @@ def read_info(seq: Path) -> dict:
     return {"K": K, "W": int(info["m_colorWidth"]), "H": int(info["m_colorHeight"])}
 
 
+def sample_surface(xyz: np.ndarray, vid: np.ndarray, faces: np.ndarray, face_obj: np.ndarray,
+                   per_m2: float = 2500.0, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """The mesh vertices plus points spread over its surface (about one per 2 x 2 cm), each with its
+    object id (a sample takes its face's first vertex's id, as the frames' id images do). The
+    pipeline sees dense voxel surfaces; mesh vertices are sparse where the mesh is flat (a wall is a few
+    big triangles), which hides walls from the plane search and contacts from the contact tests."""
+    rng = np.random.default_rng(seed)
+    tri = xyz[faces]
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    fi = np.repeat(np.arange(len(faces)), rng.poisson(area * per_m2))
+    u, v = rng.random(len(fi)), rng.random(len(fi))
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    t = tri[fi]
+    pts = t[:, 0] + u[:, None] * (t[:, 1] - t[:, 0]) + v[:, None] * (t[:, 2] - t[:, 0])
+    return np.vstack([xyz, pts]), np.concatenate([vid, face_obj[fi]])
+
+
 def upright_k(c2w: np.ndarray) -> int:
     """Quarter turns (np.rot90 k, counter-clockwise) that put world-down (-z) at the image bottom."""
     d = c2w[:3, :3].T @ np.array([0.0, 0.0, -1.0])        # world-down in camera coords (x right, y down)
@@ -76,7 +94,8 @@ def main():
 
     cfg = yaml.safe_load(open(args.config))
     sg = cfg["scene_graph"]
-    from scene_graph.builder.dovsg_relations import build_scene_graph_dovsg
+    from scene_graph.builder.dovsg_relations import _footprint, build_scene_graph_dovsg
+    from scene_graph.builder.extra_relations import build_extra_relations
 
     rel = {s["scan"]: s for s in json.load(open(SSG / "relationships.json"))["scans"]}
     objs_all = {s["scan"]: {int(o["id"]): o["label"] for o in s["objects"]}
@@ -104,10 +123,13 @@ def main():
             continue
         sdir = scans_dir / scan
         seq = sdir / "sequence"
-        if not (seq / "_info.txt").exists():
-            with zipfile.ZipFile(sdir / "sequence.zip") as z:
-                z.extractall(seq)
-        info = read_info(seq)
+        if old_meta is not None:      # frames exist: the camera is in meta.json, the sequence is not needed
+            info = {"K": np.asarray(old_meta["K"]), "W": old_meta["W"], "H": old_meta["H"]}
+        else:
+            if not (seq / "_info.txt").exists():
+                with zipfile.ZipFile(sdir / "sequence.zip") as z:
+                    z.extractall(seq)
+            info = read_info(seq)
 
         ply = PlyData.read(str(sdir / "labels.instances.annotated.v2.ply"))
         v = ply["vertex"]
@@ -169,8 +191,7 @@ def main():
             alpha_shape_overleaf_rate_threshold=sg["alpha_shape_overleaf_rate_threshold"],
             inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
             support_max_gap_m=sg["support_max_gap_m"], support_max_penetration_m=sg["support_max_penetration_m"],
-            next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"],
-            extra_relations={**(sg.get("extra_relations") or {}), "enabled": True}, scene_points=pts)
+            next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"])
         vox = []
         for cid, node in graph.object_nodes.items():
             if node.parent is None:
@@ -178,14 +199,36 @@ def main():
             parent = "floor" if node.parent.node_id == "floor_0" else node.parent.node_id
             vox.append([cid, parent, node.parent_relation])
         vox_next = [[e["a"], e["b"], "next to"] for e in getattr(graph, "next_to", [])]
-        # extra typed edges; a detected wall is scored as the GT wall instance most of its points lie on
+        # ── extra typed edges, on the dense surface (mesh vertices are too sparse on flat walls) ──
+        # The tree above stays on the vertices, so table A is unchanged.
+        dense, dense_id = sample_surface(xyz, vid, faces, face_obj)
+        dense = dense - np.array([0.0, 0.0, z0])
+        parts = set(sg.get("part_level_classes") or [])
+        points_by_id, mapping = {}, {}
+        for o in inst:
+            p_obj = dense[dense_id == int(o["class_id"])]
+            if len(p_obj) < 20 or o["class_id"] not in graph.object_nodes:
+                continue
+            points_by_id[o["class_id"]] = p_obj
+            if o["class_name"] in parts:
+                continue
+            z = p_obj[:, 2]
+            mapping[o["class_id"]] = {"alpha_shape": _footprint(p_obj, sg["alphashape_alpha"]),
+                                      "lower_z": float(z.min()), "base_z": float(np.percentile(z, 5)),
+                                      "upper_z": float(np.percentile(z, 95))}
+        build_extra_relations(graph, mapping, points_by_id, dense, {**(sg.get("extra_relations") or {}),
+                                                                    "enabled": True},
+                              stand_floor_threshold=sg["stand_floor_threshold"],
+                              alpha_shape_overleaf_rate_threshold=sg["alpha_shape_overleaf_rate_threshold"],
+                              support_max_gap_m=sg["support_max_gap_m"])
+        # a detected wall is scored as the GT wall instance most of its points lie on
         from scipy.spatial import cKDTree
         wall_gt = {}
         if graph.walls:
-            _, nearest = cKDTree(pts).query(np.vstack([w["points"] for w in graph.walls]))
+            _, nearest = cKDTree(dense).query(np.vstack([w["points"] for w in graph.walls]))
             start = 0
             for w in graph.walls:
-                ids_here = vid[nearest[start:start + len(w["points"])]]
+                ids_here = dense_id[nearest[start:start + len(w["points"])]]
                 start += len(w["points"])
                 walls_here = ids_here[np.isin(ids_here, [i for i, l in labels.items() if l == "wall"])]
                 if len(walls_here):
