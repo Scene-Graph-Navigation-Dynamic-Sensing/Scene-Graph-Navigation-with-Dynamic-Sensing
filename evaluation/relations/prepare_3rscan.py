@@ -107,11 +107,13 @@ def main():
     chosen = cand[:args.scans]
     if args.redo_relations:   # exactly the scans prepared before, whose frames and RA predictions exist
         prepared = sorted(d.name for d in args.out.glob("*") if (d / "meta.json").exists())
-        missing = [s for s in prepared if s not in cand]
+        missing = [s for s in prepared if not (scans_dir / s / "labels.instances.annotated.v2.ply").exists()]
         if missing:
             log.warning("%d prepared scan(s) have no data in %s any more; their relations stay as they were: %s",
                         len(missing), scans_dir, missing)
-        chosen = [s for s in prepared if s in cand]
+        # redo needs only the mesh: the frames are done and the camera is in meta.json
+        chosen = [s for s in prepared if s in rel and s in objs_all
+                  and (scans_dir / s / "labels.instances.annotated.v2.ply").exists()]
     log.info("%d candidate scans, using %d", len(cand), len(chosen))
     args.out.mkdir(parents=True, exist_ok=True)
 
