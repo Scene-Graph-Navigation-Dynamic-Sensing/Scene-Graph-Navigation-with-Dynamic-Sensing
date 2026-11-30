@@ -762,7 +762,8 @@ def main():
         if o["indexes"]:
             added.append(o)
             added_rows.append(r)
-    renumber(added, {o["class_id"] for o in memory_objects})
+    from scene_graph.builder.relation_updates import retired_ids
+    renumber(added, {o["class_id"] for o in memory_objects} | retired_ids(memory["scene_graph"]))
     for o, r in zip(added, added_rows):
         r["added_as"] = o["class_id"]
     objects += added
