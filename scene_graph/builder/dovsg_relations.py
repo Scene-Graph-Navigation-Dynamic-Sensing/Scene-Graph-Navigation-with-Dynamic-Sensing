@@ -192,6 +192,7 @@ def build_scene_graph_dovsg(
     history_graph=None,
     extra_relations: dict | None = None,
     scene_points=None,
+    node_status: dict | None = None,
 ):
     """With `history_graph`, only the instances that have no node in it yet
     are placed, onto the existing graph, and existing nodes are left exactly
@@ -202,7 +203,13 @@ def build_scene_graph_dovsg(
     `extra_relations` (config `scene_graph.extra_relations`) with
     enabled: true also fills graph.walls and graph.relations; see
     extra_relations.py. Walls are searched in `scene_points`, or, when that
-    is None, in every voxel of view_dataset's map."""
+    is None, in every voxel of view_dataset's map.
+
+    `node_status` ({id: "stale" | "carried"}, from
+    scripts/update_scene_graph.update_scene_graph) marks objects a change
+    touched but the video did not observe. A stale object that is placed
+    here goes under the root with relation "unknown" (its support was
+    removed); stale objects get no extra edges. See relation_updates.py."""
     from object_fusion._dovsg_import import ensure_dovsg_importable
 
     ensure_dovsg_importable(scene_graph_generation_root)
@@ -218,6 +225,11 @@ def build_scene_graph_dovsg(
         graph, root = history_graph, history_graph.root
     new_ids = {o["class_id"] for o in instance_objects} - set(graph.object_nodes)
     by_class_id = {o["class_id"]: o for o in instance_objects}
+    node_status = node_status or {}
+    stale_ids = {cid for cid, s in node_status.items() if s == "stale"}
+    for class_id in sorted(stale_ids & new_ids):  # support gone and not seen since: no geometric guess
+        graph.add_node(parent=root, node_class=by_class_id[class_id]["class_name"], node_id=class_id,
+                       parent_relation="unknown", is_part=False)
 
     # ── footprint + base height for every non-part object ──
     mapping = {}
@@ -352,7 +364,7 @@ def build_scene_graph_dovsg(
             scene_points = view_dataset.index_to_point(np.fromiter(keys, dtype=np.int64, count=len(keys)))
         points_by_id = {o["class_id"]: view_dataset.index_to_point(o["indexes"]) for o in instance_objects}
         build_extra_relations(graph, mapping, points_by_id, scene_points, extra_relations,
-                              stand_floor_threshold=stand_floor_threshold,
+                              node_status=node_status, stand_floor_threshold=stand_floor_threshold,
                               alpha_shape_overleaf_rate_threshold=alpha_shape_overleaf_rate_threshold,
                               support_max_gap_m=support_max_gap_m)
     else:

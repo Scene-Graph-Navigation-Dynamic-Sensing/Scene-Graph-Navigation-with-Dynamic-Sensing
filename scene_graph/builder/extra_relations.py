@@ -16,6 +16,10 @@ walls      Mask2Former drops walls before fusion, so they are found again here
            inliers span at least `wall_min_height_m` in height and cover at
            least `wall_min_area_m2`. Walls are ids "wall_0", "wall_1", ... in
            `graph.walls`; they are anchors for edges, not tree nodes.
+           In a scene update the memory's walls are kept with their ids
+           (`wall_update: keep`), or RANSAC runs again and the planes are
+           matched to them (`refit`; relation_updates.match_walls), so an
+           edge to "wall_2" means the same wall in every visit.
 
 attached to
            For objects with no measured support from below: tree relation
@@ -66,6 +70,9 @@ DEFAULTS = {
     "wall_min_height_m": 1.0,
     "wall_max_planes": 8,
     "wall_ransac_iterations": 300,
+    "wall_update": "keep",       # scene updates: "keep" the memory's walls, or "refit" and match them
+    "wall_match_angle_deg": 10.0,
+    "wall_match_offset_m": 0.10,
 }
 MAX_QUERY_POINTS = 3000          # contact shares are estimated on at most this many points
 
@@ -156,7 +163,7 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
                             walls: list[dict], stand_floor_threshold: float = 0.15,
                             alpha_shape_overleaf_rate_threshold: float = 0.1,
                             support_max_gap_m: float = 0.10, root_id: str = "floor_0",
-                            **params) -> list[dict]:
+                            exclude=(), **params) -> list[dict]:
     """The extra edges for every object in `mapping` (dovsg_relations'
     per-object info: alpha_shape, lower_z, base_z, upper_z).
 
@@ -164,10 +171,11 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
     parents       object id -> (parent id, tree relation) for placed objects
     ancestors     object id -> set of its tree ancestors' ids
     walls         find_walls() output
+    exclude       ids that take part in no edge (stale objects)
     """
     p = {**DEFAULTS, **params}
     contact_m = p["contact_m"]
-    ids = [cid for cid in mapping if cid in parents]
+    ids = [cid for cid in mapping if cid in parents and cid not in exclude]
     descendants: dict[str, set] = {cid: set() for cid in ids}
     for cid in ids:
         for anc in ancestors.get(cid, ()):
@@ -247,13 +255,23 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
 
 def build_extra_relations(graph, mapping: dict, points_by_id: dict, scene_points, params: dict,
                           stand_floor_threshold: float, alpha_shape_overleaf_rate_threshold: float,
-                          support_max_gap_m: float) -> None:
+                          support_max_gap_m: float, node_status: dict | None = None) -> None:
     """Fills graph.walls and graph.relations. `scene_points` are all points of
     the voxel map (or None: then no walls are found). Points of every object
-    in `points_by_id` are removed from them before the wall search."""
+    in `points_by_id` are removed from them before the wall search. Walls
+    already on `graph` (a scene update's memory) are kept, or matched to the
+    new search with `wall_update: refit`. `node_status` ({id: "stale" |
+    "carried"}): stale objects get no edges; edges of carried objects are
+    marked status "carried" (not seen since their support moved)."""
+    from scene_graph.builder.relation_updates import match_walls
+
     p = {**DEFAULTS, **(params or {})}
-    walls: list[dict] = []
-    if scene_points is not None and len(scene_points):
+    node_status = node_status or {}
+    previous = list(getattr(graph, "walls", None) or [])
+    walls: list[dict] = previous
+    if previous and p["wall_update"] == "keep":
+        pass
+    elif scene_points is not None and len(scene_points):
         background = np.asarray(scene_points, dtype=np.float64)
         object_points = [v for v in points_by_id.values() if len(v)]
         if object_points:
@@ -268,6 +286,8 @@ def build_extra_relations(graph, mapping: dict, points_by_id: dict, scene_points
         walls = find_walls(background, voxel_m=p["wall_voxel_m"], distance_m=p["wall_distance_m"],
                            min_area_m2=p["wall_min_area_m2"], min_height_m=p["wall_min_height_m"],
                            max_planes=p["wall_max_planes"], iterations=p["wall_ransac_iterations"])
+        if previous:
+            walls = match_walls(previous, walls, p["wall_match_angle_deg"], p["wall_match_offset_m"])
 
     root_id = graph.root.node_id
     parents, ancestors = {}, {}
@@ -288,7 +308,12 @@ def build_extra_relations(graph, mapping: dict, points_by_id: dict, scene_points
         stand_floor_threshold=stand_floor_threshold,
         alpha_shape_overleaf_rate_threshold=alpha_shape_overleaf_rate_threshold,
         support_max_gap_m=support_max_gap_m, root_id=root_id,
+        exclude={cid for cid, s in node_status.items() if s == "stale"},
         **{k: v for k, v in p.items() if k in DEFAULTS and k != "enabled"})
+    carried = {cid for cid, s in node_status.items() if s == "carried"}
+    for e in graph.relations:
+        e.update(kind="spatial", source="geometry",
+                 status="carried" if e["subject"] in carried or e["object"] in carried else "current")
     counts: dict[str, int] = {}
     for e in graph.relations:
         counts[e["predicate"]] = counts.get(e["predicate"], 0) + 1

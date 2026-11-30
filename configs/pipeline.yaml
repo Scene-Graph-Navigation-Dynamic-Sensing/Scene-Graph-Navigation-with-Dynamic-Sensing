@@ -271,6 +271,9 @@ scene_graph:
     wall_min_area_m2: 1.0
     wall_min_height_m: 1.0
     wall_max_planes: 8
+    wall_update: keep             # scene updates: keep the memory's walls and ids ("refit": RANSAC again, match by plane)
+    wall_match_angle_deg: 10.0    # refit: a plane keeps an old wall's id within this angle ...
+    wall_match_offset_m: 0.10     # ... and this distance
 
 # ─── Task Planning (task_planning) — Gemini-based command grounding ───
 # Grounds a human command against an already-saved scene graph (see

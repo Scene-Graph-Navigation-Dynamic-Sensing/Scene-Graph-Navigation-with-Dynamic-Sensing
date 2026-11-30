@@ -81,7 +81,11 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
     list scene_graph_to_relations() produces. The root has relation=None.
     Each node also lists `next_to`: its lateral neighbours (not tree edges),
     and `relations`: its outgoing extra typed edges. The root also lists the
-    wall anchors those edges can point to."""
+    wall anchors those edges can point to. After a scene update a node can
+    have `status` "carried" (moved with its support, not seen since) or
+    "stale" (its support was removed, not seen since; `last_parent` is that
+    support); see scene_graph/builder/relation_updates.py. Otherwise
+    `status` is null."""
     node_centroids = node_centroids or {}
     node_naming = node_naming or {}
     neighbours: dict[str, list[dict]] = {}
@@ -91,6 +95,8 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
     outgoing: dict[str, list[dict]] = {}
     for edge in scene_graph_to_extra_relations(scene_graph):
         outgoing.setdefault(edge["subject"], []).append({k: v for k, v in edge.items() if k != "subject"})
+    status = getattr(scene_graph, "object_status", {}) or {}
+    last_parent = getattr(scene_graph, "last_parent", {}) or {}
 
     def build(node) -> dict:
         naming = node_naming.get(node.node_id, {})
@@ -105,6 +111,8 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
             "centroid": node_centroids.get(node.node_id),
             "relation": RELATION_NAMES.get(node.parent_relation, node.parent_relation),
             "is_part": node.is_part,
+            "status": status.get(node.node_id),
+            "last_parent": last_parent.get(node.node_id),
             "next_to": neighbours.get(node.node_id, []),
             "relations": outgoing.get(node.node_id, []),
             "children": [build(child) for child in node.children.values()],
