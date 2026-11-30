@@ -7,7 +7,12 @@
     (floor shifted to z = 0, as the pipeline's gravity alignment does),
   - the 3DSSG ground-truth relations.
 
+  - the extra typed edges (scene_graph/builder/extra_relations.py: attached to, above, leaning against), with
+    each detected wall mapped to the GT wall instance it lies on.
+
     python evaluation/relations/prepare_3rscan.py --scans 30 --out ../results/relations_3dssg
+    # scans prepared before: recompute only the geometry relations
+    python evaluation/relations/prepare_3rscan.py --scans 60 --out ../results/relations_3dssg --redo_relations
 """
 from __future__ import annotations
 
@@ -60,6 +65,8 @@ def main():
     ap.add_argument("--frame_stride", type=int, default=2)
     ap.add_argument("--out", type=Path, default=Path("/home/ravindu/SceneGraphNav/results/relations_3dssg"))
     ap.add_argument("--config", default=str(REPO / "configs" / "pipeline.yaml"))
+    ap.add_argument("--redo_relations", action="store_true",
+                    help="for scans done already, recompute only the voxel-geometry relations (keeps the frames)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     for name in ("dovsg_relations", "scene_graph.builder.dovsg_relations"):
@@ -81,7 +88,8 @@ def main():
 
     for si, scan in enumerate(chosen):
         out = args.out / scan
-        if (out / "meta.json").exists():
+        old_meta = json.loads((out / "meta.json").read_text()) if (out / "meta.json").exists() else None
+        if old_meta is not None and not args.redo_relations:
             log.info("[%d/%d] %s: done already", si + 1, len(chosen), scan)
             continue
         sdir = SCANS / scan
@@ -106,8 +114,9 @@ def main():
         rc.add_triangles(mesh)
 
         (out / "frames").mkdir(parents=True, exist_ok=True)
-        frames = []
-        names = sorted(p.name.split(".")[0] for p in seq.glob("frame-*.pose.txt"))[::args.frame_stride]
+        frames = old_meta["frames"] if old_meta is not None else []
+        names = ([] if old_meta is not None else
+                 sorted(p.name.split(".")[0] for p in seq.glob("frame-*.pose.txt"))[::args.frame_stride])
         for name in names:
             c2w = np.loadtxt(seq / f"{name}.pose.txt")
             if not np.isfinite(c2w).all():
@@ -150,7 +159,8 @@ def main():
             alpha_shape_overleaf_rate_threshold=sg["alpha_shape_overleaf_rate_threshold"],
             inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
             support_max_gap_m=sg["support_max_gap_m"], support_max_penetration_m=sg["support_max_penetration_m"],
-            next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"])
+            next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"],
+            extra_relations={**(sg.get("extra_relations") or {}), "enabled": True}, scene_points=pts)
         vox = []
         for cid, node in graph.object_nodes.items():
             if node.parent is None:
@@ -158,14 +168,29 @@ def main():
             parent = "floor" if node.parent.node_id == "floor_0" else node.parent.node_id
             vox.append([cid, parent, node.parent_relation])
         vox_next = [[e["a"], e["b"], "next to"] for e in getattr(graph, "next_to", [])]
+        # extra typed edges; a detected wall is scored as the GT wall instance most of its points lie on
+        from scipy.spatial import cKDTree
+        wall_gt = {}
+        if graph.walls:
+            _, nearest = cKDTree(pts).query(np.vstack([w["points"] for w in graph.walls]))
+            start = 0
+            for w in graph.walls:
+                ids_here = vid[nearest[start:start + len(w["points"])]]
+                start += len(w["points"])
+                walls_here = ids_here[np.isin(ids_here, [i for i, l in labels.items() if l == "wall"])]
+                if len(walls_here):
+                    wall_gt[w["id"]] = str(np.bincount(walls_here).argmax())
+        vox_extra = [[e["subject"], e["predicate"], wall_gt.get(e["object"], e["object"])]
+                     for e in graph.relations]
 
         gt = [[str(s), str(o), p] for s, o, _, p in rel[scan]["relationships"]]
         meta = {"scan": scan, "K": info["K"].tolist(), "W": info["W"], "H": info["H"],
                 "objects": {str(k): l for k, l in labels.items()}, "frames": frames,
-                "voxel_tree": vox, "voxel_next_to": vox_next, "gt": gt}
+                "voxel_tree": vox, "voxel_next_to": vox_next, "voxel_extra": vox_extra, "gt": gt}
         (out / "meta.json").write_text(json.dumps(meta))
-        log.info("[%d/%d] %s: %d frames, %d objects (%d non-structural), %d voxel edges, %d GT relations",
-                 si + 1, len(chosen), scan, len(frames), len(labels), len(inst), len(vox), len(gt))
+        log.info("[%d/%d] %s: %d frames, %d objects (%d non-structural), %d voxel edges, %d extra edges, "
+                 "%d walls, %d GT relations", si + 1, len(chosen), scan, len(frames), len(labels), len(inst),
+                 len(vox), len(vox_extra), len(graph.walls), len(gt))
 
 
 if __name__ == "__main__":

@@ -456,7 +456,8 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg):
         support_max_gap_m=sg.get("support_max_gap_m", 0.10),
         support_max_penetration_m=sg.get("support_max_penetration_m", 0.15),
         next_to_max_gap_m=sg.get("next_to_max_gap_m", 0.30),
-        next_to_min_vertical_overlap=sg.get("next_to_min_vertical_overlap", 0.5), history_graph=graph)
+        next_to_min_vertical_overlap=sg.get("next_to_min_vertical_overlap", 0.5), history_graph=graph,
+        extra_relations=sg.get("extra_relations"))
     return graph, orphans
 
 

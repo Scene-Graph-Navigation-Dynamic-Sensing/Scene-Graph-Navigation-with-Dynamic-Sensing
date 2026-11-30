@@ -190,12 +190,19 @@ def build_scene_graph_dovsg(
     next_to_max_gap_m: float = 0.30,
     next_to_min_vertical_overlap: float = 0.5,
     history_graph=None,
+    extra_relations: dict | None = None,
+    scene_points=None,
 ):
     """With `history_graph`, only the instances that have no node in it yet
     are placed, onto the existing graph, and existing nodes are left exactly
     as they are -- DoVSG's update_scene_graph() (SceneGraphProcesser.
     build_scene_graph(instance_scene_graph=history)). Existing instances still
-    count as supports. Remove changed nodes first with remove_nodes()."""
+    count as supports. Remove changed nodes first with remove_nodes().
+
+    `extra_relations` (config `scene_graph.extra_relations`) with
+    enabled: true also fills graph.walls and graph.relations; see
+    extra_relations.py. Walls are searched in `scene_points`, or, when that
+    is None, in every voxel of view_dataset's map."""
     from object_fusion._dovsg_import import ensure_dovsg_importable
 
     ensure_dovsg_importable(scene_graph_generation_root)
@@ -335,6 +342,21 @@ def build_scene_graph_dovsg(
     graph.next_to = compute_next_to(graph, mapping, next_to_max_gap_m, next_to_min_vertical_overlap,
                                     alpha_shape_overleaf_rate_threshold)
     logger.info("%d 'next to' edges", len(graph.next_to))
+
+    # ── extra typed edges beside the tree: walls, attached to, above, leaning against ──
+    if extra_relations and extra_relations.get("enabled"):
+        from scene_graph.builder.extra_relations import build_extra_relations
+
+        if scene_points is None and hasattr(view_dataset, "indexes_colors_mapping_dict"):
+            keys = view_dataset.indexes_colors_mapping_dict.keys()
+            scene_points = view_dataset.index_to_point(np.fromiter(keys, dtype=np.int64, count=len(keys)))
+        points_by_id = {o["class_id"]: view_dataset.index_to_point(o["indexes"]) for o in instance_objects}
+        build_extra_relations(graph, mapping, points_by_id, scene_points, extra_relations,
+                              stand_floor_threshold=stand_floor_threshold,
+                              alpha_shape_overleaf_rate_threshold=alpha_shape_overleaf_rate_threshold,
+                              support_max_gap_m=support_max_gap_m)
+    else:
+        graph.walls, graph.relations = [], []
 
     return graph
 

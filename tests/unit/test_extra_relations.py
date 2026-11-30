@@ -1,0 +1,101 @@
+"""Walls, "attached to", "above" and "leaning against"
+(scene_graph/builder/extra_relations.py). Uses a minimal stand-in for DoVSG's
+graph, so it runs without the vendored Scene-Graph-Generation checkout."""
+import numpy as np
+from shapely.geometry import MultiPoint
+
+from scene_graph.builder.extra_relations import build_extra_relations, find_walls
+
+ROOT = "floor_0"
+
+
+class _Node:
+    def __init__(self, node_id, parent=None, relation=None):
+        self.node_id, self.parent, self.parent_relation = node_id, parent, relation
+
+
+class _Graph:
+    def __init__(self):
+        self.root = _Node(ROOT)
+        self.object_nodes = {ROOT: self.root}
+
+    def add(self, node_id, parent_id, relation):
+        self.object_nodes[node_id] = _Node(node_id, self.object_nodes[parent_id], relation)
+
+
+def _box(lo, hi, rng, n=600):
+    return rng.uniform(lo, hi, size=(n, 3))
+
+
+def _wall_points(rng, x=0.0, length=4.0, height=2.5, n=20000):
+    """A wall in the plane x = `x`, along y."""
+    return np.column_stack([np.full(n, x) + rng.normal(0, 0.005, n),
+                            rng.uniform(0, length, n), rng.uniform(0, height, n)])
+
+
+def _info(points):
+    z = points[:, 2]
+    return {"alpha_shape": MultiPoint(points[:, :2]).convex_hull, "lower_z": float(z.min()),
+            "base_z": float(np.percentile(z, 5)), "upper_z": float(np.percentile(z, 95))}
+
+
+def _run(objects, tree, scene_extra=()):
+    """objects: {id: points}; tree: {id: (parent id, relation)} in placement order."""
+    graph = _Graph()
+    for cid, (parent, relation) in tree.items():
+        graph.add(cid, parent, relation)
+    mapping = {cid: _info(p) for cid, p in objects.items()}
+    scene = np.vstack(list(objects.values()) + list(scene_extra))
+    build_extra_relations(graph, mapping, objects, scene, {"enabled": True},
+                          stand_floor_threshold=0.15, alpha_shape_overleaf_rate_threshold=0.1,
+                          support_max_gap_m=0.10)
+    return graph, {(e["subject"], e["predicate"], e["object"]) for e in graph.relations}
+
+
+def test_finds_a_wall_but_not_the_floor():
+    rng = np.random.default_rng(0)
+    floor = np.column_stack([rng.uniform(0, 4, 20000), rng.uniform(0, 4, 20000), rng.normal(0, 0.005, 20000)])
+    walls = find_walls(np.vstack([_wall_points(rng), floor]))
+    assert len(walls) == 1
+    assert abs(abs(walls[0]["normal"][0]) - 1.0) < 0.01          # normal along x: the plane x = 0
+
+
+def test_picture_on_a_wall_is_attached_to_it():
+    rng = np.random.default_rng(1)
+    picture = _box([0.01, 1.0, 1.4], [0.04, 1.8, 1.9], rng)       # 1.4 m up, nothing beneath
+    graph, edges = _run({"picture_0": picture}, {"picture_0": (ROOT, "on")}, [_wall_points(rng)])
+    assert ("picture_0", "attached to", "wall_0") in edges
+
+
+def test_table_against_a_wall_is_not_attached_to_it():
+    rng = np.random.default_rng(2)
+    table = _box([0.02, 1.0, 0.0], [0.8, 2.2, 0.75], rng, 3000)  # stands on the floor
+    _, edges = _run({"table_0": table}, {"table_0": (ROOT, "on")}, [_wall_points(rng)])
+    assert not any(p == "attached to" for _, p, _ in edges)
+
+
+def test_lamp_hanging_over_a_table_is_above_it_but_a_cup_on_it_is_not():
+    rng = np.random.default_rng(3)
+    table = _box([1.0, 1.0, 0.0], [2.2, 1.8, 0.75], rng, 3000)
+    lamp = _box([1.5, 1.3, 1.5], [1.7, 1.5, 1.7], rng)            # 75 cm over the table top
+    cup = _box([1.2, 1.1, 0.75], [1.3, 1.2, 0.85], rng)
+    _, edges = _run({"table_0": table, "lamp_0": lamp, "cup_0": cup},
+                    {"table_0": (ROOT, "on"), "lamp_0": (ROOT, None), "cup_0": ("table_0", "on")})
+    assert ("lamp_0", "above", "table_0") in edges
+    assert ("cup_0", "above", "table_0") not in edges             # it is on the table, a tree edge
+
+
+def test_board_leaning_on_a_wall_is_leaning_against_it():
+    rng = np.random.default_rng(4)
+    t = rng.uniform(0, 1, 2000)                                    # a 1.5 m board tilted ~25 deg
+    board = np.column_stack([0.62 - 0.6 * t + rng.normal(0, 0.01, 2000),     # top edge 2 cm off the wall
+                             rng.uniform(1.0, 1.4, 2000), 0.02 + 1.35 * t])
+    _, edges = _run({"board_0": board}, {"board_0": (ROOT, "on")}, [_wall_points(rng, x=0.0)])
+    assert ("board_0", "leaning against", "wall_0") in edges
+
+
+def test_upright_cabinet_by_a_wall_is_not_leaning():
+    rng = np.random.default_rng(5)
+    cabinet = _box([0.02, 1.0, 0.0], [0.5, 1.6, 1.8], rng, 3000)
+    _, edges = _run({"cabinet_0": cabinet}, {"cabinet_0": (ROOT, "on")}, [_wall_points(rng)])
+    assert not any(p == "leaning against" for _, p, _ in edges)

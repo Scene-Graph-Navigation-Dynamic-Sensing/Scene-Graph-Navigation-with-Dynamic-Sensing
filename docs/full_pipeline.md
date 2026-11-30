@@ -369,6 +369,17 @@ the floor, then derives three relation types:
 | `inside` | contained in | `inside_threshold` of the child's points fall inside the parent's convex hull, and the child's base is more than `support_max_penetration_m` (15 cm) below the parent's top; flat items lying on a desk stay `on` |
 | `belongs` | part of | the child's name is a part-level noun (handle, drawer, door, knob, button, lid, cover, wheel) attached to its host |
 
+Beside the tree, `scene_graph/builder/extra_relations.py` (config
+`scene_graph.extra_relations`) adds typed edges that do not change any parent.
+Each node's `relations` in the JSON lists them:
+
+| edge | how it is decided |
+|---|---|
+| wall anchors | vertical-plane RANSAC on the voxels that belong to no object; ≥ 1 m tall and ≥ 1 m² (`graph.walls`, ids `wall_k`) |
+| `attached to` | an object with no measured support from below (support unknown, or "on floor" with its lowest point above `stand_floor_threshold`) whose points are ≥ 15% within 5 cm of a wall or object; the one it touches most wins |
+| `above` | footprints overlap, and the object's base is 10 cm to 1 m above the other's top; nearest only, never a tree ancestor or descendant |
+| `leaning against` | measured support, elongated and tilted 10–60° from vertical, and its top quarter touches a wall or object at least twice as much as its bottom quarter |
+
 Upstream spells the third one `belong`; the serializer normalizes it to
 `belongs`. `belongs` only appears when NOVIC actually names something a
 part-level noun, so a scene of whole objects yields only `on` and `inside`. Upstream can loop

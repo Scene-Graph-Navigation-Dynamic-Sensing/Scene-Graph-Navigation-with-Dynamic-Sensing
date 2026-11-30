@@ -253,6 +253,24 @@ scene_graph:
   # "upstream" = whatever the vendored Scene-Graph-Generation checkout currently
   #              implements, including local edits to it.
   relation_method: "dovsg"
+  # Typed edges kept beside the tree (graph.relations, "relations" in the JSON):
+  # wall anchors found by vertical-plane RANSAC on the non-object voxels, then
+  # "attached to", "above" and "leaning against". The tree is not changed.
+  # See scene_graph/builder/extra_relations.py.
+  extra_relations:
+    enabled: true
+    contact_m: 0.05               # "touching" distance for contact shares
+    attach_min_contact: 0.15      # share of an unsupported object's points touching the anchor
+    above_max_gap_m: 1.0          # "above" only up to this far over the lower object's top
+    leaning_min_tilt_deg: 10.0
+    leaning_max_tilt_deg: 60.0
+    leaning_min_elongation: 2.0   # largest / second spread of the leaning object
+    leaning_min_contact: 0.10     # share of its top quarter touching what it leans on
+    wall_voxel_m: 0.03
+    wall_distance_m: 0.03         # RANSAC inlier distance to the plane
+    wall_min_area_m2: 1.0
+    wall_min_height_m: 1.0
+    wall_max_planes: 8
 
 # ─── Task Planning (task_planning) — Gemini-based command grounding ───
 # Grounds a human command against an already-saved scene graph (see
