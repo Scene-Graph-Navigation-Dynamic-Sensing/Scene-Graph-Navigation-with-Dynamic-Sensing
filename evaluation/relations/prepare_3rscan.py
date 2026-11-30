@@ -32,7 +32,7 @@ from plyfile import PlyData
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 DATA = Path("/home/ravindu/SceneGraphNav/datasets")
-SCANS = DATA / "3rscan" / "3rscan_data"
+SCANS = Path("/mnt/ravindu/rvk_HDD/Ravindu/datasets/3rscan/3rscan_data")   # moved off datasets/3rscan
 SSG = DATA / "3dssg"
 STRUCT = {"floor", "wall", "ceiling"}
 log = logging.getLogger("prepare")
@@ -66,7 +66,9 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("/home/ravindu/SceneGraphNav/results/relations_3dssg"))
     ap.add_argument("--config", default=str(REPO / "configs" / "pipeline.yaml"))
     ap.add_argument("--redo_relations", action="store_true",
-                    help="for scans done already, recompute only the voxel-geometry relations (keeps the frames)")
+                    help="recompute only the voxel-geometry relations of the scans already in --out (keeps the "
+                         "frames and the RelateAnything predictions; no new scans are added)")
+    ap.add_argument("--scans_dir", type=Path, default=SCANS, help="3RScan scans (<scan>/labels.instances...ply)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     for name in ("dovsg_relations", "scene_graph.builder.dovsg_relations"):
@@ -80,9 +82,17 @@ def main():
     objs_all = {s["scan"]: {int(o["id"]): o["label"] for o in s["objects"]}
                 for s in json.load(open(SSG / "objects.json"))["scans"]}
     # deterministic choice: scans with labels, frames (extracted or zipped) and a mesh, sorted by id
-    cand = sorted(s for s in rel if s in objs_all and (SCANS / s / "labels.instances.annotated.v2.ply").exists()
-                  and ((SCANS / s / "sequence" / "_info.txt").exists() or (SCANS / s / "sequence.zip").exists()))
+    scans_dir = args.scans_dir
+    cand = sorted(s for s in rel if s in objs_all and (scans_dir / s / "labels.instances.annotated.v2.ply").exists()
+                  and ((scans_dir / s / "sequence" / "_info.txt").exists() or (scans_dir / s / "sequence.zip").exists()))
     chosen = cand[:args.scans]
+    if args.redo_relations:   # exactly the scans prepared before, whose frames and RA predictions exist
+        prepared = sorted(d.name for d in args.out.glob("*") if (d / "meta.json").exists())
+        missing = [s for s in prepared if s not in cand]
+        if missing:
+            log.warning("%d prepared scan(s) have no data in %s any more; their relations stay as they were: %s",
+                        len(missing), scans_dir, missing)
+        chosen = [s for s in prepared if s in cand]
     log.info("%d candidate scans, using %d", len(cand), len(chosen))
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -92,7 +102,7 @@ def main():
         if old_meta is not None and not args.redo_relations:
             log.info("[%d/%d] %s: done already", si + 1, len(chosen), scan)
             continue
-        sdir = SCANS / scan
+        sdir = scans_dir / scan
         seq = sdir / "sequence"
         if not (seq / "_info.txt").exists():
             with zipfile.ZipFile(sdir / "sequence.zip") as z:

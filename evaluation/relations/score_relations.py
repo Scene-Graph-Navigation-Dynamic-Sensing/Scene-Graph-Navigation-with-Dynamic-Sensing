@@ -128,6 +128,7 @@ def main():
                 continue
             b = B[p]
             b["n"] += 1
+            b["vox_n"] += p == "part of" or "voxel_extra" in meta   # Voxel column: scans that have the edges
             sc_n = Pc.get((canon(s), canon(o)))
             if sc_n is not None:
                 sc = sc_n[0]
@@ -169,7 +170,7 @@ def main():
         cv = max(b["covered"], 1)
         geo = p == "part of" or (p in GEO_EXTRA and has_extra)
         lines.append(f"| {p} | {b['n']} | {100 * b['covered'] / b['n']:.0f}% | {100 * b['ra_top1'] / cv:.0f}% | "
-                     f"{100 * b['ra_top3'] / cv:.0f}% | " + (f"{100 * b['vox'] / b['n']:.0f}%" if geo else "n/a") + " |")
+                     f"{100 * b['ra_top3'] / cv:.0f}% | " + (f"{100 * b['vox'] / max(b['vox_n'], 1):.0f}%" if geo else "n/a") + " |")
     cv = max(tot["covered"], 1)
     lines.append(f"| **all** | {tot['n']} | {100 * tot['covered'] / max(tot['n'], 1):.0f}% | "
                  f"{100 * tot['ra_top1'] / cv:.0f}% | {100 * tot['ra_top3'] / cv:.0f}% | |")
