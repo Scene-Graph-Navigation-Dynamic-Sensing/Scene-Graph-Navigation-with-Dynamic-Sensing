@@ -29,8 +29,14 @@ attached to
            largest share of its points lies within `contact_m` of, if that
            share is at least `attach_min_contact`, and that anchor reaches at
            least the object's mid-height (so it holds the object from the
-           side or above, not from below: a pillow left "support unknown" on
-           a bed is not attached to the bed). A picture on a wall has
+           side or above, not from below). The object's lowest point must be
+           at least `attach_min_height_m` up, and nothing may lie under its
+           footprint closer than `attach_min_clearance_m`: a pillow or bag
+           the tree left "support unknown" on a bed or sofa rests on it, a
+           lamp whose base the camera missed stands on the floor; neither is
+           attached. Contact with a wall is measured to its plane (within the
+           wall's extent), not to its points: a scan has no wall surface
+           behind a mirror or picture. A picture on a wall has
            nearly all its points at the wall; a table pushed against a wall
            has only its back edge there. "hanging on" is not separated from
            "attached to": geometry cannot tell them apart, a semantic model
@@ -62,6 +68,8 @@ DEFAULTS = {
     "enabled": False,
     "contact_m": 0.05,
     "attach_min_contact": 0.15,
+    "attach_min_height_m": 0.30,     # wall-mounted things hang above this; lower ones are support misses
+    "attach_min_clearance_m": 0.25,  # an object right above another (closer than this) rests on it
     "above_max_gap_m": 1.0,
     "leaning_min_tilt_deg": 10.0,
     "leaning_max_tilt_deg": 60.0,
@@ -151,6 +159,28 @@ def _contact_share(points: np.ndarray, tree, contact_m: float) -> float:
     return float(np.mean(dist <= contact_m))
 
 
+class _WallContact:
+    """Contact with a wall plane, within the wall's extent along it and in
+    height, with the same query() interface as a KD-tree."""
+
+    def __init__(self, wall: dict):
+        pts = np.asarray(wall["points"], dtype=np.float64)
+        self.n = np.asarray(wall["normal"], dtype=np.float64)
+        self.d = float(wall["offset"])
+        self.u = np.array([-self.n[1], self.n[0], 0.0])
+        t = pts @ self.u
+        self.t_range = (float(np.percentile(t, 1)), float(np.percentile(t, 99)))
+        self.z_range = (float(np.percentile(pts[:, 2], 1)), float(np.percentile(pts[:, 2], 99)))
+
+    def query(self, points, distance_upper_bound=np.inf):
+        points = np.asarray(points, dtype=np.float64)
+        dist = np.abs(points @ self.n + self.d)
+        t, z, m = points @ self.u, points[:, 2], distance_upper_bound
+        inside = ((t >= self.t_range[0] - m) & (t <= self.t_range[1] + m)
+                  & (z >= self.z_range[0] - m) & (z <= self.z_range[1] + m))
+        return np.where(inside, dist, np.inf), None
+
+
 def _tilt_and_elongation(points: np.ndarray) -> tuple[float, float]:
     """Angle (deg) of the main axis from vertical, and largest / second spread."""
     if len(points) < 4:
@@ -184,7 +214,7 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
         for anc in ancestors.get(cid, ()):
             descendants.setdefault(anc, set()).add(cid)
 
-    trees = {w["id"]: _tree(w["points"]) for w in walls if len(w["points"])}
+    trees = {w["id"]: _WallContact(w) for w in walls if len(w["points"]) >= 3}
     top_z = {w["id"]: float(np.percentile(np.asarray(w["points"])[:, 2], 95)) for w in walls if len(w["points"])}
     top_z.update({cid: mapping[cid]["upper_z"] for cid in ids})
     for cid in ids:
@@ -204,6 +234,20 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
                 out.append(b)
         return out
 
+    def _rests_on_something(a):
+        """Something under a's footprint whose top is less than attach_min_clearance_m below a's base."""
+        sa = mapping[a]["alpha_shape"]
+        for b in ids:
+            if b == a or mapping[b]["base_z"] >= mapping[a]["base_z"]:
+                continue
+            sb = mapping[b]["alpha_shape"]
+            smaller = min(sa.area, sb.area)
+            if smaller <= 0 or sa.intersection(sb).area / smaller <= alpha_shape_overleaf_rate_threshold:
+                continue
+            if mapping[a]["base_z"] - mapping[b]["upper_z"] < p["attach_min_clearance_m"]:
+                return True
+        return False
+
     edges: list[dict] = []
     for a in ids:
         info, (parent, relation) = mapping[a], parents[a]
@@ -211,7 +255,7 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
 
         # ── attached to ──
         unsupported = relation is None or (parent == root_id and info["lower_z"] >= stand_floor_threshold)
-        if unsupported:
+        if unsupported and info["lower_z"] >= p["attach_min_height_m"] and not _rests_on_something(a):
             best, best_share = None, 0.0
             mid_z = 0.5 * (info["base_z"] + info["upper_z"])
             for b in near_candidates(a):

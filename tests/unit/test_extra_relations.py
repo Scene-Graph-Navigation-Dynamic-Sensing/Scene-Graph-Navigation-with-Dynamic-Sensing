@@ -107,3 +107,19 @@ def test_pillow_left_unsupported_on_a_bed_is_not_attached_to_it():
     pillow = _box([1.2, 1.2, 0.48], [1.7, 1.6, 0.63], rng)         # touches the bed only from below
     _, edges = _run({"bed_0": bed, "pillow_0": pillow}, {"bed_0": (ROOT, "on"), "pillow_0": (ROOT, None)})
     assert not any(p == "attached to" for _, p, _ in edges)
+
+
+def test_mirror_with_no_wall_surface_behind_it_is_attached():
+    rng = np.random.default_rng(7)
+    wall = _wall_points(rng)
+    behind = (wall[:, 1] > 0.9) & (wall[:, 1] < 1.9) & (wall[:, 2] > 1.1) & (wall[:, 2] < 2.0)
+    mirror = _box([0.005, 1.0, 1.2], [0.02, 1.8, 1.9], rng)       # a scan has no wall points behind it
+    _, edges = _run({"mirror_0": mirror}, {"mirror_0": (ROOT, None)}, [wall[~behind]])
+    assert ("mirror_0", "attached to", "wall_0") in edges
+
+
+def test_lamp_whose_base_was_missed_is_not_attached_to_the_wall():
+    rng = np.random.default_rng(8)
+    lamp = _box([0.03, 1.0, 0.2], [0.3, 1.3, 1.6], rng)            # base not seen: starts 20 cm up
+    _, edges = _run({"lamp_0": lamp}, {"lamp_0": (ROOT, "on")}, [_wall_points(rng)])
+    assert not any(p == "attached to" for _, p, _ in edges)

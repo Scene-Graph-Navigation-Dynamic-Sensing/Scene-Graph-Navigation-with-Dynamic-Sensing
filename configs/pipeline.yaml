@@ -261,6 +261,8 @@ scene_graph:
     enabled: true
     contact_m: 0.05               # "touching" distance for contact shares
     attach_min_contact: 0.15      # share of an unsupported object's points touching the anchor
+    attach_min_height_m: 0.30     # attached things hang at least this high; lower ones are support misses
+    attach_min_clearance_m: 0.25  # nothing may lie under the object closer than this (else it rests on it)
     above_max_gap_m: 1.0          # "above" only up to this far over the lower object's top
     leaning_min_tilt_deg: 10.0
     leaning_max_tilt_deg: 60.0
