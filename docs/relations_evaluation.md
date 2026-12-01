@@ -85,17 +85,47 @@ Each step came from inspecting the failing pairs with their object labels.
 | 5 | Unannotated pairs counted as wrong ("above" read 0%) | Table C: agree / contradict / not annotated | Honest precision |
 | 6 | Doors, windows, curtains, blinds stand on the floor, so the unsupported-only rule never tried them | Flush with a wall: on the floor, at least 0.5 m tall, 80% of points within 0.15 m of a wall plane | Recall: attached to 10% to 18%, hanging on 19% to 30%; no contradiction |
 
-## 4. Limits
+## 4. Do relations help pick the right object? (goal grounding)
+
+`evaluation/grounding/ground_3rscan.py`. For every class that appears at least
+twice in a scan, one query names one of its objects by a 3DSSG relation that
+only it has ("the bath cabinet next to the bathtub", "the curtain hanging on
+the wall"): 98 queries in the 60 scans. The planner's prompt
+(`task_planning/prompts.py`) answers each twice from the same geometric scene
+graph: with the names-only room JSON (the planner before) and with relations
+(relation to the receptacle, side edges, stale status). Model:
+qwen2.5:7b-instruct through Ollama at temperature 0 (Gemini's free tier, 20
+requests a day, is too small for 196 calls; the code runs either).
+
+| Queries | n | Chance | Names only | Names + relations |
+|---|---:|---:|---:|---:|
+| all | 98 | 45% | 34% | 45% |
+| our graph holds the queried relation | 49 | 47% | 53% | **71%** |
+| our graph lacks it | 49 | 43% | 14% | 18% |
+| 'next to' | 49 | 45% | 43% | 59% |
+| 'hanging on' | 19 | 43% | 32% | 53% |
+| 'on' | 21 | 47% | 24% | 24% |
+
+When the scene graph holds the relation the user uses, relations raise the
+right-object rate from 53% to 71%. When it does not (a missed support, a
+missed wall attachment), neither mode does better than chance: the gain is
+bounded by relation recall (sections 2 and 3). Below-chance names-only scores
+come from the 7B model answering with the anchor ("the chair" for "the bag on
+the chair") or another class; rule 6 of the prompt was added for this and
+lifted names-only from 27% to 34% and relations from 43% to 45%. Raw answers:
+`/mnt/ravindu/rvk_HDD/Ravindu/grounding_runs/qwen7b_v2/`.
+
+## 5. Limits
 
 - Ground-truth objects: on the robot, detection errors come on top.
 - 3DSSG is sparse, so `above` and `leaning against` cannot be scored fully.
 - Geometry cannot tell "hanging on" from "attached to"; both count as hits.
 - The remaining `attached to` misses are mostly objects the tree left as
   "support unknown" that the height or clearance checks block.
-- This measures relation quality, not navigation: a goal-grounding experiment
-  (with vs without relations) is the next step.
+- Grounding uses a 7B local model; a stronger model (Gemini) should make
+  fewer anchor mistakes, so the names-only baseline here is on the low side.
 
-## 5. Reproduce (server)
+## 6. Reproduce (server)
 
 ```
 conda activate scene_graph
@@ -103,6 +133,11 @@ cd ~/SceneGraphNav/code && git pull
 DST=/home/ravindu/SceneGraphNav/results/relations_3dssg_extras
 python evaluation/relations/prepare_3rscan.py --out "$DST" --redo_relations   # ~15-20 min, CPU
 python evaluation/relations/score_relations.py --root "$DST"
+# goal grounding with a local model (ollama serve on GPU 1, models on the HDD)
+CUDA_VISIBLE_DEVICES=1 OLLAMA_MODELS=/mnt/ravindu/rvk_HDD/Ravindu/ollama_models ollama serve &
+ollama pull qwen2.5:7b-instruct
+python evaluation/grounding/ground_3rscan.py --root "$DST" --backend ollama \
+    --out /mnt/ravindu/rvk_HDD/Ravindu/grounding_runs/qwen7b
 ```
 Scans are read from `/mnt/ravindu/rvk_HDD/Ravindu/datasets/3rscan/3rscan_data`
 (`--scans_dir` to change).
