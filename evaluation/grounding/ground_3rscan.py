@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Do relations help the robot pick the right object? Goal grounding on 3RScan.
+
+For every object class that appears at least twice in a scan, a query is made
+from a 3DSSG relation that only one of those objects has ("the pillow on the
+bed", "the lamp attached to the wall", "the box next to the desk"). The target
+is that object. Gemini (task_planning) answers each query twice, from the same
+scene graph that prepare_3rscan.py built (voxel geometry, ground-truth objects):
+
+  names       the room JSON with names only (the planner as it was)
+  relations   the same JSON with relation types, side edges and status
+
+Score: the id Gemini picks is the target. Chance = 1 / (objects of that class).
+Results are split by whether our graph contains the relation the query uses,
+which separates "relations help when we have them" from relation recall.
+
+    python evaluation/grounding/ground_3rscan.py --root <relations_3dssg_extras dir> --dry_run   # queries only
+    python evaluation/grounding/ground_3rscan.py --root <dir>                                     # needs GEMINI_API_KEY
+
+Answers are cached in <out>/answers.jsonl, so a rerun continues where it stopped.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from task_planning.scene_memory import room_json_from_edges  # noqa: E402
+
+logger = logging.getLogger("grounding")
+
+# 3DSSG predicate -> the phrase of the query (view-dependent and attribute predicates are left out)
+PHRASE = {"standing on": "on", "lying on": "on", "supported by": "on",
+          "inside": "in", "lying in": "in", "standing in": "in",
+          "attached to": "attached to", "hanging on": "hanging on", "leaning against": "leaning against",
+          "close by": "next to", "higher than": "above"}
+# what our graph calls the same thing: query phrase -> (where, our predicate names)
+OURS = {"on": ("tree", {"on"}), "in": ("tree", {"inside"}), "attached to": ("side", {"attached to"}),
+        "hanging on": ("side", {"attached to"}), "leaning against": ("side", {"leaning against"}),
+        "next to": ("side", {"next to"}), "above": ("side", {"above"})}
+STRUCTURAL = {"wall", "floor", "ceiling"}
+ROOT = "floor"
+
+
+def scan_queries(meta: dict, max_per_scan: int) -> list[dict]:
+    labels = meta["objects"]
+    by_label = defaultdict(list)
+    for oid, lab in labels.items():
+        if lab not in STRUCTURAL:
+            by_label[lab].append(oid)
+    has = defaultdict(set)                        # object -> {(phrase, anchor label)}
+    for s, o, p in meta["gt"]:
+        if p in PHRASE and s in labels and o in labels:
+            has[s].add((PHRASE[p], labels[o]))
+    queries = []
+    for lab, ids in sorted(by_label.items()):
+        if len(ids) < 2:
+            continue
+        for t in sorted(ids):
+            for s, o, p in meta["gt"]:
+                if s != t or p not in PHRASE or o not in labels or labels[o] == lab:
+                    continue
+                key = (PHRASE[p], labels[o])
+                if any(key in has[x] for x in ids if x != t):
+                    continue          # another object of the class fits the same words
+                queries.append({"scan": meta["scan"], "target": t, "label": lab, "phrase": key[0],
+                                "anchor": o, "anchor_label": labels[o], "n_same": len(ids),
+                                "query": f"the {lab} {key[0]} the {labels[o]}"})
+                break
+    return queries[:max_per_scan]
+
+
+def scan_room(meta: dict, with_relations: bool) -> tuple[dict, set]:
+    classes = {**meta["objects"], ROOT: "floor"}
+    tree = [(c, p, r) for c, p, r in meta["voxel_tree"]]
+    side = [(a, "next to", b) for a, b, _ in meta.get("voxel_next_to", [])]
+    side += [(s, p, o) for s, p, o in meta.get("voxel_extra", [])]
+    room = room_json_from_edges(ROOT, classes, tree, side, with_relations=with_relations)
+    return room, set(classes)
+
+
+def graph_has(meta: dict, q: dict) -> bool:
+    """Does our graph hold the relation the query uses, between target and anchor?"""
+    where, preds = OURS[q["phrase"]]
+    t, a = q["target"], q["anchor"]
+    anchor_floor = q["anchor_label"] == "floor"
+    if where == "tree":
+        return any(c == t and (p == a or (anchor_floor and p == ROOT)) and r in preds for c, p, r in meta["voxel_tree"])
+    side = [(s, "next to", o) for s, o, _ in meta.get("voxel_next_to", [])] + [tuple(e) for e in meta.get("voxel_extra", [])]
+    return any(p in preds and ((s == t and o == a) or (p == "next to" and s == a and o == t)) for s, p, o in side)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=Path, required=True, help="prepare_3rscan.py output (scan dirs with meta.json)")
+    ap.add_argument("--out", type=Path, default=None, help="default: <root>/grounding")
+    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--max_per_scan", type=int, default=6)
+    ap.add_argument("--limit", type=int, default=0, help="at most this many queries (0: all)")
+    ap.add_argument("--sleep", type=float, default=0.0, help="seconds between API calls")
+    ap.add_argument("--dry_run", action="store_true", help="make the queries and the coverage numbers only")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    out = args.out or args.root / "grounding"
+    out.mkdir(parents=True, exist_ok=True)
+
+    metas = {m.parent.name: json.loads(m.read_text()) for m in sorted(args.root.glob("*/meta.json"))}
+    queries = [q for meta in metas.values() for q in scan_queries(meta, args.max_per_scan)]
+    if args.limit:
+        queries = queries[:args.limit]
+    for q in queries:
+        q["graph_has"] = graph_has(metas[q["scan"]], q)
+    (out / "queries.json").write_text(json.dumps(queries, indent=1))
+    logger.info(f"{len(queries)} queries from {len(metas)} scans; our graph holds the queried relation for "
+                f"{sum(q['graph_has'] for q in queries)}; phrases {dict(Counter(q['phrase'] for q in queries))}")
+    if args.dry_run:
+        return
+
+    from task_planning.gemini_client import GeminiClient
+    from task_planning.planner import ground
+
+    client = GeminiClient("", model=args.model)
+    if client.is_stub:
+        sys.exit("No Gemini API key ($GEMINI_API_KEY or code/.env): nothing to measure.")
+    cache_path = out / "answers.jsonl"
+    done = {}
+    if cache_path.exists():
+        for line in cache_path.read_text().splitlines():
+            r = json.loads(line)
+            done[(r["scan"], r["query"], r["mode"])] = r
+    with cache_path.open("a") as cache:
+        for n, q in enumerate(queries):
+            for mode in ("names", "relations"):
+                key = (q["scan"], q["query"], mode)
+                if key in done:
+                    continue
+                room, valid = scan_room(metas[q["scan"]], with_relations=mode == "relations")
+                try:
+                    thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0)
+                except Exception as e:           # unparseable or invented id: a wrong answer
+                    thought, picked = f"error: {e}", None
+                r = {**q, "mode": mode, "picked": picked, "correct": picked == q["target"], "thought": thought}
+                done[key] = r
+                cache.write(json.dumps(r) + "\n")
+                cache.flush()
+                if args.sleep:
+                    time.sleep(args.sleep)
+            if (n + 1) % 20 == 0:
+                logger.info(f"{n + 1}/{len(queries)} queries answered")
+
+    rows = [done[(q["scan"], q["query"], m)] for q in queries for m in ("names", "relations")
+            if (q["scan"], q["query"], m) in done]
+    report = make_report(queries, rows)
+    (out / "report.md").write_text(report)
+    print(report)
+
+
+def make_report(queries: list[dict], rows: list[dict]) -> str:
+    def acc(sel, mode):
+        r = [x for x in rows if x["mode"] == mode and sel(x)]
+        return f"{100 * sum(x['correct'] for x in r) / len(r):.0f}% ({sum(x['correct'] for x in r)}/{len(r)})" if r else "-"
+
+    def chance(sel):
+        qs = [q for q in queries if sel(q)]
+        return f"{100 * sum(1 / q['n_same'] for q in qs) / len(qs):.0f}%" if qs else "-"
+
+    lines = ["# Goal grounding on 3RScan: names only vs names + relations", "",
+             f"{len(queries)} queries, each naming one of at least two objects of its class by a 3DSSG relation "
+             "only it has. Same scene graphs (voxel geometry on ground-truth objects), same prompt, "
+             "Gemini at temperature 0.", "",
+             "| Queries | n | Chance | Names only | Names + relations |", "|---|---:|---:|---:|---:|"]
+    groups = [("all", lambda x: True),
+              ("our graph has the relation", lambda x: x["graph_has"]),
+              ("our graph lacks it", lambda x: not x["graph_has"])]
+    groups += [(f"phrase '{p}'", (lambda p: lambda x: x["phrase"] == p)(p))
+               for p, _ in Counter(q["phrase"] for q in queries).most_common()]
+    for name, sel in groups:
+        n = sum(1 for q in queries if sel(q))
+        lines.append(f"| {name} | {n} | {chance(sel)} | {acc(sel, 'names')} | {acc(sel, 'relations')} |")
+    fixed = [x for x in rows if x["mode"] == "relations" and x["correct"]
+             and not any(y["mode"] == "names" and y["correct"] and y["query"] == x["query"] and y["scan"] == x["scan"]
+                         for y in rows)]
+    lines += ["", f"Right only with relations: {len(fixed)}. Examples:", ""]
+    lines += [f"- {x['scan'][:8]}: '{x['query']}' -> {x['picked']}" for x in fixed[:10]]
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    main()
