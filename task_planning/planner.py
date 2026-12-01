@@ -65,25 +65,37 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
     return thought, receptacle_id
 
 
+def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
+           temperature: float | None = None) -> tuple[str, str, str]:
+    """Asks Gemini which object or receptacle of `room_json` the command
+    targets. Returns (thought, id, raw response); raises ValueError on an
+    unparseable answer or an id not in `valid_ids`."""
+    user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
+    response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools, temperature=temperature)
+    thought, target_id = parse_response(response, valid_ids)
+    return thought, target_id, response
+
+
 def plan(
     scene_graph_path: Path,
     command: str,
     gemini_client: GeminiClient,
     semantic_decoding_cfg: dict | None = None,
+    with_relations: bool = True,
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section (same NOVIC checkpoint used elsewhere) -- only used to lazily
     build a NOVICDecoder if Gemini actually calls the get_clip_similarity
     tool (see task_planning/clip_tool.py); a query that never needs visual
     disambiguation never loads it. Pass None to disable the tool entirely.
+    with_relations=False gives Gemini the names-only room JSON (the baseline).
     """
     data = load_scene_graph(scene_graph_path)
     scene_graph = data["scene_graph"]
     node_centroids = data.get("node_centroids", {})
     node_embeddings = data.get("node_embeddings", {})
 
-    room_json = build_room_json(scene_graph)
-    user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
+    room_json = build_room_json(scene_graph, with_relations=with_relations)
 
     tools = None
     if semantic_decoding_cfg is not None:
@@ -97,8 +109,8 @@ def plan(
             )
         tools = [make_clip_similarity_tool(node_embeddings, _build_novic_decoder)]
 
-    response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools)
-    thought, receptacle_id = parse_response(response, scene_graph.object_nodes.keys())
+    thought, receptacle_id, response = ground(room_json, command, gemini_client, scene_graph.object_nodes.keys(),
+                                              tools=tools)
 
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:

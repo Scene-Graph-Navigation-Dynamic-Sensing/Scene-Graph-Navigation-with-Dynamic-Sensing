@@ -37,6 +37,15 @@ RULES FOR REASONING:
 4. The id in your final CALL must be copied EXACTLY from a key in the JSON (a
    receptacle id) or an "id" field inside some receptacle's "contains" list (an
    object id). Never invent an id that isn't present.
+5. An object entry may also carry, when the scene graph has them:
+   "relation" -- how it rests in its receptacle (on / inside / belongs / support unknown);
+   "also" -- its side relations, e.g. "next to lamp_0 (lamp)", "attached to wall_1 (wall)",
+   "above sink_0 (sink)"; "status": "stale" with "last_seen_on" -- not seen since its
+   support moved, so it is a best guess and the robot will look again there.
+   When the request describes the target by where it is or what it touches ("the cup
+   on the laptop", "the picture above the sofa", "the lamp next to the bed", "the
+   towel hanging on the wall"), use the receptacle and these relations to pick the
+   one object that fits, before any visual similarity.
 
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]

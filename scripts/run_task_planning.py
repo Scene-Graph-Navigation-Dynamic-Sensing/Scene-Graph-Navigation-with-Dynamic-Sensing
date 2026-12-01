@@ -51,6 +51,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "If omitted, you'll be prompted for it interactively.")
     p.add_argument("--config", default="configs/pipeline.yaml")
     p.add_argument("--output_dir", default=None, help="Default: outputs/task_plans/")
+    p.add_argument("--names_only", action="store_true",
+                   help="Give Gemini only the names in each receptacle, without relations (the baseline)")
     return p
 
 
@@ -79,7 +81,8 @@ def main() -> None:
     if gemini_client.is_stub:
         logger.warning("Gemini client in stub mode (no/invalid API key) -- returning a placeholder plan.")
 
-    task_plan = plan(Path(args.scene_graph), command, gemini_client, semantic_decoding_cfg=cfg.get("semantic_decoding"))
+    task_plan = plan(Path(args.scene_graph), command, gemini_client, semantic_decoding_cfg=cfg.get("semantic_decoding"),
+                     with_relations=not args.names_only)
 
     print(f"\nCommand   : {task_plan.command}")
     print(f"Room      : {task_plan.room}")
