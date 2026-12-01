@@ -7,23 +7,34 @@ That function calls plan_status_update() from here when the caller knows each
 object's status; the DoVSG baseline does not, and behaves exactly as before.
 
 The robot only navigates: the scene changes between visits (people move
-things), never during a task. So an object the new video did not observe is
-not guessed into a new place; it is marked stale, and the robot looks again
-when it needs it.
+things), never during a task. An object the new video did not observe is
+judged by what happened to its support, and marked so the robot knows it was
+inferred, not seen.
 
 Statuses (the co-visibility gate's labels):
   present   seen in place          moved     seen elsewhere (id kept)
   removed   seen gone              deferred  not observed well enough
   added     new this visit (not in the status dict; anything unlisted counts as observed)
 
-R2  A deferred part ("belong") of a removed object is removed with it.
-R3  Stale: a deferred object whose support (any ancestor) was removed or
-    moved. It is kept, placed under the root with relation "unknown",
-    remembers `last_parent` (where to look again), and gets no side edges
-    ("next to", "attached to", "above", "leaning against"). It is placed
-    again by geometry once a visit observes it.
+A support and everything on it (its subtree) is one group. Things cannot
+float, and what stands on a table usually moves with it:
+
+R2  Removed with the support (inferred): an object not observed this visit
+    whose support (any ancestor) was removed is removed with it: dropped from
+    the graph and the map, its id retired. Parts too. Logged as "inferred",
+    and the dynamism model learns nothing from it.
+R3  Stale: an object not observed this visit whose support (any ancestor)
+    moved. The co-visibility gate first tries to match it to a new detection
+    on the support's new place (decide._group_moves); this is what is left.
+    It cannot still be at the old place, so its voxels are shifted with the
+    support (the support's centroid shift), it is placed under the root with
+    relation "unknown", remembers `last_parent` (look there), and gets no
+    side edges ("next to", "attached to", "above", "leaning against"). A
+    later visit tests it at that place and places it again once observed.
 R5  Walls persist across updates: see match_walls().
 R6  Ids of removed objects are retired and never given to a new object.
+
+An object observed this visit is always decided by its own evidence.
 """
 from __future__ import annotations
 
@@ -81,50 +92,100 @@ def seen_again(history_graph, status: dict) -> set[str]:
 
 def plan_status_update(history_graph, status: dict, removed_ids) -> dict:
     """Walks the memory tree below every removed and moved object and decides
-    for each deferred descendant (R2, R3):
+    for each descendant not observed this visit (R2, R3):
 
-      remove   a deferred part of a removed object (with its own subtree)
-      stale    {id: last parent}: every other deferred descendant of a removed
-               or moved object
-      replace  objects stale since an earlier visit that are observed now
-               (seen_again)
+      remove     removed with its removed support (with its own subtree)
+      inferred   the part of `remove` that is not a part of a removed object
+                 itself ("belong"): removed by inference, not by evidence
+      stale      {id: last parent}: below a moved support
+      shift_with {id: moved ancestor}: whose move its voxels follow
+      replace    objects stale since an earlier visit that are observed now
+                 (seen_again)
 
-    A descendant that was observed (present / moved / added) is left alone:
-    the evidence of where it is wins over its old support."""
+    A descendant that was observed (present / moved / added) is left alone,
+    and so is what lies below it: the evidence of where it is wins."""
     taken_out = set(removed_ids)               # callers pass removed + moved ids
     moved_ids = {cid for cid, s in status.items() if s == "moved"}
     removed_ids = taken_out - moved_ids
-    remove, stale = set(), {}
+    remove, inferred, stale, shift_with = set(), set(), {}, {}
 
     def observed(cid):
         return status.get(cid, "added") in OBSERVED
 
-    def walk(node, removed: bool):
+    def walk(node, root_id: str, removed: bool):
         for child in node.children.values():
             cid = child.node_id
-            if cid in removed_ids or observed(cid):
+            if cid in taken_out or observed(cid):
+                if removed and status.get(cid) == "present" and node.node_id in removed_ids:
+                    logger.warning(f"[relations] {cid} is seen in place on removed {node.node_id}: "
+                                   "the removal of its support may be wrong")
                 continue  # decided by its own evidence
-            if child.is_part and removed and node.node_id in removed_ids:
-                stack = [child]           # a part of the removed object itself goes with it
-                while stack:
-                    n = stack.pop()
-                    remove.add(n.node_id)
-                    stack.extend(n.children.values())
-                continue
-            stale[cid] = node.node_id
-            walk(child, removed)
+            if removed:
+                remove.add(cid)
+                if not (child.is_part and node.node_id in removed_ids):
+                    inferred.add(cid)
+            else:
+                stale[cid] = node.node_id
+                shift_with[cid] = root_id
+            walk(child, root_id, removed)
 
     for cid in removed_ids:
         node = history_graph.object_nodes.get(cid)
         if node is not None:
-            walk(node, True)
+            walk(node, cid, True)
     for cid in moved_ids:
         node = history_graph.object_nodes.get(cid)
         if node is not None:
-            walk(node, False)
+            walk(node, cid, False)
 
     replace = seen_again(history_graph, status) - removed_ids - moved_ids
-    return {"remove": remove, "stale": stale, "replace": replace}
+    return {"remove": remove, "inferred": inferred, "stale": stale, "shift_with": shift_with,
+            "replace": replace}
+
+
+def shift_objects(objects: list[dict], shift_with: dict, shifts: dict, view_dataset) -> list[str]:
+    """R3 on the instance objects (in place): each object in `shift_with` is
+    moved by its moved ancestor's shift (`shifts`: id -> xyz), voxels and
+    their colours, so it is not left floating at a place it cannot be.
+    Voxels that would leave the grid are dropped. Returns the ids shifted."""
+    by_id = {o["class_id"]: o for o in objects}
+    colours = getattr(view_dataset, "indexes_colors_mapping_dict", None)
+    res = float(view_dataset.resolution)
+    size = getattr(view_dataset, "voxel_num", None)
+    done = []
+    for cid, ancestor in shift_with.items():
+        obj, d = by_id.get(cid), shifts.get(ancestor)
+        if obj is None or d is None or not len(obj["indexes"]):
+            continue
+        old = np.asarray(obj["indexes"], dtype=np.int64)
+        pts = view_dataset.index_to_point(old) + res / 2 + np.asarray(d, dtype=np.float64)
+        new = np.asarray(view_dataset.point_to_index(pts), dtype=np.int64)
+        ok = np.all(np.abs(view_dataset.index_to_point(new) + res / 2 - pts) <= res, axis=1) & (new >= 0)
+        if size is not None:
+            ok &= new < int(np.prod(np.asarray(size, dtype=np.int64)))
+        if not ok.any():
+            continue
+        if colours is not None:
+            cols = [colours.get(int(i)) for i in old]
+            for i in old.tolist():
+                colours.pop(i, None)
+            for i, c, keep in zip(new.tolist(), cols, ok):
+                if keep and c is not None:
+                    colours[i] = c
+        obj["indexes"] = list(dict.fromkeys(new[ok].tolist()))
+        done.append(cid)
+    return done
+
+
+def drop_voxels(objects: list[dict], ids, view_dataset) -> None:
+    """Takes the voxels of the objects `ids` out of view_dataset's map (R2)."""
+    colours = getattr(view_dataset, "indexes_colors_mapping_dict", None)
+    if colours is None:
+        return
+    for o in objects:
+        if o["class_id"] in ids:
+            for i in o["indexes"]:
+                colours.pop(int(i), None)
 
 
 # ─── R6: ids never reused ───

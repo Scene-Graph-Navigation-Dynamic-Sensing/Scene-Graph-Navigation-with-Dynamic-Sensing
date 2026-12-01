@@ -98,7 +98,8 @@ from object_fusion.streaming import (StreamingFusion, prepare_native_libraries, 
 from perception.detection.tracked_yoloe_detector import TrackedYOLOEDetector  # noqa: E402
 from perception.detection.yoloe_seg_detector import YOLOESegDetector  # noqa: E402
 from scene_graph.builder.dovsg_relations import build_scene_graph_dovsg, remove_nodes  # noqa: E402
-from scene_graph.builder.relation_updates import OBSERVED, plan_status_update, retired_ids  # noqa: E402
+from scene_graph.builder.relation_updates import (OBSERVED, drop_voxels, plan_status_update,  # noqa: E402
+                                                  retired_ids, shift_objects)
 from scene_graph.storage.serializer import load_scene_graph, save_scene_graph  # noqa: E402
 from scene_graph.storage.visualizer import save_scene_graph_visualization  # noqa: E402
 from semantic_decoding.novic.novic_decoder import NOVICDecoder  # noqa: E402
@@ -449,10 +450,11 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
 
     `status` ({id: present / moved / removed / deferred}) comes from the
     co-visibility gate. With it, the objects a change touches but the video
-    did not observe are handled (docs/relation_updates_design.md): deferred
-    parts of a removed object are removed (from `objects` too, in place);
-    other deferred objects on a removed or moved one are kept as stale; stale
-    objects this visit observed are placed again. Without `status`, as the
+    did not observe are handled as a group with their support
+    (docs/relation_updates_design.md): those on a removed support are removed
+    with it (inferred; `objects` and the map lose them, in place); those on a
+    moved support are shifted with it and kept as stale; stale objects this
+    visit observed are placed again. Without `status`, as the
     DoVSG baseline calls it, nothing of this happens."""
     graph = copy.deepcopy(history_graph)
     ids = {o["class_id"] for o in objects}
@@ -464,8 +466,13 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
         plan = plan_status_update(graph, status, removed_ids)
         dropped = plan["remove"]
         if dropped:
+            drop_voxels(objects, dropped, obs)
             objects[:] = [o for o in objects if o["class_id"] not in dropped]
-            logger.info(f"[relations] parts removed with their object: {sorted(dropped)}")
+            logger.info(f"[relations] removed with their removed support: {sorted(dropped)} "
+                        f"(inferred, not seen: {sorted(plan['inferred']) or 'none'})")
+        shifts = {o["class_id"]: np.subtract(o["moved_to"], o["moved_from"]) for o in objects
+                  if status.get(o["class_id"]) == "moved" and "moved_to" in o and "moved_from" in o}
+        shifted = shift_objects(objects, plan["shift_with"], shifts, obs)
         # still unobserved: an earlier visit's stale mark stays
         for cid, s in previous_status.items():
             if s == "stale" and cid in ids and cid not in dropped and status.get(cid, "added") not in OBSERVED:
@@ -476,7 +483,7 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
         last_parent.update(plan["stale"])
         take_out += sorted(plan["replace"])
         if plan["stale"] or plan["replace"]:
-            logger.info(f"[relations] stale (support removed or moved, not observed): "
+            logger.info(f"[relations] stale (support moved, not observed; shifted with it: {sorted(shifted)}): "
                         f"{sorted(plan['stale']) or 'none'}; seen again, placed again: "
                         f"{sorted(plan['replace']) or 'none'}")
     orphans = remove_nodes(graph, take_out)
@@ -497,6 +504,7 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
                          | {cid for cid in removed_ids if cid not in ids})
     if status is not None:
         graph.object_status, graph.last_parent = node_status, last_parent
+        graph.inferred_removed = sorted(plan["inferred"])
     return graph, orphans
 
 

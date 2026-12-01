@@ -1,13 +1,14 @@
 """Relations through scene changes (scene_graph/builder/relation_updates.py,
-docs/relation_updates_design.md): persistent walls, stale objects, parts,
-retired ids. Minimal stand-ins for DoVSG's graph, so it
+docs/relation_updates_design.md): persistent walls, a support and what is on
+it as one group (removed with it, shifted with it), stale objects, retired ids. Minimal stand-ins for DoVSG's graph, so it
 runs without the vendored Scene-Graph-Generation checkout."""
 import numpy as np
 from shapely.geometry import MultiPoint
 
 from scene_graph.builder.extra_relations import build_extra_relations
 from scene_graph.builder.dovsg_relations import compute_next_to
-from scene_graph.builder.relation_updates import match_walls, plan_status_update, retired_ids, seen_again
+from scene_graph.builder.relation_updates import (drop_voxels, match_walls, plan_status_update, retired_ids,
+                                                  seen_again, shift_objects)
 
 ROOT = "floor_0"
 
@@ -28,6 +29,27 @@ class _Graph:
     def add(self, node_id, parent_id, relation="on", is_part=False):
         self.object_nodes[node_id] = _Node(node_id, self.object_nodes[parent_id], relation, is_part)
         return self
+
+
+class _Grid:
+    """index <-> point on a 0.1 m grid of 50 x 50 x 50 voxels from the origin."""
+    resolution = 0.1
+    voxel_num = (50, 50, 50)
+
+    def __init__(self, colours=None):
+        self.indexes_colors_mapping_dict = dict(colours or {})
+
+    def index_to_point(self, idx):
+        idx = np.asarray(idx)
+        return np.stack([idx // 2500, (idx // 50) % 50, idx % 50], axis=-1) * self.resolution
+
+    def point_to_index(self, pts):
+        v = np.floor(np.asarray(pts) / self.resolution + 1e-9).astype(np.int64)
+        return v[..., 0] * 2500 + v[..., 1] * 50 + v[..., 2]
+
+
+def _vox(x, y, z):
+    return x * 2500 + y * 50 + z
 
 
 def _wall(id_, normal, offset):
@@ -79,38 +101,43 @@ def _room():
     return g
 
 
-def test_objects_on_a_removed_support_that_were_not_seen_become_stale():
+def test_objects_on_a_removed_support_that_were_not_seen_go_with_it():
     status = {"table_0": "removed", "cup_0": "deferred", "spoon_0": "deferred",
               "box_0": "deferred", "lid_0": "deferred"}
     plan = plan_status_update(_room(), status, ["table_0"])
-    assert plan["stale"] == {"cup_0": "table_0", "spoon_0": "cup_0", "box_0": "table_0", "lid_0": "box_0"}
-    assert plan["remove"] == set()          # lid_0 belongs to box_0, which is kept (stale)
+    assert plan["remove"] == {"cup_0", "spoon_0", "box_0", "lid_0"}
+    assert plan["inferred"] == {"cup_0", "spoon_0", "box_0", "lid_0"}
+    assert plan["stale"] == {}
 
 
 def test_an_object_seen_after_its_support_went_is_left_to_its_evidence():
-    status = {"table_0": "removed", "cup_0": "present", "spoon_0": "deferred"}
-    plan = plan_status_update(_room(), status, ["table_0"])
-    assert plan["stale"] == {}               # the seen cup is placed by geometry; the spoon stays below it
+    status = {"table_0": "removed", "cup_0": "present", "spoon_0": "deferred", "box_0": "removed",
+              "lid_0": "deferred"}
+    plan = plan_status_update(_room(), status, ["table_0", "box_0"])
+    assert "cup_0" not in plan["remove"] and "spoon_0" not in plan["remove"]   # the seen cup holds the spoon
+    assert plan["remove"] == {"lid_0"} and plan["inferred"] == set()           # lid_0: part of removed box_0
 
 
 def test_a_part_goes_with_its_removed_object():
     plan = plan_status_update(_room(), {"cabinet_0": "removed", "handle_0": "deferred"}, ["cabinet_0"])
-    assert plan["remove"] == {"handle_0"} and plan["stale"] == {}
+    assert plan["remove"] == {"handle_0"} and plan["inferred"] == set() and plan["stale"] == {}
 
 
-def test_unseen_objects_on_a_moved_support_become_stale_not_guessed():
+def test_unseen_objects_on_a_moved_support_are_stale_and_follow_it():
     status = {"tray_0": "moved", "mug_0": "deferred", "cabinet_0": "moved", "handle_0": "deferred"}
     plan = plan_status_update(_room(), status, ["tray_0", "cabinet_0"])
     assert plan["stale"] == {"mug_0": "tray_0", "handle_0": "cabinet_0"}
+    assert plan["shift_with"] == {"mug_0": "tray_0", "handle_0": "cabinet_0"}
     assert plan["remove"] == set()
-    status["mug_0"] = "present"                          # seen: geometry places it
-    assert "mug_0" not in plan_status_update(_room(), status, ["tray_0", "cabinet_0"])["stale"]
+    status["mug_0"] = "moved"                            # matched on the tray's new place
+    assert "mug_0" not in plan_status_update(_room(), status, ["tray_0", "cabinet_0", "mug_0"])["stale"]
 
 
-def test_stale_reaches_the_whole_unseen_chain():
+def test_the_whole_unseen_chain_follows_the_moved_support():
     status = {"table_0": "moved", "cup_0": "deferred", "spoon_0": "deferred", "box_0": "present"}
     plan = plan_status_update(_room(), status, ["table_0"])
     assert plan["stale"] == {"cup_0": "table_0", "spoon_0": "cup_0"}
+    assert plan["shift_with"] == {"cup_0": "table_0", "spoon_0": "table_0"}
 
 
 def test_a_stale_object_seen_again_is_placed_again():
@@ -120,6 +147,22 @@ def test_a_stale_object_seen_again_is_placed_again():
     assert seen_again(g, status) == {"cup_0"}
     assert plan_status_update(g, status, [])["replace"] == {"cup_0"}
     assert seen_again(g, {"cup_0": "deferred", "mug_0": "deferred"}) == set()   # nothing to redo
+
+
+def test_shift_moves_voxels_and_colours_and_drops_off_grid_ones():
+    old = [_vox(10, 10, 10), _vox(10, 48, 10)]
+    g = _Grid({old[0]: (1, 0, 0), old[1]: (0, 1, 0)})
+    objects = [{"class_id": "mug_0", "indexes": list(old)}]
+    assert shift_objects(objects, {"mug_0": "tray_0"}, {"tray_0": (0.0, 0.3, 0.0)}, g) == ["mug_0"]
+    assert objects[0]["indexes"] == [_vox(10, 13, 10)]                     # y 48 + 3 left the grid
+    assert g.indexes_colors_mapping_dict == {_vox(10, 13, 10): (1, 0, 0)}
+
+
+def test_drop_voxels_takes_an_object_out_of_the_map():
+    g = _Grid({_vox(1, 1, 1): (1, 0, 0), _vox(2, 2, 2): (0, 1, 0)})
+    drop_voxels([{"class_id": "cup_0", "indexes": [_vox(1, 1, 1)]}, {"class_id": "box_0", "indexes": [_vox(2, 2, 2)]}],
+                {"cup_0"}, g)
+    assert g.indexes_colors_mapping_dict == {_vox(2, 2, 2): (0, 1, 0)}
 
 
 # ─── R3 stale objects get no inferred edges; R8 edge records ───
