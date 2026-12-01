@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -38,8 +38,28 @@ SEM = {"hanging on": "hanging on", "hanging in": "hanging in", "attached to": "a
 STRUCT_NOT_FLOOR = {"wall", "ceiling"}
 # GT predicate -> the extra geometry predicate that counts as a hit (extra_relations.py)
 GEO_EXTRA = {"attached to": "attached to", "hanging on": "attached to", "leaning against": "leaning against"}
-GEO_EXTRA_GT = {"attached to": {"attached to", "hanging on"}, "leaning against": {"leaning against"},
-                "above": {"higher than", "hanging on", "hanging in"}}
+# Table C. 3DSSG annotates only some pairs, so an extra edge is checked against what 3DSSG says about
+# its pair, if anything: GT that agrees, GT that contradicts it, or no GT on the question (not annotated).
+# Keys "fwd" are GT predicates of (subject, object), "rev" of (object, subject).
+_ON = {"standing on", "lying on", "supported by"}
+GEO_EXTRA_GT = {
+    "attached to": {"agree": {"fwd": {"attached to", "hanging on"}},
+                    "contradict": {"fwd": _ON | {"leaning against"}}},
+    "above": {"agree": {"fwd": {"higher than", "hanging on", "hanging in"} | _ON},
+              "contradict": {"fwd": {"lower than"}, "rev": {"higher than", "hanging on"} | _ON}},
+    "leaning against": {"agree": {"fwd": {"leaning against"}},
+                        "contradict": {"fwd": _ON | {"attached to", "hanging on"}}},
+}
+
+
+def judge(predicate: str, fwd: set, rev: set) -> str:
+    """'agree', 'contradict' or 'unannotated': what 3DSSG says about one extra edge."""
+    rule = GEO_EXTRA_GT.get(predicate, {})
+    for verdict in ("agree", "contradict"):
+        sets = rule.get(verdict, {})
+        if fwd & sets.get("fwd", set()) or rev & sets.get("rev", set()):
+            return verdict
+    return "unannotated"
 
 
 def pooled(npz):
@@ -60,7 +80,8 @@ def main():
     args = ap.parse_args()
 
     A = defaultdict(int)                  # counters for task A
-    C = defaultdict(lambda: defaultdict(int))   # extra geometry edges: predicate -> n / correct
+    C = defaultdict(lambda: defaultdict(int))   # extra geometry edges: predicate -> n / agree / contradict
+    unannotated = defaultdict(Counter)          # predicate -> (subject label, object label) -> edges
     has_extra = False
     B = defaultdict(lambda: defaultdict(int))
     examples, scans = [], 0
@@ -151,8 +172,11 @@ def main():
         for s, o, p in meta["gt"]:
             gt_by_pair[(s, o)].add(p)
         for s, o, p in extra:
+            verdict = judge(p, gt_by_pair[(s, o)], gt_by_pair[(o, s)])
             C[p]["n"] += 1
-            C[p]["correct"] += bool(gt_by_pair[(s, o)] & GEO_EXTRA_GT.get(p, set()))
+            C[p][verdict] += 1
+            if verdict == "unannotated":
+                unannotated[p][(lab.get(s, s), lab.get(o, o))] += 1
 
     n = max(A["subjects"], 1)
     pct = lambda k: f"{100 * A[k] / n:.1f}%"   # noqa: E731
@@ -180,15 +204,20 @@ def main():
     lines.append(f"| **all** | {tot['n']} | {100 * tot['covered'] / max(tot['n'], 1):.0f}% | "
                  f"{100 * tot['ra_top1'] / cv:.0f}% | {100 * tot['ra_top3'] / cv:.0f}% | |")
     if has_extra:
-        lines += ["", "## C. Precision of the extra geometry edges", "",
-                  "| Geometry predicate | Edges | Matching GT predicate | Precision |", "|---|---:|---|---:|"]
+        lines += ["", "## C. Extra geometry edges against what 3DSSG says about their pair", "",
+                  "| Geometry predicate | Edges | GT agrees | GT contradicts | Not annotated | "
+                  "Precision on annotated |", "|---|---:|---:|---:|---:|---:|"]
         for p, c in sorted(C.items()):
-            lines.append(f"| {p} | {c['n']} | {', '.join(sorted(GEO_EXTRA_GT.get(p, [])))} | "
-                         f"{100 * c['correct'] / max(c['n'], 1):.0f}% |")
+            annotated = c["agree"] + c["contradict"]
+            prec = f"{100 * c['agree'] / annotated:.0f}% of {annotated}" if annotated else "n/a"
+            lines.append(f"| {p} | {c['n']} | {c['agree']} | {c['contradict']} | {c['unannotated']} | {prec} |")
+        lines += ["", "Not annotated: 3DSSG says nothing about the pair on this question (it lists only 41 "
+                  "'higher than' pairs in 60 scans). Most common such pairs, for a manual check:", ""]
+        for p, pairs in sorted(unannotated.items()):
+            lines.append(f"- {p}: " + "; ".join(f"{a} / {b} ({k})" for (a, b), k in pairs.most_common(12)))
     if has_extra:
         lines += ["", "Voxel recall counts only pairs whose subject is an object (3DSSG also has wall attached to "
-                  "floor, ceiling attached to wall, ...). 3DSSG does not list every 'higher than' or 'leaning "
-                  "against' pair, so the precision of 'above' and 'leaning against' is a lower bound."]
+                  "floor, ceiling attached to wall, ...)."]
     lines += ["", "RA top-1 / top-3 are over co-visible pairs: its best (or top three) of the 20 predicates is the GT one.",
               "", "## Where the two disagree (first 25)", ""] + [f"- {e}" for e in examples]
     out = args.root / f"report_{args.model}.md"
