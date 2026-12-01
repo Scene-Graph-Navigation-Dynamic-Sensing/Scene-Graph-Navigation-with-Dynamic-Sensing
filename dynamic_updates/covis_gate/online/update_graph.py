@@ -84,6 +84,7 @@ def save_built(built: dict, scene_name: str, sg_dir) -> dict:
     emb = {o["class_id"]: np.asarray(o["semantic_embedding"], np.float32) for o in objects if "semantic_embedding" in o}
     pkl, js = save_scene_graph(sg_dir, scene_name, graph, objects, emb, view_dataset=built["vd"])
     return {"new_parent": new_parent, "saved": [str(pkl), str(js)],
+            "inferred_removed": list(getattr(graph, "inferred_removed", ())),
             "added": [{"class_id": o["class_id"], "class_name": o["class_name"], "voxels": len(o["indexes"]),
                        "novic_label": o.get("novic_label")} for o in built["added"]],
             "voxels_after": int(len(built["vd"].indexes_colors_mapping_dict))}
@@ -93,9 +94,10 @@ def learn_visit(model, ccfg: dict, scene_name: str, final: dict, saved: dict, sg
     """§9: learn the move rates from this visit and save them next to the scene graph."""
     new_parent, added = saved["new_parent"], saved["added"]
     learned = {}
+    inferred = set(saved.get("inferred_removed", ()))
     for c in model.names:
         learned[c] = model.dyn.learn(c, final[c], model.t_now, ccfg, parent=new_parent.get(c, model.parent_of.get(c)))
-        if final[c] == "removed":
+        if final[c] == "removed" or c in inferred:   # inferred: gone with its removed support
             model.dyn.archive(c)
     for o in added:
         model.dyn.add(o, model.t_now, ccfg, parent=new_parent.get(o["class_id"]))

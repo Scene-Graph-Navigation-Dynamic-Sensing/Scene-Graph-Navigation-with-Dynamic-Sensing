@@ -9,6 +9,12 @@
                          shape = overlap once the two centroids coincide (a moved object is not at its
                          old place, so DovSG's place overlap would be 0). The Hungarian assignment
                          maximises sum s_iu x p(parent_u | i) (eq. 20); a pair is MOVED when s_iu >= delta
+  group moves            a memory object whose support was matched as moved, and that was not matched
+                         itself (deferred, or absent without a match), is offered the unexplained objects
+                         that sit on the support's match in the new video or near its old place shifted by
+                         the support's move: a pair with s_iu >= delta is MOVED with it (group_moved).
+                         Without this a cup on a moved table that the old place did not show as absent
+                         is re-detected on the table as a new object, a duplicate of the stale memory cup.
   leftovers              absent and unmatched -> REMOVED; unexplained new-video objects in space the
                          memory did not have occupied -> ADDED
 """
@@ -48,10 +54,11 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
 
 
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
-              n_receptacles, remaining_tree, dcfg) -> dict:
+              n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None) -> dict:
     """obs_parent_obs[u]: id (in the new video's graph) of what new-video object u stands on / is in, or None.
     It becomes a memory id through the "explains" matches (the root, the floor, keeps its id).
     receptacles_of[i]: memory object i's receptacle counts.
+    mem_parent ({memory id: its support's memory id}) turns on the group moves.
     Returns rows per new-video object and the moved pairs."""
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial import cKDTree
@@ -112,6 +119,8 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
         for a, b in zip(ra, cb):
             if s[a, b] >= dcfg["delta"]:
                 moved[absent[a]] = unexplained[b]
+    group_moved = _group_moves(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, rows,
+                               moved, mem_emb, mem_parent, dcfg) if mem_parent else []
     for i, u in moved.items():
         rows[u]["decision"] = "moved"
         rows[u]["memory_id"] = memory_objects[i]["class_id"]
@@ -121,9 +130,54 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     final = {}
     for i, lab in enumerate(labels):
         cid = memory_objects[i]["class_id"]
-        if lab == "absent":
-            final[cid] = "moved" if i in moved else "removed"
+        if i in moved:
+            final[cid] = "moved"
         else:
-            final[cid] = lab
+            final[cid] = "removed" if lab == "absent" else lab
     return {"rows": rows, "moved": {memory_objects[i]["class_id"]: u for i, u in moved.items()},
-            "labels": final, "redetected_in_place": redetected, "pair_scores": pair_scores}
+            "labels": final, "redetected_in_place": redetected, "pair_scores": pair_scores,
+            "group_moved": group_moved}
+
+
+def _group_moves(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, rows, moved,
+                 mem_emb, mem_parent, dcfg) -> list[dict]:
+    """Adds to `moved` (in place) the objects that moved with a moved support (see the module docstring).
+    Breadth first, so a cup on a tray on a moved table follows the tray once the tray is matched."""
+    idx = {o["class_id"]: i for i, o in enumerate(memory_objects)}
+    children: dict[int, list[int]] = {}
+    for cid, parent in mem_parent.items():
+        if cid in idx and parent in idx:
+            children.setdefault(idx[parent], []).append(idx[cid])
+    taken = set(moved.values())
+    max_dist = dcfg.get("group_move_distance_m", 0.3)
+    out, queue = [], list(moved)
+    while queue:
+        si = queue.pop(0)
+        su = moved[si]
+        shift = obs_pts[su].mean(0) - mem_obj_pts[si].mean(0)
+        for ci in children.get(si, []):
+            if ci in moved or labels[ci] not in ("deferred", "absent") or len(mem_obj_pts[ci]) == 0:
+                continue
+            expected = mem_obj_pts[ci].mean(0) + shift
+            best = None
+            for r in rows:
+                u = r["index"]
+                if r["decision"] != "unexplained" or u in taken:
+                    continue
+                on_it = obs_parent_obs[u] is not None and obs_parent_obs[u] == obs_objects[su]["class_id"]
+                dist = float(np.linalg.norm(obs_pts[u].mean(0) - expected))
+                if not (on_it or dist <= max_dist):
+                    continue
+                cos = float(mem_emb[ci] @ _embedding(obs_objects[u]))
+                s = 0.3 * shape_overlap(mem_obj_pts[ci], obs_pts[u], dcfg["shape_distance_m"]) + 0.7 * cos
+                if s >= dcfg["delta"] and (best is None or s > best[0]):
+                    best = (s, u, on_it, dist)
+            if best is not None:
+                s, u, on_it, dist = best
+                moved[ci] = u
+                taken.add(u)
+                queue.append(ci)
+                out.append({"memory": memory_objects[ci]["class_id"], "new": obs_objects[u]["class_id"],
+                            "with": memory_objects[si]["class_id"], "s": round(s, 3), "on_support": on_it,
+                            "distance_m": round(dist, 3), "was": labels[ci]})
+    return out

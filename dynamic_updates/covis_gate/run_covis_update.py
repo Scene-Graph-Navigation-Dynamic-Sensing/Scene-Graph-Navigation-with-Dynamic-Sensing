@@ -132,6 +132,8 @@ DEFAULT_CFG = {
     "min_novelty": 0.4,
     "shape_distance_m": 0.05,
     "delta": 0.75,
+    "group_moves": True,            # an unmatched object on a moved support may move with it (decide._group_moves)
+    "group_move_distance_m": 0.3,   # ... if the new one sits on the support's match or this near its shifted place
     "beta": 1.0,
     "redetection_overrides_absent": True,
     # step 5: where the detector runs (targeted.py)
@@ -464,7 +466,8 @@ def main():
     mem_obj_pts = [mem_pts[owner == n] for n in range(n_obj)]
     if obs_objects:
         assoc = D.associate(objects, mem_obj_pts, list(labels), obs_objects, obs_pts, obs_parent_obs, root_id,
-                            [dyn.rec(c)["receptacles"] for c in names], n_receptacles, remaining_tree, ccfg)
+                            [dyn.rec(c)["receptacles"] for c in names], n_receptacles, remaining_tree, ccfg,
+                            mem_parent=parent_of if ccfg["group_moves"] else None)
     else:
         assoc = {"rows": [], "moved": {}, "redetected_in_place": [], "pair_scores": [],
                  "labels": {c: ("removed" if labels[n] == "absent" else labels[n]) for n, c in enumerate(names)}}
@@ -521,9 +524,10 @@ def main():
     # ── 7. learn (§9) ──
     new_parent = {r["child"]: r["parent"] for r in scene_graph_to_relations(graph) if r["relation"] in ("on", "inside")}
     learned = {}
+    inferred = set(getattr(graph, "inferred_removed", ()))
     for c in names:
         learned[c] = dyn.learn(c, final[c], t_now, ccfg, parent=new_parent.get(c, parent_of.get(c)))
-        if final[c] == "removed":
+        if final[c] == "removed" or c in inferred:   # inferred: gone with its removed support
             dyn.archive(c)
     for o in added:
         dyn.add(o, t_now, ccfg, parent=new_parent.get(o["class_id"]))
@@ -561,6 +565,9 @@ def main():
         "added": [o["class_id"] for o in added], "deferred": [c for c, l in final.items() if l == "deferred"],
         "redetected_in_place": assoc["redetected_in_place"], "new_video_objects": assoc["rows"],
         "association_scores": assoc["pair_scores"], "re_placed_after_removal": orphans,
+        "moved_with_support": assoc.get("group_moved", []),
+        "removed_with_support_inferred": list(getattr(graph, "inferred_removed", ())),
+        "stale": sorted(k for k, v in (getattr(graph, "object_status", {}) or {}).items() if v == "stale"),
         "voxels_before": int(len(mem_idx)), "voxels_after": int(len(vd.indexes_colors_mapping_dict)),
         "saved": [str(pkl_path), str(json_path), str(sg_dir / f"{args.scene_name}_dynamism.json")]}
     summary["steps"]["7_learning"] = learned
