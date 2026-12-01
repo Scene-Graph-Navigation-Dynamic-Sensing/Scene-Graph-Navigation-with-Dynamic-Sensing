@@ -38,7 +38,15 @@ attached to
            wall's extent), not to its points: a scan has no wall surface
            behind a mirror or picture. A picture on a wall has
            nearly all its points at the wall; a table pushed against a wall
-           has only its back edge there. "hanging on" is not separated from
+           has only its back edge there.
+           Flush with a wall: an object on the floor (or with no support)
+           that is at least `attach_flush_min_height_m` tall and has at least
+           `attach_flush_min_share` of its points within
+           `attach_flush_max_depth_m` of a wall plane is attached to that
+           wall too: a door, window, curtain or blind reaches the floor but
+           hangs on the wall. The tree keeps its "on floor"; this is a side
+           edge. A nightstand or table by the wall is too deep to be flush.
+           "hanging on" is not separated from
            "attached to": geometry cannot tell them apart, a semantic model
            can.
 
@@ -70,6 +78,9 @@ DEFAULTS = {
     "attach_min_contact": 0.15,
     "attach_min_height_m": 0.30,     # wall-mounted things hang above this; lower ones are support misses
     "attach_min_clearance_m": 0.25,  # an object right above another (closer than this) rests on it
+    "attach_flush_max_depth_m": 0.15,   # flush with a wall: points within this of its plane ...
+    "attach_flush_min_share": 0.8,      # ... for at least this share of them
+    "attach_flush_min_height_m": 0.5,   # and at least this tall (a shoe by the wall is not attached)
     "above_max_gap_m": 1.0,
     "leaning_min_tilt_deg": 10.0,
     "leaning_max_tilt_deg": 60.0,
@@ -255,6 +266,7 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
 
         # ── attached to ──
         unsupported = relation is None or (parent == root_id and info["lower_z"] >= stand_floor_threshold)
+        attached = False
         if unsupported and info["lower_z"] >= p["attach_min_height_m"] and not _rests_on_something(a):
             best, best_share = None, 0.0
             mid_z = 0.5 * (info["base_z"] + info["upper_z"])
@@ -267,6 +279,18 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
             if best is not None and best_share >= p["attach_min_contact"]:
                 edges.append({"subject": a, "predicate": "attached to", "object": best,
                               "contact": round(best_share, 3)})
+                attached = True
+        if (not attached and parent == root_id
+                and info["upper_z"] - info["base_z"] >= p["attach_flush_min_height_m"]):
+            best, best_share = None, 0.0
+            for w in walls:
+                if w["id"] in trees:
+                    share = _contact_share(points, trees[w["id"]], p["attach_flush_max_depth_m"])
+                    if share > best_share:
+                        best, best_share = w["id"], share
+            if best is not None and best_share >= p["attach_flush_min_share"]:
+                edges.append({"subject": a, "predicate": "attached to", "object": best,
+                              "contact": round(best_share, 3), "flush": True})
 
         # ── above ──
         best, best_gap = None, None

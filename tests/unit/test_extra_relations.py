@@ -123,3 +123,22 @@ def test_lamp_whose_base_was_missed_is_not_attached_to_the_wall():
     lamp = _box([0.03, 1.0, 0.2], [0.3, 1.3, 1.6], rng)            # base not seen: starts 20 cm up
     _, edges = _run({"lamp_0": lamp}, {"lamp_0": (ROOT, "on")}, [_wall_points(rng)])
     assert not any(p == "attached to" for _, p, _ in edges)
+
+
+def test_door_and_curtain_flush_with_a_wall_are_attached_though_on_the_floor():
+    rng = np.random.default_rng(9)
+    wall = _wall_points(rng)
+    door = _box([0.0, 0.5, 0.0], [0.05, 1.4, 2.0], rng, 2000)         # in the wall plane, to the floor
+    curtain = _box([0.03, 2.5, 0.02], [0.14, 3.5, 2.3], rng, 2000)    # hangs 3-14 cm off the wall
+    objects = {"door_0": door, "curtain_0": curtain}
+    _, edges = _run(objects, {"door_0": (ROOT, "on"), "curtain_0": (ROOT, "on")}, [wall])
+    assert {("door_0", "attached to", "wall_0"), ("curtain_0", "attached to", "wall_0")} <= edges
+
+
+def test_nightstand_and_shoe_by_a_wall_are_not_attached():
+    rng = np.random.default_rng(10)
+    nightstand = _box([0.02, 1.0, 0.0], [0.45, 1.5, 0.6], rng, 2000)  # too deep to be flush
+    shoe = _box([0.02, 2.0, 0.0], [0.12, 2.3, 0.12], rng)             # flush but too low
+    objects = {"nightstand_0": nightstand, "shoe_0": shoe}
+    _, edges = _run(objects, {"nightstand_0": (ROOT, "on"), "shoe_0": (ROOT, "on")}, [_wall_points(rng)])
+    assert not any(p == "attached to" for _, p, _ in edges)
