@@ -44,6 +44,24 @@ def cross_track(points: np.ndarray, path: np.ndarray) -> np.ndarray:
     return best
 
 
+def plan_occupancy(scene_graph_path, plan: dict, config_path) -> tuple[np.ndarray, tuple[float, float], float]:
+    """The 2D occupancy grid A* planned `plan` on (grid[y, x] True = obstacle or
+    within the robot-radius margin), its (x, y) origin and its resolution."""
+    nav = yaml.safe_load(Path(config_path).read_text()).get("navigation", {})
+    # plan values win: they are what A* actually ran with
+    res = plan.get("resolution", nav.get("resolution", 0.05))
+    occ = build_occupancy_map(
+        PersistedVoxelMap.from_dict(load_scene_graph(scene_graph_path)["voxel_map"]),
+        min_height=plan.get("min_height", nav.get("min_height", 0.2)),
+        max_height=plan.get("max_height", nav.get("max_height", 1.4)),
+        resolution=res,
+        occ_threshold=nav.get("occ_threshold", 100),
+        conservative=nav.get("conservative", False),
+        occ_avoid=int(np.ceil(plan.get("occ_avoid_radius", nav.get("occ_avoid_radius", 0.4)) / res)),
+    )
+    return np.asarray(occ.grid).squeeze(), tuple(occ.origin), res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scene_graph", required=True)
@@ -64,20 +82,7 @@ def main() -> int:
     walked_sim = np.stack([rows["x"], rows["y"], np.zeros(len(rows))], 1)
     walked = apply(sim_to_map, walked_sim)[:, :2]
 
-    nav = yaml.safe_load(Path(args.config).read_text()).get("navigation", {})
-    # plan values win: they are what A* actually ran with
-    res = plan.get("resolution", nav.get("resolution", 0.05))
-    occ = build_occupancy_map(
-        PersistedVoxelMap.from_dict(load_scene_graph(args.scene_graph)["voxel_map"]),
-        min_height=plan.get("min_height", nav.get("min_height", 0.2)),
-        max_height=plan.get("max_height", nav.get("max_height", 1.4)),
-        resolution=res,
-        occ_threshold=nav.get("occ_threshold", 100),
-        conservative=nav.get("conservative", False),
-        occ_avoid=int(np.ceil(plan.get("occ_avoid_radius", nav.get("occ_avoid_radius", 0.4)) / res)),
-    )
-    grid = np.asarray(occ.grid).squeeze()
-    ox, oy = occ.origin
+    grid, (ox, oy), res = plan_occupancy(args.scene_graph, plan, args.config)
 
     wps = np.asarray([w[:2] for w in plan["waypoints"]])
     ct = cross_track(walked, wps)

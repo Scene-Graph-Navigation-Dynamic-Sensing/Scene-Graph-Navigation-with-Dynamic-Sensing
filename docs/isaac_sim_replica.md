@@ -24,6 +24,34 @@ scripts/sim_go_to.sh "go to the table with the flower pot on it" replica_room_2_
 - `--dry_run` prints the waypoints in both frames and does not move the robot.
 - Any other flag goes to `waypoint_follower.py`, for example `--max_lin 0.3` or `--pass_tol 0.4`.
 
+## Recording a run as a video
+
+`scripts/sim_record_run.sh` takes the same arguments as `sim_go_to.sh`. It records the Go2's
+onboard ZED camera and its pose while it drives (`scripts/sim_camera_recorder.py`, a ROS node
+started inside the container), then writes a side-by-side video. The camera is on the left. On the
+right is a top-down map with the A\* plan and the robot's live position and trail
+(`scripts/make_sim_video.py`). The sim keeps running headless, so nothing has to be restarted.
+
+```bash
+KEEP_FRAMES=1 scripts/sim_record_run.sh "go to the stool" replica_room_2_final \
+    --scene_graph results/replica_final/room_2/scene_graph/replica_room_2_final.pkl \
+    --goal_id stool_0 --stop_distance 0.8
+```
+
+Everything goes to `results/sim_runs/<scene>_<time>/`:
+
+| file | what |
+|---|---|
+| `run.mp4` | the video (h264, 1500×540, sim time shown on it) |
+| `planned_vs_walked.png`, `summary.txt` | the plot and numbers from `plot_sim_run.py` |
+| `<plan>.json`, `<plan>_executed.csv`, `*_map_to_sim.json` | plan, walked trajectory and frame transform |
+| `frames.csv`, `odom.csv`, `frames/` | the recording. `frames/` (~75 MB a run) is kept only with `KEEP_FRAMES=1`, which lets `make_sim_video.py` re-render the video later |
+| `run.log` | the full `sim_go_to.sh` output |
+
+The video shows only the robot's own camera, not a third-person view. The sim runs headless over
+WebRTC, so its follow camera has no window to record. A third-person video means relaunching the
+sim with `./isaac-launch.sh run --gui` and recording display `:0` with `ffmpeg -f x11grab`.
+
 ## Before you run it
 
 1. **The sim must have the same scan loaded.** In
@@ -85,6 +113,23 @@ looping: after overshooting an intermediate waypoint by more than 0.15 m, it sto
 round and walked back. `waypoint_follower.py --pass_tol` (default 0.4 m) now treats an
 intermediate waypoint as reached once the robot is past the end of its segment and within that
 distance of it.
+
+### Recorded runs (`results/sim_runs/`)
+
+| run | goal | planned | walked | cross-track max | stop → goal |
+|---|---|---|---|---|---|
+| `replica_room_2_final_20261201_143408` | `painting_0` | 5.55 m | 6.93 m | 0.66 m | 0.72 m |
+| `replica_room_2_final_20261201_152212` | `stool_0` | 5.43 m | 6.36 m | 0.27 m | 0.86 m |
+
+Both used `--goal_id`, because the Gemini free-tier quota of 20 requests a day had run out. The
+first video's captions are drawn with an outline that looks doubled; that is fixed from the second
+run on. The stool run started inside the margin around the wall, where the robot had stopped at
+the painting. Before the fix below, A\* could not plan from there.
+
+**Start-point snapping** (`navigation/core/astar.py`): a start or goal cell that is blocked used to
+be moved only to one of its 8 neighbours. A robot that stops within `occ_avoid_radius` of an object
+is often several cells deep in blocked space, so A\* refused to plan from there. It now takes the
+nearest free cell within `max_snap_m` (1 m).
 
 ## Known limits
 

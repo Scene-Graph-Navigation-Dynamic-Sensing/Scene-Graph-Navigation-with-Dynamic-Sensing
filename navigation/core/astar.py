@@ -66,11 +66,14 @@ class AStar:
         origin: tuple[float, float],
         resolution: float,
         heuristic: Heuristic = "euclidean",
+        max_snap_m: float = 1.0,
     ) -> None:
         self.heuristic = heuristic
         self.is_occ = is_occ
         self.origin = origin
         self.resolution = resolution
+        # how far a blocked start/goal may be moved to the nearest free cell
+        self.max_snap_cells = max(1, int(math.ceil(max_snap_m / resolution)))
 
     def point_is_occupied(self, x: int, y: int) -> bool:
         occ_map = self.is_occ
@@ -195,7 +198,19 @@ class AStar:
         for neighbor_pt in neighbor_pts:
             if not self.point_is_occupied(*neighbor_pt):
                 return neighbor_pt
-        raise ValueError("Start/goal point sits on a non-navigable cell with no free neighbor -- check the occupancy map / min_height / max_height settings.")
+        # Deeper inside blocked cells, e.g. a robot that stopped next to an object
+        # stands within the robot-radius margin around it: take the nearest free
+        # cell, searching outward ring by ring up to max_snap_cells.
+        for r in range(2, self.max_snap_cells + 1):
+            ring = [(pt[0] + dx, pt[1] + dy)
+                    for dx in range(-r, r + 1) for dy in range(-r, r + 1)
+                    if max(abs(dx), abs(dy)) == r]
+            free = [p for p in ring if not self.point_is_occupied(*p)]
+            if free:
+                return min(free, key=lambda p: (p[0] - pt[0]) ** 2 + (p[1] - pt[1]) ** 2)
+        raise ValueError(
+            f"Start/goal point sits on a non-navigable cell with no free cell within "
+            f"{self.max_snap_cells * self.resolution:.2f} m -- check the occupancy map / min_height / max_height settings.")
 
     def get_reachable_points(self, start_pt: tuple[int, int]) -> set[tuple[int, int]]:
         """Flood-fill of every free cell reachable from start_pt."""
