@@ -91,8 +91,9 @@ def plan_status_update(history_graph, status: dict, removed_ids) -> dict:
 
     A descendant that was observed (present / moved / added) is left alone:
     the evidence of where it is wins over its old support."""
-    removed_ids = set(removed_ids)
+    taken_out = set(removed_ids)               # callers pass removed + moved ids
     moved_ids = {cid for cid, s in status.items() if s == "moved"}
+    removed_ids = taken_out - moved_ids
     remove, stale = set(), {}
 
     def observed(cid):
@@ -117,7 +118,7 @@ def plan_status_update(history_graph, status: dict, removed_ids) -> dict:
         node = history_graph.object_nodes.get(cid)
         if node is not None:
             walk(node, True)
-    for cid in moved_ids - removed_ids:
+    for cid in moved_ids:
         node = history_graph.object_nodes.get(cid)
         if node is not None:
             walk(node, False)
