@@ -54,8 +54,10 @@ next_to  Added here; a lateral edge, not a tree edge (an object still has exactl
               percentile height) overlap by at least
               next_to_min_vertical_overlap of the shorter one, so a lamp on a
               shelf is not next to the sofa below it.
-          Tree ancestors / descendants never qualify; part-level objects are
-          skipped.
+          Tree ancestors / descendants never qualify; part-level objects and
+          stale objects (scene updates, relation_updates.py) are skipped.
+          Each edge also carries kind "spatial", source "geometry" and status
+          "current", like the extra edges.
 
 One property worth naming: "B's base is strictly below A's base" is
 antisymmetric, so A and B can never each support the other. The support graph
@@ -148,10 +150,11 @@ def _ancestor_ids(node) -> set[str]:
     return ids
 
 
-def compute_next_to(graph, mapping, max_gap_m, min_vertical_overlap, max_footprint_overlap):
+def compute_next_to(graph, mapping, max_gap_m, min_vertical_overlap, max_footprint_overlap, exclude=()):
     """The "next to" edges for every pair of placed, non-part objects in
-    `mapping`; see the module docstring for the rules."""
-    ids = sorted(cid for cid in mapping if cid in graph.object_nodes)
+    `mapping` except those in `exclude` (stale objects); see the module
+    docstring for the rules."""
+    ids = sorted(cid for cid in mapping if cid in graph.object_nodes and cid not in exclude)
     edges = []
     for i, a_id in enumerate(ids):
         a, a_node = mapping[a_id], graph.object_nodes[a_id]
@@ -171,7 +174,8 @@ def compute_next_to(graph, mapping, max_gap_m, min_vertical_overlap, max_footpri
             shorter = min(a["upper_z"] - a["base_z"], b["upper_z"] - b["base_z"])
             if overlap <= 0 or overlap < min_vertical_overlap * max(shorter, 1e-6):
                 continue
-            edges.append({"a": a_id, "b": b_id, "gap_m": round(gap, 3)})
+            edges.append({"a": a_id, "b": b_id, "gap_m": round(gap, 3),
+                          "kind": "spatial", "source": "geometry", "status": "current"})
     return edges
 
 
@@ -205,11 +209,12 @@ def build_scene_graph_dovsg(
     extra_relations.py. Walls are searched in `scene_points`, or, when that
     is None, in every voxel of view_dataset's map.
 
-    `node_status` ({id: "stale" | "carried"}, from
+    `node_status` ({id: "stale"}, from
     scripts/update_scene_graph.update_scene_graph) marks objects a change
     touched but the video did not observe. A stale object that is placed
     here goes under the root with relation "unknown" (its support was
-    removed); stale objects get no extra edges. See relation_updates.py."""
+    removed or moved); stale objects get no "next to" or extra edges. See
+    relation_updates.py."""
     from object_fusion._dovsg_import import ensure_dovsg_importable
 
     ensure_dovsg_importable(scene_graph_generation_root)
@@ -292,7 +297,7 @@ def build_scene_graph_dovsg(
 
     # ── part-level objects: "belong" to whatever they touch most ──
     for part in [o for o in instance_objects
-                 if o["class_name"] in part_level_classes and o["class_id"] in new_ids]:
+                 if o["class_name"] in part_level_classes and o["class_id"] in new_ids - stale_ids]:
         import faiss
 
         part_points = view_dataset.index_to_point(part["indexes"])
@@ -352,7 +357,7 @@ def build_scene_graph_dovsg(
     # ── lateral "next to" edges, recomputed over every object so edges to
     #    removed nodes vanish and updated objects are re-measured ──
     graph.next_to = compute_next_to(graph, mapping, next_to_max_gap_m, next_to_min_vertical_overlap,
-                                    alpha_shape_overleaf_rate_threshold)
+                                    alpha_shape_overleaf_rate_threshold, exclude=stale_ids)
     logger.info("%d 'next to' edges", len(graph.next_to))
 
     # ── extra typed edges beside the tree: walls, attached to, above, leaning against ──
