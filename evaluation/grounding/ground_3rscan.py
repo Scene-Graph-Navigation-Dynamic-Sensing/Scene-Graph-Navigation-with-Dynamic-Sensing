@@ -105,7 +105,8 @@ def main():
     ap.add_argument("--model", default="gemini-2.5-flash")
     ap.add_argument("--max_per_scan", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0, help="at most this many queries (0: all)")
-    ap.add_argument("--sleep", type=float, default=0.0, help="seconds between API calls")
+    ap.add_argument("--sleep", type=float, default=7.0, help="seconds between API calls (free tier: ~10 a minute)")
+    ap.add_argument("--retries", type=int, default=6, help="retries of a rate-limited or unavailable call")
     ap.add_argument("--dry_run", action="store_true", help="make the queries and the coverage numbers only")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
@@ -135,7 +136,8 @@ def main():
     if cache_path.exists():
         for line in cache_path.read_text().splitlines():
             r = json.loads(line)
-            done[(r["scan"], r["query"], r["mode"])] = r
+            if not str(r.get("thought", "")).startswith("error: 4") and "UNAVAILABLE" not in str(r.get("thought")):
+                done[(r["scan"], r["query"], r["mode"])] = r       # API errors of older runs are asked again
     with cache_path.open("a") as cache:
         for n, q in enumerate(queries):
             for mode in ("names", "relations"):
@@ -143,10 +145,21 @@ def main():
                 if key in done:
                     continue
                 room, valid = scan_room(metas[q["scan"]], with_relations=mode == "relations")
-                try:
-                    thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0)
-                except Exception as e:           # unparseable or invented id: a wrong answer
-                    thought, picked = f"error: {e}", None
+                thought, picked = None, None
+                for attempt in range(args.retries + 1):
+                    try:
+                        thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0)
+                        break
+                    except ValueError as e:          # unparseable or invented id: a wrong answer
+                        thought = f"error: {e}"
+                        break
+                    except Exception as e:           # the API: rate limit, overload; not an answer
+                        if not _transient(e) or attempt == args.retries:
+                            cache.close()
+                            sys.exit(f"API error, stopping (answers so far are kept; rerun to continue): {e}")
+                        wait = min(60 * 2 ** attempt, 600)
+                        logger.warning(f"API busy ({str(e)[:60]}); retrying in {wait} s")
+                        time.sleep(wait)
                 r = {**q, "mode": mode, "picked": picked, "correct": picked == q["target"], "thought": thought}
                 done[key] = r
                 cache.write(json.dumps(r) + "\n")
@@ -161,6 +174,11 @@ def main():
     report = make_report(queries, rows)
     (out / "report.md").write_text(report)
     print(report)
+
+
+def _transient(e: Exception) -> bool:
+    text = str(e)
+    return any(k in text for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL", "timed out"))
 
 
 def make_report(queries: list[dict], rows: list[dict]) -> str:

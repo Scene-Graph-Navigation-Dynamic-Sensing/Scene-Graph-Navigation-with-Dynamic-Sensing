@@ -71,6 +71,8 @@ def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
+    if not tools:   # else the model may answer with a get_clip_similarity call it cannot make
+        user_prompt += "\n(get_clip_similarity is not available here: decide from the JSON alone.)"
     response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools, temperature=temperature)
     thought, target_id = parse_response(response, valid_ids)
     return thought, target_id, response
