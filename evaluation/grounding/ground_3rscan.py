@@ -102,7 +102,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, required=True, help="prepare_3rscan.py output (scan dirs with meta.json)")
     ap.add_argument("--out", type=Path, default=None, help="default: <root>/grounding")
-    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--backend", choices=["gemini", "ollama"], default="gemini",
+                    help="ollama: a local model (task_planning/ollama_client.py), no quota")
+    ap.add_argument("--model", default=None, help="default: gemini-2.5-flash / qwen2.5:7b-instruct")
     ap.add_argument("--max_per_scan", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0, help="at most this many queries (0: all)")
     ap.add_argument("--sleep", type=float, default=7.0, help="seconds between API calls (free tier: ~10 a minute)")
@@ -125,12 +127,17 @@ def main():
     if args.dry_run:
         return
 
-    from task_planning.gemini_client import GeminiClient
     from task_planning.planner import ground
 
-    client = GeminiClient("", model=args.model)
+    if args.backend == "ollama":
+        from task_planning.ollama_client import OllamaClient
+        client = OllamaClient(model=args.model or "qwen2.5:7b-instruct")
+        args.sleep = 0.0
+    else:
+        from task_planning.gemini_client import GeminiClient
+        client = GeminiClient("", model=args.model or "gemini-2.5-flash")
     if client.is_stub:
-        sys.exit("No Gemini API key ($GEMINI_API_KEY or code/.env): nothing to measure.")
+        sys.exit("No model: no Gemini API key ($GEMINI_API_KEY or code/.env), or no Ollama server running.")
     cache_path = out / "answers.jsonl"
     done = {}
     if cache_path.exists():
@@ -171,7 +178,7 @@ def main():
 
     rows = [done[(q["scan"], q["query"], m)] for q in queries for m in ("names", "relations")
             if (q["scan"], q["query"], m) in done]
-    report = make_report(queries, rows)
+    report = make_report(queries, rows, getattr(client, "model", "?"))
     (out / "report.md").write_text(report)
     print(report)
 
@@ -181,7 +188,7 @@ def _transient(e: Exception) -> bool:
     return any(k in text for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL", "timed out"))
 
 
-def make_report(queries: list[dict], rows: list[dict]) -> str:
+def make_report(queries: list[dict], rows: list[dict], model: str) -> str:
     def acc(sel, mode):
         r = [x for x in rows if x["mode"] == mode and sel(x)]
         return f"{100 * sum(x['correct'] for x in r) / len(r):.0f}% ({sum(x['correct'] for x in r)}/{len(r)})" if r else "-"
@@ -193,7 +200,7 @@ def make_report(queries: list[dict], rows: list[dict]) -> str:
     lines = ["# Goal grounding on 3RScan: names only vs names + relations", "",
              f"{len(queries)} queries, each naming one of at least two objects of its class by a 3DSSG relation "
              "only it has. Same scene graphs (voxel geometry on ground-truth objects), same prompt, "
-             "Gemini at temperature 0.", "",
+             f"{model} at temperature 0.", "",
              "| Queries | n | Chance | Names only | Names + relations |", "|---|---:|---:|---:|---:|"]
     groups = [("all", lambda x: True),
               ("our graph has the relation", lambda x: x["graph_has"]),
