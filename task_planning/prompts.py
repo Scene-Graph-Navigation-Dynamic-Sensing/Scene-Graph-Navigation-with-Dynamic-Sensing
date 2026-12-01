@@ -46,6 +46,8 @@ RULES FOR REASONING:
    on the laptop", "the picture above the sofa", "the lamp next to the bed", "the
    towel hanging on the wall"), use the receptacle and these relations to pick the
    one object that fits, before any visual similarity.
+6. In "the X on / next to / attached to the Y", X is the target and Y only says where it
+   is: answer with an id of class X, never Y's id.
 
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]
