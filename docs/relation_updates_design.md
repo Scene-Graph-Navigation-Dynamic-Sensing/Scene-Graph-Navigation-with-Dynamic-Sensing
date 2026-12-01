@@ -13,6 +13,29 @@ did not observe is not guessed into a new place by a rigid move: it is marked
 `last_parent`. The rows and rules below that mention carrying are kept as
 the record of the first design and marked *superseded*.
 
+**Revision 2 (2026-12-01): a support and what is on it are one group.**
+Checking the co-visibility gate showed two gaps. (1) The gate judges each
+object by rays through its own voxels, and its neighbour gate gives a cup's
+see-through evidence weight only while its references (the table, background
+within 0.15 m) are still there. When the table leaves, the cup's evidence
+loses its certifier, so the cup is *deferred*, became stale, and kept its
+voxels floating where the table top was. (2) Move matching only offers
+*absent* objects, so a deferred cup re-detected on the moved table became a
+new object `cup_1`: the same cup twice. The rules now are:
+
+| What the video saw | An object on that support it did not observe |
+|---|---|
+| Support present | unchanged |
+| Support removed | **removed with it, inferred** (graph, map, dynamism; id retired). Parts too. |
+| Support moved, the object re-detected on the support's new place (or near its old place shifted by the support's move) | **moved**, id kept (`decide._group_moves`, `group_moves: true`) |
+| Support moved, the object not found | **stale**: voxels shifted with the support (it cannot float at the old place), `last_parent` = the support, no side edges; the next visit tests it there |
+| The object itself observed | its own evidence wins |
+
+A cup seen *present* on a removed table is logged: its support's removal may
+be wrong. Inferred removals are listed apart (`removed_with_support_inferred`
+in the update summary) and teach the dynamism model nothing. Supersedes R2
+and R3 below where they differ.
+
 ## 1. How relations are stored now
 
 An object can have many relations, kept in three places:
