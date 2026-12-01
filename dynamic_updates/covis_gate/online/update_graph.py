@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 import targeted
-from scene_graph.builder.relation_updates import estimate_rigid_move, retired_ids
+from scene_graph.builder.relation_updates import retired_ids, seen_again
 from scripts.update_scene_graph import renumber, update_scene_graph
 
 
@@ -32,7 +32,7 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
     rows = assoc["rows"] if assoc else []
     moved = {c: rows[u] for c, u in (assoc["moved"] if assoc else {}).items()}
     removed = [c for c, l in final.items() if l == "removed"]
-    new_objects, gone_idx, new_colours, moves = [], [], {}, {}
+    new_objects, gone_idx, new_colours = [], [], {}
     for mo in model.objects:
         cid = mo["class_id"]
         if cid in removed:
@@ -46,8 +46,6 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
             new_colours.update(cols)
             m["moved_from"] = np.round(model.centroids[cid], 3).tolist()
             m["moved_to"] = moved[cid]["centroid"]
-            moves[cid] = estimate_rigid_move(model.map.index_to_point(np.asarray(mo["indexes"])),
-                                             model.map.index_to_point(np.asarray(m["indexes"])))
         new_objects.append(m)
     added, added_rows = [], []
     for r in rows:
@@ -64,9 +62,9 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
         r["added_as"] = o["class_id"]
     new_objects += added
     vd = targeted.ChangedMap(model.map, gone_idx, new_colours)
-    if removed or moved or added:
+    if removed or moved or added or seen_again(model.scene["scene_graph"], final):  # a stale object seen again is placed again
         graph, orphans = update_scene_graph(model.scene["scene_graph"], removed + list(moved), new_objects, vd, cfg,
-                                            status=final, moves=moves)
+                                            status=final)
     else:
         graph, orphans = copy.deepcopy(model.scene["scene_graph"]), []
     return {"graph": graph, "objects": new_objects, "vd": vd, "removed": removed, "moved": moved, "added": added,

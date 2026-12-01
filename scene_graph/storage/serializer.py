@@ -82,10 +82,9 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
     Each node also lists `next_to`: its lateral neighbours (not tree edges),
     and `relations`: its outgoing extra typed edges. The root also lists the
     wall anchors those edges can point to. After a scene update a node can
-    have `status` "carried" (moved with its support, not seen since) or
-    "stale" (its support was removed, not seen since; `last_parent` is that
-    support); see scene_graph/builder/relation_updates.py. Otherwise
-    `status` is null."""
+    have `status` "stale" (its support was removed or moved, and it was not
+    seen since: look again; `last_parent` is that support); see
+    scene_graph/builder/relation_updates.py. Otherwise `status` is null."""
     node_centroids = node_centroids or {}
     node_naming = node_naming or {}
     neighbours: dict[str, list[dict]] = {}

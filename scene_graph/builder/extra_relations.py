@@ -312,9 +312,8 @@ def build_extra_relations(graph, mapping: dict, points_by_id: dict, scene_points
     the voxel map (or None: then no walls are found). Points of every object
     in `points_by_id` are removed from them before the wall search. Walls
     already on `graph` (a scene update's memory) are kept, or matched to the
-    new search with `wall_update: refit`. `node_status` ({id: "stale" |
-    "carried"}): stale objects get no edges; edges of carried objects are
-    marked status "carried" (not seen since their support moved)."""
+    new search with `wall_update: refit`. `node_status` ({id: "stale"}):
+    stale objects get no edges."""
     from scene_graph.builder.relation_updates import match_walls
 
     p = {**DEFAULTS, **(params or {})}
@@ -362,10 +361,8 @@ def build_extra_relations(graph, mapping: dict, points_by_id: dict, scene_points
         support_max_gap_m=support_max_gap_m, root_id=root_id,
         exclude={cid for cid, s in node_status.items() if s == "stale"},
         **{k: v for k, v in p.items() if k in DEFAULTS and k != "enabled"})
-    carried = {cid for cid, s in node_status.items() if s == "carried"}
     for e in graph.relations:
-        e.update(kind="spatial", source="geometry",
-                 status="carried" if e["subject"] in carried or e["object"] in carried else "current")
+        e.update(kind="spatial", source="geometry", status="current")
     counts: dict[str, int] = {}
     for e in graph.relations:
         counts[e["predicate"]] = counts.get(e["predicate"], 0) + 1

@@ -98,8 +98,7 @@ from object_fusion.streaming import (StreamingFusion, prepare_native_libraries, 
 from perception.detection.tracked_yoloe_detector import TrackedYOLOEDetector  # noqa: E402
 from perception.detection.yoloe_seg_detector import YOLOESegDetector  # noqa: E402
 from scene_graph.builder.dovsg_relations import build_scene_graph_dovsg, remove_nodes  # noqa: E402
-from scene_graph.builder.relation_updates import (OBSERVED, apply_carry, plan_status_update,  # noqa: E402
-                                                  retired_ids)
+from scene_graph.builder.relation_updates import OBSERVED, plan_status_update, retired_ids  # noqa: E402
 from scene_graph.storage.serializer import load_scene_graph, save_scene_graph  # noqa: E402
 from scene_graph.storage.visualizer import save_scene_graph_visualization  # noqa: E402
 from semantic_decoding.novic.novic_decoder import NOVICDecoder  # noqa: E402
@@ -444,17 +443,16 @@ def renumber(objects, taken: set[str]) -> None:
 
 # ─── update_scene_graph ───
 
-def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=None, moves=None):
+def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=None):
     """Removes the nodes of `removed_ids` (removed and moved objects) and
     places `objects` that have no node again. Returns (graph, orphans).
 
-    `status` ({id: present / moved / removed / deferred}) and `moves` ({id of
-    a moved object: 4x4 transform}) come from the co-visibility gate. With
-    them, the objects a change touches but the video did not observe are
-    handled (docs/relation_updates_design.md): deferred parts of a removed
-    object are removed, deferred objects on a moved one are carried with it,
-    deferred objects on a removed one are kept as stale. `objects` is changed
-    in place (parts removed, carried voxels moved). Without `status`, as the
+    `status` ({id: present / moved / removed / deferred}) comes from the
+    co-visibility gate. With it, the objects a change touches but the video
+    did not observe are handled (docs/relation_updates_design.md): deferred
+    parts of a removed object are removed (from `objects` too, in place);
+    other deferred objects on a removed or moved one are kept as stale; stale
+    objects this visit observed are placed again. Without `status`, as the
     DoVSG baseline calls it, nothing of this happens."""
     graph = copy.deepcopy(history_graph)
     ids = {o["class_id"] for o in objects}
@@ -468,23 +466,19 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
         if dropped:
             objects[:] = [o for o in objects if o["class_id"] not in dropped]
             logger.info(f"[relations] parts removed with their object: {sorted(dropped)}")
-        carried = apply_carry(objects, plan["carry"], moves or {}, obs)
-        for o in objects:
-            if status.get(o["class_id"]) == "moved":
-                o["pose_version"] = int(o.get("pose_version", 0)) + 1
-        # still unobserved: an earlier visit's stale / carried mark stays
+        # still unobserved: an earlier visit's stale mark stays
         for cid, s in previous_status.items():
-            if cid in ids and cid not in dropped and status.get(cid, "added") not in OBSERVED:
+            if s == "stale" and cid in ids and cid not in dropped and status.get(cid, "added") not in OBSERVED:
                 node_status[cid] = s
                 if cid in previous_parent:
                     last_parent[cid] = previous_parent[cid]
-        node_status.update({cid: "carried" for cid in carried})
         node_status.update({cid: "stale" for cid in plan["stale"]})
         last_parent.update(plan["stale"])
         take_out += sorted(plan["replace"])
-        if carried or plan["stale"]:
-            logger.info(f"[relations] carried with their support: {carried or 'none'}; "
-                        f"stale (support removed, not observed): {sorted(plan['stale']) or 'none'}")
+        if plan["stale"] or plan["replace"]:
+            logger.info(f"[relations] stale (support removed or moved, not observed): "
+                        f"{sorted(plan['stale']) or 'none'}; seen again, placed again: "
+                        f"{sorted(plan['replace']) or 'none'}")
     orphans = remove_nodes(graph, take_out)
     sg = cfg["scene_graph"]
     graph = build_scene_graph_dovsg(

@@ -475,10 +475,10 @@ def main():
     from run_dovsg_update import UpdateViewDataset
 
     from dovsg_core import update_voxel_colors
-    from scene_graph.builder.relation_updates import estimate_rigid_move, retired_ids
+    from scene_graph.builder.relation_updates import retired_ids, seen_again
     from scripts.update_scene_graph import renumber, update_scene_graph
 
-    new_objects, gone_idx, new_colours, moves = [], [], {}, {}
+    new_objects, gone_idx, new_colours = [], [], {}
     for mo in objects:
         cid = mo["class_id"]
         if cid in removed:
@@ -491,8 +491,6 @@ def main():
             new_colours.update(cols)
             m["moved_from"] = np.round(centroids[cid], 3).tolist()
             m["moved_to"] = moved[cid]["centroid"]
-            moves[cid] = estimate_rigid_move(memory_map.index_to_point(np.asarray(mo["indexes"])),
-                                             memory_map.index_to_point(np.asarray(m["indexes"])))
         new_objects.append(m)
     added, added_rows = [], []
     for r in assoc["rows"]:
@@ -513,9 +511,9 @@ def main():
         vd = UpdateViewDataset(memory_map, {k: {**observations[k], "mask": observations[k]["valid"]} for k in keys})
         vd.indexes_colors_mapping_dict = update_voxel_colors(memory_map.indexes_colors_mapping_dict,
                                                              np.asarray(gone_idx, np.int64), vd.observed)
-    if removed or moved or added:
+    if removed or moved or added or seen_again(memory["scene_graph"], final):  # a stale object seen again is placed again
         graph, orphans = update_scene_graph(memory["scene_graph"], removed + list(moved), new_objects, vd, cfg,
-                                            status=final, moves=moves)
+                                            status=final)
     else:  # nothing changed: the memory's graph as it is
         graph, orphans = copy.deepcopy(memory["scene_graph"]), []
     timings["update_s"] = round(time.time() - t, 1)
