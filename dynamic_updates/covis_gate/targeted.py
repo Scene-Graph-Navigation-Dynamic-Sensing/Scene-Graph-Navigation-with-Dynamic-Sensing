@@ -114,7 +114,11 @@ def prepare_subset_dataset(new_dir: Path, obs_dir: Path, observations: dict, key
     """The chosen frames, renumbered 000000, 000001, ... (the static pipeline
     reads them in that order), with their registered poses and scaled depth.
     Returns the original frame names in the new order."""
-    if obs_dir.exists():
+    if obs_dir.is_symlink():          # a link to storage elsewhere: empty its target, keep the link
+        target = obs_dir.resolve()
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+    elif obs_dir.exists():
         shutil.rmtree(obs_dir)
     for sub in ("rgb", "mask", "point", "poses"):
         (obs_dir / sub).mkdir(parents=True)
