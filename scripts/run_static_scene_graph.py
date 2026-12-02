@@ -521,6 +521,12 @@ def main():
     parser.add_argument("--skip_gravity_alignment", action="store_true",
                         help="With --dataset_dir: the poses are already in a z-up world (e.g. a new video "
                              "registered to a saved map); keep them as they are.")
+    parser.add_argument("--session_changes", action="store_true",
+                        help="Detect objects moved or removed while this map is being built "
+                             "(dynamic_updates/in_session; settings: config section session_changes).")
+    parser.add_argument("--session_time_days", type=float, default=None,
+                        help="With --session_changes: when this session is on the move-rate clock "
+                             "(session_changes.session_time_days), for covis_gate's next visit.")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -756,6 +762,22 @@ def main():
                 fusion.mask_conf_threshold, fusion.max_bbox_area_ratio, fusion.mask_area_threshold,
                 fusion.min_points_threshold)
     everyday_names = load_everyday_names(cfg)
+
+    # ─── In-session change detection (dynamic_updates/in_session): objects moved or removed while this map is
+    # being built, judged frame by frame inside the fusion loop. Needs the streamed, track-level fusion. ───
+    sc_cfg = dict(cfg.get("session_changes") or {})
+    session_monitor = None
+    if args.session_changes or sc_cfg.pop("enabled", False):
+        sc_cfg.pop("enabled", None)
+        if args.session_time_days is not None:
+            sc_cfg["session_time_days"] = args.session_time_days
+        if not streaming:
+            logger.warning("session_changes needs object_fusion.match_level 'track' with streaming; not run.")
+        else:
+            from dynamic_updates.in_session.monitor import DatasetFrames, SessionChangeMonitor
+            session_monitor = SessionChangeMonitor(sc_cfg)
+            session_monitor.frames = DatasetFrames(dataset_dir, session_monitor.cfg)
+            logger.info("In-session change detection on (dynamic_updates/in_session)")
     logger.info(f"Object fusion: {match_level}-level matching"
                 + (", streamed (detection, fusion and the scene graph run in parallel)" if streaming else ""))
 
@@ -771,6 +793,8 @@ def main():
             fusion.start_new_scan(vd)
             fusion.start_stream(vd, decode_fn=novic_decoder.decode_embeddings, track_end_frames=track_end_frames,
                                 min_merge_overlap=fusion_cfg.get("min_merge_overlap", 0.3))
+            if session_monitor is not None:
+                session_monitor.start(fusion, vd)
 
         def on_update(snapshot, info):
             t = time.time()
@@ -793,11 +817,20 @@ def main():
             det_viz_dir=viz_root / "detection",
             obj_min_detections=fusion_cfg["obj_min_detections"],
             extra_embedders=extra_embedders,
-            live_interval_s=fusion_cfg.get("live_scene_graph_interval_s", 0.0))
+            live_interval_s=fusion_cfg.get("live_scene_graph_interval_s", 0.0),
+            session_monitor=session_monitor)
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):
             stream.run()
         view_dataset = voxel_map()
         voxel_pool.shutdown()
+        if session_monitor is not None:
+            # the voxels moved / removed objects left behind, not observed again: out of the saved voxel map, so
+            # navigation does not keep a ghost obstacle where the object was
+            stale = session_monitor.stale_free_voxels()
+            colours = view_dataset.indexes_colors_mapping_dict
+            dropped = sum(colours.pop(int(i), None) is not None for i in stale)
+            counts = session_monitor.summary()["counts"]
+            logger.info(f"[in-session] {counts or 'no changes'}; {dropped} stale voxels left the voxel map")
         frame_records = stream.frame_records
         (dataset_dir / "track_commits.json").write_text(json.dumps(fusion.commit_log, indent=2))
         with timer.stage("6_instance_fusion_finalize"):
@@ -854,6 +887,15 @@ def main():
         view_dataset=view_dataset,
     )
     save_scene_graph_visualization(scene_graph, viz_root / "scene_graph")
+    if session_monitor is not None:
+        sg_dir = REPO_ROOT / cfg["outputs"]["scene_graphs_dir"]
+        summary = session_monitor.summary()
+        summary["node_ids"] = {str(u): cid for u, cid in session_monitor.final_ids(objects).items()}
+        (sg_dir / f"{scene_name}_session_changes.json").write_text(json.dumps(summary, indent=2, default=str))
+        # covis_gate's next visit (--memory <scene_name>) reads the learned move rates from here
+        session_monitor.export_dynamism(objects, scene_graph, sg_dir / f"{scene_name}_dynamism.json", scene_name)
+        logger.info(f"In-session changes: {sg_dir / f'{scene_name}_session_changes.json'}; move rates for the "
+                    f"next visit: {sg_dir / f'{scene_name}_dynamism.json'}")
 
     novic_decoder.close()
     timer.save(dataset_dir / "stage_timings.json")

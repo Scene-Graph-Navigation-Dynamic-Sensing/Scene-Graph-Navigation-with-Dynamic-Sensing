@@ -128,12 +128,17 @@ class StreamingFusion:
                    with embed_crops(), e.g. NOVICDecoder on a second GPU). Each
                    is built on its own thread, then embeds frames alongside
                    `novic`; frames reach fusion in order whichever GPU did them.
+    session_monitor  optional dynamic_updates/in_session SessionChangeMonitor:
+                   after each fused frame it judges the committed objects
+                   against that frame (moved / removed while the map is being
+                   built) and may edit fusion.objects; its events trigger a
+                   live scene-graph rebuild like a track commit does.
     """
 
     def __init__(self, cfg: dict, fusion, detector, novic, frame_names: list[str], load_image, frame_voxels,
                  prepare=None, on_update=None, det_viz_dir: Path | None = None, obj_min_detections: int = 1,
                  keep_frame_records: bool = True, queue_size: int = 64, extra_embedders=(),
-                 live_interval_s: float = 0.0):
+                 live_interval_s: float = 0.0, session_monitor=None):
         self.cfg, self.fusion, self.detector, self.novic = cfg, fusion, detector, novic
         self.frame_names, self.load_image, self.frame_voxels = frame_names, load_image, frame_voxels
         self.prepare, self.on_update = prepare, on_update
@@ -141,6 +146,8 @@ class StreamingFusion:
         self.keep_frame_records = keep_frame_records
         self.tracked = callable(getattr(detector, "track", None))
         self.extra_embedders, self.live_interval_s = list(extra_embedders), live_interval_s
+        self.session_monitor = session_monitor
+        self.session_events: list[dict] = []
         self._to_embed = queue.Queue(maxsize=queue_size)
         self._embedded: dict[int, tuple] = {}
         self._embedded_cv = threading.Condition()
@@ -247,9 +254,18 @@ class StreamingFusion:
                 if events:
                     self.commits += events
                     self._changed.set()
+                if self.session_monitor is not None:
+                    w = time.time()
+                    changes = self.session_monitor.on_frame(idx, pixel_indexes, pixel_mask)
+                    self.timings["session_monitor_s"] = self.timings.get("session_monitor_s", 0.0) + time.time() - w
+                    if changes:
+                        self.session_events += changes
+                        self._changed.set()
             if not self._errors:
                 events = self.fusion.finish(last + 1)
                 self.commits += events
+                if self.session_monitor is not None:
+                    self.session_events += self.session_monitor.finish(last + 1)
         except BaseException as e:  # noqa: BLE001
             self._errors.append(e)
         finally:
