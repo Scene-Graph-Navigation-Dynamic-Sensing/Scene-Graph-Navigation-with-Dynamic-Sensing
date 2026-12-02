@@ -115,9 +115,43 @@ the chair") or another class; rule 6 of the prompt was added for this and
 lifted names-only from 27% to 34% and relations from 43% to 45%. Raw answers:
 `/mnt/ravindu/rvk_HDD/Ravindu/grounding_runs/qwen7b_v2/`.
 
-## 5. Limits
+## 5. With real perception: Replica (8 scenes)
 
-- Ground-truth objects: on the robot, detection errors come on top.
+Sections 2-4 build relations on 3RScan's ground-truth objects. Replica has
+ground-truth objects but no ground-truth relations, so
+`evaluation/relations/replica_relations.py` runs the same relation code twice
+per scene: on the ground-truth object meshes (the reference: perfect
+perception) and on the objects our pipeline fused from the Replica walkthrough
+(the `replica_final` graphs). Pipeline objects are mapped to ground-truth
+objects with the Replica evaluation's matches. The gap is what perception
+costs; whether the rules are right is measured on 3RScan, not here.
+
+| | Pipeline vs reference |
+|---|---|
+| Visible objects found by the pipeline | 222 of 348 (64%) |
+| Support parent right, any relation (of found / of all) | 73% / 47% |
+| Parent and relation right (of found) | 55% |
+| `next to` recall / precision (both ends found) | 49% / 54% |
+| `attached to` recall / precision | 35% / 32% |
+| `above` recall / precision | 16% / 28% |
+
+Per scene, parent right of found: office_0-4 76%, 94%, 69%, 70%, 78%;
+room_0-2 61%, 62%, 89%.
+
+- Missed objects are the largest loss: 36% of visible objects get no relation.
+- Most relation-type errors are "on" vs "support unknown" (23 one way, 17 the
+  other): something lies under the object but the gap to it is above
+  `support_max_gap_m`. Half of the wrong parents (15 of 30) are cushions on a
+  sofa or chair placed on the floor with support unknown. Likely cause:
+  the camera never sees the seat under a cushion, so the fused sofa has no
+  voxels there; ground-truth meshes have no such holes.
+
+Report: `/mnt/ravindu/rvk_HDD/Ravindu/relations_replica/report.md`.
+
+## 6. Limits
+
+- Sections 2-4 use ground-truth objects; section 5 shows what real perception
+  costs (Replica has no ground-truth relations, so only the gap is measured).
 - 3DSSG is sparse, so `above` and `leaning against` cannot be scored fully.
 - Geometry cannot tell "hanging on" from "attached to"; both count as hits.
 - The remaining `attached to` misses are mostly objects the tree left as
@@ -125,7 +159,7 @@ lifted names-only from 27% to 34% and relations from 43% to 45%. Raw answers:
 - Grounding uses a 7B local model; a stronger model (Gemini) should make
   fewer anchor mistakes, so the names-only baseline here is on the low side.
 
-## 6. Reproduce (server)
+## 7. Reproduce (server)
 
 ```
 conda activate scene_graph
@@ -138,6 +172,10 @@ CUDA_VISIBLE_DEVICES=1 OLLAMA_MODELS=/mnt/ravindu/rvk_HDD/Ravindu/ollama_models 
 ollama pull qwen2.5:7b-instruct
 python evaluation/grounding/ground_3rscan.py --root "$DST" --backend ollama \
     --out /mnt/ravindu/rvk_HDD/Ravindu/grounding_runs/qwen7b
+```
+Replica (needs the `replica_final` graphs; ~4 min per scene, CPU):
+```
+python evaluation/relations/replica_relations.py --out /mnt/ravindu/rvk_HDD/Ravindu/relations_replica
 ```
 Scans are read from `/mnt/ravindu/rvk_HDD/Ravindu/datasets/3rscan/3rscan_data`
 (`--scans_dir` to change).
