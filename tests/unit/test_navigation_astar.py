@@ -63,3 +63,26 @@ def test_compute_theta_does_not_double_wrap():
     theta = planner.compute_theta(0, 0, 1, 1)  # simple 45-degree direction
     assert -np.pi <= theta <= np.pi
     assert np.isclose(theta, np.pi / 4)
+
+
+def test_start_deep_in_blocked_margin_snaps_to_nearest_free_cell():
+    # a robot that stopped next to an object stands inside the inflated margin,
+    # several cells from free space: it must still be able to plan away
+    grid = _open_grid(20)
+    grid[:, 10:16] = True                       # 6-cell-thick blocked band
+    astar = AStar(is_occ=grid, origin=(0.0, 0.0), resolution=0.1, max_snap_m=1.0)
+    assert astar.get_unoccupied_neighbor((14, 5)) == (16, 5)
+    path = astar.run_astar(start_xy=(1.4, 0.5), end_xy=(1.9, 1.9), remove_line_of_sight_points=False)
+    assert not astar.point_is_occupied(*astar.to_pt(path[-1]))
+
+
+def test_snap_is_bounded():
+    grid = _open_grid(40)
+    grid[:, 5:35] = True                        # free space 1.5 m away at 0.1 m cells
+    astar = AStar(is_occ=grid, origin=(0.0, 0.0), resolution=0.1, max_snap_m=1.0)
+    try:
+        astar.get_unoccupied_neighbor((20, 20))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("snapped further than max_snap_m")

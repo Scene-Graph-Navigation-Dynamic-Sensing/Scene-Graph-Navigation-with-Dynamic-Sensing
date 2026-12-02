@@ -44,6 +44,10 @@ configs: `configs/update_variants/`.
 Every stage writes its own visualization to `outputs/visualizations/<stage>/`
 so a run can be sanity-checked stage-by-stage, not just at the end.
 
+**Simulation:** `scripts/sim_go_to.sh "<command>" <scene>` runs task planning and A* on a saved
+scene graph, then walks the Unitree Go2 to the target in Isaac Sim (isaac-go2-ros2), including
+inside the Replica scan the graph was built from. See `docs/isaac_sim_replica.md`.
+
 **Scene updates:** `scripts/update_scene_graph.py` takes a saved scene graph
 and a new video of the same scene, finds added or removed objects, and changes
 only those nodes, following DoVSG's `update_scene()`. See
