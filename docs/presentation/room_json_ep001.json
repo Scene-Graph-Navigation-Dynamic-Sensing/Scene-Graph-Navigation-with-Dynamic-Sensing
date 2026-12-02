@@ -1,0 +1,154 @@
+{
+ "floor_0": {
+  "class": "floor",
+  "contains": [
+   {
+    "id": "sofa_0",
+    "class": "sofa",
+    "relation": "on"
+   },
+   {
+    "id": "bookcase_0",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "side table_0",
+    "class": "side table",
+    "relation": "on",
+    "also": [
+     "attached to wall_0 (wall)"
+    ]
+   },
+   {
+    "id": "bookcase_1",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "bookcase_2",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "side table_1",
+    "class": "side table",
+    "relation": "on"
+   },
+   {
+    "id": "bookcase_3",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "bookcase_5",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "bookcase_4",
+    "class": "bookcase",
+    "relation": "on"
+   },
+   {
+    "id": "sofa_4",
+    "class": "sofa",
+    "relation": "on"
+   },
+   {
+    "id": "sofa_1",
+    "class": "sofa",
+    "relation": "on"
+   },
+   {
+    "id": "sofa_2",
+    "class": "sofa",
+    "relation": "on"
+   },
+   {
+    "id": "sofa_3",
+    "class": "sofa",
+    "relation": "on"
+   },
+   {
+    "id": "broom_0",
+    "class": "broom",
+    "relation": "on"
+   },
+   {
+    "id": "window_1",
+    "class": "window",
+    "relation": "on",
+    "also": [
+     "attached to wall_6 (wall)"
+    ]
+   },
+   {
+    "id": "desk lamp_0",
+    "class": "desk lamp",
+    "relation": "on"
+   },
+   {
+    "id": "desk_0",
+    "class": "desk",
+    "relation": "on"
+   },
+   {
+    "id": "lamp_0",
+    "class": "lamp",
+    "relation": "on"
+   },
+   {
+    "id": "window_0",
+    "class": "window",
+    "relation": "on"
+   },
+   {
+    "id": "monitor_0",
+    "class": "monitor",
+    "relation": "support unknown",
+    "also": [
+     "above desk_0 (desk)"
+    ]
+   },
+   {
+    "id": "lamp_1",
+    "class": "lamp",
+    "relation": "support unknown",
+    "also": [
+     "above desk_0 (desk)"
+    ]
+   }
+  ]
+ },
+ "bookcase_0": {
+  "class": "bookcase",
+  "contains": [
+   {
+    "id": "blackboard_0",
+    "class": "blackboard",
+    "relation": "on"
+   }
+  ]
+ },
+ "bookcase_2": {
+  "class": "bookcase",
+  "contains": [
+   {
+    "id": "bookcase_6",
+    "class": "bookcase",
+    "relation": "on"
+   }
+  ]
+ },
+ "bookcase_5": {
+  "class": "bookcase",
+  "contains": [
+   {
+    "id": "bookcase_7",
+    "class": "bookcase",
+    "relation": "on"
+   }
+  ]
+ }
+}
