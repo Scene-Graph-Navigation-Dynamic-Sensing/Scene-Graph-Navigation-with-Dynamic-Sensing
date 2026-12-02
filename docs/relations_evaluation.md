@@ -55,6 +55,20 @@ Geometry was 79.6% / 78.8% before the local-top support test (step 7 below;
 hybrids 90.4% / 85.9%). Geometry alone now beats RelateAnything; the hybrids
 gain less because geometry leaves fewer objects "support unknown".
 
+The gain is significant. Per object, on the same 539 objects:
+
+| Test | Result |
+|---|---|
+| Right support parent | 79.6% to 84.4% (+4.8 points) |
+| Objects corrected / broken | 27 / 1 |
+| McNemar exact test (paired) | p = 2 × 10⁻⁷ |
+| 95% CI of the gain (bootstrap over scans, 10,000 draws) | +2.9 to +7.1 points |
+| Scans better / worse / unchanged | 19 / 0 / 41 |
+
+The 19 improved scans are those with beds and sofas; no scan got worse. The
+setting was chosen on these scans from two values (0.10 and 0.30 m), so a
+check on held-out scans would remove any doubt of overfitting.
+
 **B. Semantic relations (recall).**
 
 | GT relation | Geometry | RelateAnything top-1 | RelateAnything top-3 |
