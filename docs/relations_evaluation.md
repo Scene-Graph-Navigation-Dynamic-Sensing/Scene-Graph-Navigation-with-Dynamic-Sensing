@@ -135,20 +135,90 @@ costs; whether the rules are right is measured on 3RScan, not here.
 | `attached to` recall / precision | 35% / 32% |
 | `above` recall / precision | 16% / 28% |
 
-Per scene, parent right of found: office_0-4 76%, 94%, 69%, 70%, 78%;
-room_0-2 61%, 62%, 89%.
+Support outcomes for the 222 found objects:
 
-- Missed objects are the largest loss: 36% of visible objects get no relation.
-- Most relation-type errors are "on" vs "support unknown" (23 one way, 17 the
+| Outcome | n | of found |
+|---|---:|---:|
+| Right parent, right relation | 121 | 55% |
+| Right parent, other relation | 41 | 18% |
+| Support object not found by the pipeline | 11 | 5% |
+| Parent is a pipeline object with no ground-truth match | 19 | 9% |
+| Wrong parent | 30 | 14% |
+
+Per scene, parent right of found: office_1 94%, room_2 89%, office_4 78%,
+office_0 76%, office_3 70%, office_2 69%, room_1 62%, room_0 61%. The living
+rooms, with the most cushions and soft furniture, score lowest.
+
+- **Missed objects (126) are mostly flat things on walls**: window 20, wall
+  plug 16, blinds 14, vent 12, switch 8, and door, panel, pillar, pipe 14 --
+  84 of the 126 (67%). They have almost no relief from the wall. Furniture and
+  other navigation targets are mostly found (chair 37, lamp 24, table 15, bin
+  10, sofa 6), so the misses cost `attached to` edges more than support.
+- **Relation-type errors are "on" vs "support unknown"** (23 one way, 17 the
   other): something lies under the object but the gap to it is above
-  `support_max_gap_m`. Half of the wrong parents (15 of 30) are cushions on a
-  sofa or chair placed on the floor with support unknown. Likely cause:
-  the camera never sees the seat under a cushion, so the fused sofa has no
-  voxels there; ground-truth meshes have no such holes.
+  `support_max_gap_m`.
+- **Half of the wrong parents (15 of 30) are cushions on a sofa or chair**
+  placed on the floor with support unknown. The camera never sees the seat
+  under a cushion, so the fused sofa has no voxels there, and the sofa's
+  backrest puts its top (95th-percentile height) far above the cushion.
+  Ground-truth meshes have neither problem. Most other wrong parents are
+  one object split in two (a chair on a chair, a table on a table).
+- `above` is the weakest edge: it depends on exact gaps between objects, and
+  fused objects have noisy edges.
+
+Together with section 2: the rules are 79% right on human ground truth
+(3RScan), and with real perception 73% of found objects keep the support
+parent the rules give on perfect objects (Replica).
 
 Report: `/mnt/ravindu/rvk_HDD/Ravindu/relations_replica/report.md`.
 
-## 6. Limits
+## 6. Scene updates: Infinigen dynamic episodes (6 episodes)
+
+Six episodes of one Infinigen living room (`living_room_s0_ep000`-`ep005`),
+each walked twice while objects are moved, removed, carried with their
+support (a side table pushed with a lamp on it) or removed with it (a side
+table taken away with its lamp, "group remove"). Every frame has exact depth
+and pose and every change has ground-truth scene graphs before and after
+(`scripts/prepare_infinigen_episode.py`). The memory graph is built from the
+first pass; the co-visibility update (covis) and the DoVSG baseline then
+update it from the frames after the last change, and
+`evaluation/dynamic/score_infinigen_update.py` scores each ground-truth
+change.
+
+| Method | Change | Changed objects in memory | Right | Removed instead of moved | Left in place | Not in memory |
+|---|---|---:|---:|---:|---:|---:|
+| covis | carry (support moved) | 3 | 1 | 1 | 1 | 6 |
+| covis | group remove | 2 | 2 | - | 0 | 2 |
+| covis | move | 1 | 0 | 1 | 0 | 11 |
+| DoVSG | carry (support moved) | 3 | 0 | 0 | 3 | 6 |
+| DoVSG | group remove | 2 | 2 | - | 0 | 2 |
+| DoVSG | move | 1 | 0 | 0 | 1 | 11 |
+
+| Method | False changes on unchanged objects | Ground-truth objects split into several | Support parent right |
+|---|---:|---:|---:|
+| covis | 1 | 11 | 81% of 85 |
+| DoVSG | 0 | 11 | 79% of 90 |
+
+- **Perception decides the result.** The memory graphs hold 95 of 219
+  countable ground-truth objects (43%); 20 of the 26 changed objects (77%)
+  are not in memory, so neither method can act on them. Small objects
+  (books, decorations) and the side tables are rarely detected; the sofa is
+  split into 3-5 objects in every episode.
+- **Where an object is in memory**, covis does better on carried objects:
+  in ep000 it moved the lamp with its side table and kept its id
+  (0.31 m), where DoVSG left the lamp in place and added a duplicate. DoVSG
+  leaves every moved or carried object in place.
+- **Group remove**: both methods remove the lamp, because the new visit sees
+  it missing. The side table under it was never in memory, so the
+  support-based rules (unseen children of a removed support) were not
+  exercised; the unit tests cover them.
+- Covis made one false change (an unchanged object removed) against none for
+  DoVSG.
+
+Per-episode reports and the summary:
+`/mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark/` (`summary.md`).
+
+## 7. Limits
 
 - Sections 2-4 use ground-truth objects; section 5 shows what real perception
   costs (Replica has no ground-truth relations, so only the gap is measured).
@@ -159,7 +229,7 @@ Report: `/mnt/ravindu/rvk_HDD/Ravindu/relations_replica/report.md`.
 - Grounding uses a 7B local model; a stronger model (Gemini) should make
   fewer anchor mistakes, so the names-only baseline here is on the low side.
 
-## 7. Reproduce (server)
+## 8. Reproduce (server)
 
 ```
 conda activate scene_graph
@@ -176,6 +246,11 @@ python evaluation/grounding/ground_3rscan.py --root "$DST" --backend ollama \
 Replica (needs the `replica_final` graphs; ~4 min per scene, CPU):
 ```
 python evaluation/relations/replica_relations.py --out /mnt/ravindu/rvk_HDD/Ravindu/relations_replica
+```
+Infinigen update benchmark (one GPU per call; large files go to WORK on the HDD):
+```
+GPU=1 evaluation/dynamic/run_infinigen_benchmark.sh /mnt/ravindu/rvk_HDD/Ravindu/dynamic_scenes/living_room_s0_ep00{0,1,2}
+python evaluation/dynamic/summarize_infinigen.py /mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark/*.json
 ```
 Scans are read from `/mnt/ravindu/rvk_HDD/Ravindu/datasets/3rscan/3rscan_data`
 (`--scans_dir` to change).
