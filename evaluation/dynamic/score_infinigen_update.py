@@ -107,6 +107,23 @@ def support_accuracy(pred: dict, m: dict, gt_on: dict, gt_objs: dict, root: str)
     return ok, n
 
 
+def outcome(change: str, did: str) -> str:
+    """right / id lost (removed and re-added) / removed (a moved object not found again) / missed (left in
+    place) / wrong, or "not in memory"."""
+    if did == "-":
+        return "not in memory"
+    if change in ("move", "carry"):
+        if did.startswith("moved"):
+            return "right"
+        if "re-added" in did:
+            return "id lost"
+        return "removed" if did.startswith("removed") else ("missed" if did.startswith("left") else "wrong")
+    if change in ("remove", "group remove"):
+        return "right" if did.startswith("removed") and "re-added" not in did else (
+            "missed" if did.startswith("left") else "wrong")
+    return "wrong"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--episode", type=Path, required=True)
@@ -147,8 +164,9 @@ def main():
     lines += [f"Memory support ('on' parent right): {ok}/{n}", "", "## Changes after the memory visit", ""]
     changed = {}
     for e in events:
+        typ = "group remove" if e["type"] == "remove" and e.get("group") else e["type"]
         for oid in e["objects"]:
-            changed[str(oid)] = (e["type"], e["description"])
+            changed[str(oid)] = (typ, e["description"])
     lines += [f"- {gid}: {t}: {d}" for gid, (t, d) in changed.items()]
 
     results = {}
@@ -171,6 +189,7 @@ def main():
                     if m_upd.get(c) != gid and m_upd.get(c) is not None:
                         did += f" (now matches {m_upd[c]})"
                 rows.append((gid, typ, c, did))
+        outcomes = [{"gt": g, "change": t, "memory": c, "did": d, "outcome": outcome(t, d)} for g, t, c, d in rows]
         for c, gid in m_mem.items():
             if gid is None or gid in changed:
                 continue
@@ -184,7 +203,7 @@ def main():
                 by_gt[g].append(c)
         dup = {g: cs for g, cs in by_gt.items() if len(cs) > 1}
         ok, n = support_accuracy(upd, m_upd, on_new, gt_new, root)
-        results[scene] = {"rows": rows, "false": false, "dup": dup, "support": (ok, n),
+        results[scene] = {"rows": outcomes, "false": false, "dup": dup, "support": (ok, n),
                           "added": sorted(set(upd) - set(mem)), "removed": sorted(set(mem) - set(upd))}
         lines += ["", f"## `{scene}`", "", f"Support ('on' parent right): {ok}/{n}. Added {results[scene]['added'] or 'none'}; "
                   f"removed {results[scene]['removed'] or 'none'}.", "",
@@ -196,6 +215,11 @@ def main():
     out = args.out or (REPO_ROOT / "outputs" / "dynamic_eval" / f"{ep.name}.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report)
+    out.with_suffix(".json").write_text(json.dumps(
+        {"episode": ep.name, "memory_state": mem_state, "new_state": new_state, "memory_objects": len(mem),
+         "memory_matched_gt": len({v for v in m_mem.values() if v}),
+         "gt_countable": sum(n["kind"] == "countable" for n in gt_mem.values()),
+         "memory_support": support_accuracy(mem, m_mem, on_mem, gt_mem, root), "methods": results}, indent=1))
     print(report)
 
 
