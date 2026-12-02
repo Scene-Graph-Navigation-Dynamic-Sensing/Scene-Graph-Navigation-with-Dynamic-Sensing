@@ -243,9 +243,17 @@ change.
   exercised; the unit tests cover them.
 - Covis made one false change (an unchanged object removed) against none for
   DoVSG.
+- **With the local-top support test** (section 3, step 7), all six episodes
+  rebuilt and updated again: per ground-truth object in both runs, the
+  support parent is unchanged for 82 of 83 (memory), 79 of 80 (covis) and
+  84 of 85 (DoVSG). The one change is the same object each time (ep004 books,
+  "support unknown" to "on cabinet", as in the ground truth); none got worse.
+  These rooms have few soft objects on furniture, so the test mainly shows
+  the fix breaks nothing.
 
 Per-episode reports and the summary:
-`/mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark/` (`summary.md`).
+`/mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark/` (`summary.md`); with the
+fix: `/mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark_occ/`.
 
 ## 7. Limits
 
