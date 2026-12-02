@@ -419,8 +419,10 @@ def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NO
             relation_method=sg_cfg.get("relation_method", "dovsg"),
             support_max_gap_m=sg_cfg.get("support_max_gap_m", 0.10),
             support_max_penetration_m=sg_cfg.get("support_max_penetration_m", 0.15),
+            support_occluded_max_gap_m=sg_cfg.get("support_occluded_max_gap_m", 0.0),
             next_to_max_gap_m=sg_cfg.get("next_to_max_gap_m", 0.30),
             next_to_min_vertical_overlap=sg_cfg.get("next_to_min_vertical_overlap", 0.5),
+            extra_relations=sg_cfg.get("extra_relations"),
         )
     return objects, scene_graph, node_embeddings
 

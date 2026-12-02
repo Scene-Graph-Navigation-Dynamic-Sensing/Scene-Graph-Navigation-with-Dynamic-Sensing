@@ -351,7 +351,8 @@ class ObservationManager:
             objs.append(d)
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
-                            [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg)
+                            [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
                 r["decision"] = f"ignored: only {len(observed[r['index']].grid_idx)} voxels"

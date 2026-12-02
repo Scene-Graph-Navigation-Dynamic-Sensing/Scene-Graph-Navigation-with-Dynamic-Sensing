@@ -57,11 +57,14 @@ def build_static_scene_graph(
     relation_method: str = "dovsg",
     support_max_gap_m: float = 0.10,
     support_max_penetration_m: float = 0.15,
+    support_occluded_max_gap_m: float = 0.0,
     next_to_max_gap_m: float = 0.30,
     next_to_min_vertical_overlap: float = 0.5,
+    extra_relations: dict | None = None,
 ):
     """Returns (scene_graph, node_embeddings) where node_embeddings maps
     each ObjectNode's node_id (= instance class_id) to its NOVIC embedding.
+    `extra_relations` is used by relation_method "dovsg" only.
     """
     if relation_method == "dovsg":
         # published DoVSG algorithm, reimplemented in scene_graph/builder/
@@ -81,8 +84,10 @@ def build_static_scene_graph(
             part_level_classes=part_level_classes,
             support_max_gap_m=support_max_gap_m,
             support_max_penetration_m=support_max_penetration_m,
+            support_occluded_max_gap_m=support_occluded_max_gap_m,
             next_to_max_gap_m=next_to_max_gap_m,
             next_to_min_vertical_overlap=next_to_min_vertical_overlap,
+            extra_relations=extra_relations,
         )
         node_embeddings: dict[str, np.ndarray] = {
             obj["class_id"]: np.asarray(obj["semantic_embedding"], dtype=np.float32)

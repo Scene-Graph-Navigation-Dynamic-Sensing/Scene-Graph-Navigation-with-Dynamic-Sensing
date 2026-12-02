@@ -53,7 +53,8 @@ class GeminiClient:
     def is_stub(self) -> bool:
         return self._client is None
 
-    def generate(self, system_prompt: str, user_prompt: str, tools: list[Callable] | None = None) -> str:
+    def generate(self, system_prompt: str, user_prompt: str, tools: list[Callable] | None = None,
+                 temperature: float | None = None) -> str:
         """Returns the raw THOUGHT:/CALL: response text. `tools` are plain
         Python callables (e.g. task_planning/clip_tool.py's
         get_clip_similarity) -- google-genai introspects their signature and
@@ -65,6 +66,8 @@ class GeminiClient:
             return self._stub_response(user_prompt)
 
         config = {"system_instruction": system_prompt}
+        if temperature is not None:   # 0 for repeatable experiments
+            config["temperature"] = temperature
         if tools:
             config["tools"] = tools
 

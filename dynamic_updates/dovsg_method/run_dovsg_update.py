@@ -523,7 +523,8 @@ def main():
         min_name_score=label_cfg.get("min_name_score", 0.15), synonym_similarity=label_cfg.get("synonym_similarity", 0.8),
         everyday_names=load_everyday_names(cfg), everyday_name_weight=label_cfg.get("everyday_name_weight", 0.2),
         low_score_action="drop", manual_labels=label_cfg.get("manual_labels"))) if new else []
-    renumber(added, set(by_id))
+    from scene_graph.builder.relation_updates import retired_ids
+    renumber(added, set(by_id) | retired_ids(memory["scene_graph"]))
     kept_ids = {o["class_id"] for o in kept}
     gone = sorted(set(by_id) - kept_ids)  # removed by depth, merged into another object, or dropped by fusion
     objects = kept + added

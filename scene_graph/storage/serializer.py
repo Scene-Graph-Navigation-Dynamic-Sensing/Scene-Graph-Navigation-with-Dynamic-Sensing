@@ -43,6 +43,20 @@ def scene_graph_to_next_to(scene_graph) -> list[dict]:
     return list(getattr(scene_graph, "next_to", []))
 
 
+def scene_graph_to_extra_relations(scene_graph) -> list[dict]:
+    """The typed edges kept beside the tree ({subject, predicate, object, ...};
+    predicates "attached to", "above", "leaning against"); see
+    scene_graph/builder/extra_relations.py. Empty when they were not built."""
+    return list(getattr(scene_graph, "relations", []))
+
+
+def scene_graph_to_walls(scene_graph) -> list[dict]:
+    """Wall anchors ({id, normal, offset, n_points}) without their points."""
+    return [{"id": w["id"], "normal": [round(float(v), 4) for v in w["normal"]],
+             "offset": round(float(w["offset"]), 4), "n_points": int(len(w["points"]))}
+            for w in getattr(scene_graph, "walls", [])]
+
+
 def node_naming_info(instance_objects, top_k: int = 5) -> dict[str, dict]:
     """node_id -> NOVIC score and its top-k beam guesses, for the JSON tree."""
     info = {}
@@ -65,13 +79,23 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
     """Nests the graph into its actual shape: each node embeds its children
     directly (ObjectNode.children), instead of the flat (parent, child) edge
     list scene_graph_to_relations() produces. The root has relation=None.
-    Each node also lists `next_to`: its lateral neighbours (not tree edges)."""
+    Each node also lists `next_to`: its lateral neighbours (not tree edges),
+    and `relations`: its outgoing extra typed edges. The root also lists the
+    wall anchors those edges can point to. After a scene update a node can
+    have `status` "stale" (its support was removed or moved, and it was not
+    seen since: look again; `last_parent` is that support); see
+    scene_graph/builder/relation_updates.py. Otherwise `status` is null."""
     node_centroids = node_centroids or {}
     node_naming = node_naming or {}
     neighbours: dict[str, list[dict]] = {}
     for edge in scene_graph_to_next_to(scene_graph):
         neighbours.setdefault(edge["a"], []).append({"node_id": edge["b"], "gap_m": edge["gap_m"]})
         neighbours.setdefault(edge["b"], []).append({"node_id": edge["a"], "gap_m": edge["gap_m"]})
+    outgoing: dict[str, list[dict]] = {}
+    for edge in scene_graph_to_extra_relations(scene_graph):
+        outgoing.setdefault(edge["subject"], []).append({k: v for k, v in edge.items() if k != "subject"})
+    status = getattr(scene_graph, "object_status", {}) or {}
+    last_parent = getattr(scene_graph, "last_parent", {}) or {}
 
     def build(node) -> dict:
         naming = node_naming.get(node.node_id, {})
@@ -86,11 +110,16 @@ def scene_graph_to_tree(scene_graph, node_embeddings: dict, node_centroids: dict
             "centroid": node_centroids.get(node.node_id),
             "relation": RELATION_NAMES.get(node.parent_relation, node.parent_relation),
             "is_part": node.is_part,
+            "status": status.get(node.node_id),
+            "last_parent": last_parent.get(node.node_id),
             "next_to": neighbours.get(node.node_id, []),
+            "relations": outgoing.get(node.node_id, []),
             "children": [build(child) for child in node.children.values()],
         }
 
-    return build(scene_graph.root)
+    tree = build(scene_graph.root)
+    tree["walls"] = scene_graph_to_walls(scene_graph)
+    return tree
 
 
 def compute_node_centroids(instance_objects, view_dataset) -> dict[str, list[float]]:

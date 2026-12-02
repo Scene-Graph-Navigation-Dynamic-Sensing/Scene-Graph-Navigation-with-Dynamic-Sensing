@@ -98,6 +98,8 @@ from object_fusion.streaming import (StreamingFusion, prepare_native_libraries, 
 from perception.detection.tracked_yoloe_detector import TrackedYOLOEDetector  # noqa: E402
 from perception.detection.yoloe_seg_detector import YOLOESegDetector  # noqa: E402
 from scene_graph.builder.dovsg_relations import build_scene_graph_dovsg, remove_nodes  # noqa: E402
+from scene_graph.builder.relation_updates import (OBSERVED, drop_voxels, plan_status_update,  # noqa: E402
+                                                  retired_ids, shift_objects)
 from scene_graph.storage.serializer import load_scene_graph, save_scene_graph  # noqa: E402
 from scene_graph.storage.visualizer import save_scene_graph_visualization  # noqa: E402
 from semantic_decoding.novic.novic_decoder import NOVICDecoder  # noqa: E402
@@ -390,7 +392,7 @@ def update_instance_objects(fused, memory_objects, removed_ids, obs, ctx) -> tup
         synonym_similarity=label_cfg.get("synonym_similarity", 0.8), everyday_names=ctx["everyday"],
         everyday_name_weight=label_cfg.get("everyday_name_weight", 0.2), low_score_action="drop",
         manual_labels=label_cfg.get("manual_labels"))) if candidates else []
-    renumber(added, {o["class_id"] for o in memory_objects})
+    renumber(added, {o["class_id"] for o in memory_objects} | ctx.get("retired", set()))
     for r in report:
         obj = new[r["new_index"]]
         if r["novelty"] < ucfg["min_novelty"]:
@@ -442,9 +444,49 @@ def renumber(objects, taken: set[str]) -> None:
 
 # ─── update_scene_graph ───
 
-def update_scene_graph(history_graph, removed_ids, objects, obs, cfg):
+def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=None):
+    """Removes the nodes of `removed_ids` (removed and moved objects) and
+    places `objects` that have no node again. Returns (graph, orphans).
+
+    `status` ({id: present / moved / removed / deferred}) comes from the
+    co-visibility gate. With it, the objects a change touches but the video
+    did not observe are handled as a group with their support
+    (docs/relation_updates_design.md): those on a removed support are removed
+    with it (inferred; `objects` and the map lose them, in place); those on a
+    moved support are shifted with it and kept as stale; stale objects this
+    visit observed are placed again. Without `status`, as the
+    DoVSG baseline calls it, nothing of this happens."""
     graph = copy.deepcopy(history_graph)
-    orphans = remove_nodes(graph, list(removed_ids))
+    ids = {o["class_id"] for o in objects}
+    previous_status = dict(getattr(history_graph, "object_status", {}) or {})
+    previous_parent = dict(getattr(history_graph, "last_parent", {}) or {})
+    take_out = list(removed_ids)
+    node_status, last_parent, dropped = {}, {}, set()
+    if status is not None:
+        plan = plan_status_update(graph, status, removed_ids)
+        dropped = plan["remove"]
+        if dropped:
+            drop_voxels(objects, dropped, obs)
+            objects[:] = [o for o in objects if o["class_id"] not in dropped]
+            logger.info(f"[relations] removed with their removed support: {sorted(dropped)} "
+                        f"(inferred, not seen: {sorted(plan['inferred']) or 'none'})")
+        shifts = {o["class_id"]: np.subtract(o["moved_to"], o["moved_from"]) for o in objects
+                  if status.get(o["class_id"]) == "moved" and "moved_to" in o and "moved_from" in o}
+        shifted = shift_objects(objects, plan["shift_with"], shifts, obs)
+        # still unobserved: an earlier visit's stale mark stays
+        for cid, s in previous_status.items():
+            if s == "stale" and cid in ids and cid not in dropped and status.get(cid, "added") not in OBSERVED:
+                node_status[cid] = s
+                if cid in previous_parent:
+                    last_parent[cid] = previous_parent[cid]
+        node_status.update({cid: "stale" for cid in plan["stale"]})
+        last_parent.update(plan["stale"])
+        take_out += sorted(plan["replace"])
+        if plan["stale"] or plan["replace"]:
+            logger.info(f"[relations] stale (support moved, not observed; shifted with it: {sorted(shifted)}): "
+                        f"{sorted(plan['stale']) or 'none'}; seen again, placed again: "
+                        f"{sorted(plan['replace']) or 'none'}")
+    orphans = remove_nodes(graph, take_out)
     sg = cfg["scene_graph"]
     graph = build_scene_graph_dovsg(
         view_dataset=obs, instance_objects=objects,
@@ -455,8 +497,15 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg):
         inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
         support_max_gap_m=sg.get("support_max_gap_m", 0.10),
         support_max_penetration_m=sg.get("support_max_penetration_m", 0.15),
+        support_occluded_max_gap_m=sg.get("support_occluded_max_gap_m", 0.0),
         next_to_max_gap_m=sg.get("next_to_max_gap_m", 0.30),
-        next_to_min_vertical_overlap=sg.get("next_to_min_vertical_overlap", 0.5), history_graph=graph)
+        next_to_min_vertical_overlap=sg.get("next_to_min_vertical_overlap", 0.5), history_graph=graph,
+        extra_relations=sg.get("extra_relations"), node_status=node_status)
+    graph.retired_ids = (retired_ids(history_graph) | dropped
+                         | {cid for cid in removed_ids if cid not in ids})
+    if status is not None:
+        graph.object_status, graph.last_parent = node_status, last_parent
+        graph.inferred_removed = sorted(plan["inferred"])
     return graph, orphans
 
 
@@ -627,6 +676,7 @@ def main():
     memory_points = memory_map.index_to_point(
         np.fromiter(memory_map.indexes_colors_mapping_dict.keys(), dtype=np.int64))
     ctx = {"cfg": cfg, "ucfg": ucfg, "novic": novic, "everyday": load_everyday_names(cfg),
+           "retired": retired_ids(memory["scene_graph"]),
            "memory_tree": cKDTree(memory_points)}
     logger.info(f"Object fusion: {match_level}-level matching on {len(frames)} frames; saved objects matched at "
                 f"{ucfg['sim_threshold']}, this video's objects at {fusion.sim_threshold}.")
