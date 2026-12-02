@@ -46,25 +46,29 @@ only the relation step is compared.
 
 | Method | Right parent | Right parent and type |
 |---|---:|---:|
-| Voxel geometry | 79.4% | 78.7% |
+| Voxel geometry | 84.4% | 81.1% |
 | RelateAnything | 81.4% | 78.3% |
-| Hybrid 1 | 90.2% | 85.7% |
-| Hybrid 2 | 90.5% | 85.7% |
+| Hybrid 1 | 88.7% | 82.6% |
+| Hybrid 2 | 88.9% | 82.7% |
+
+Geometry was 79.6% / 78.8% before the local-top support test (step 7 below;
+hybrids 90.4% / 85.9%). Geometry alone now beats RelateAnything; the hybrids
+gain less because geometry leaves fewer objects "support unknown".
 
 **B. Semantic relations (recall).**
 
 | GT relation | Geometry | RelateAnything top-1 | RelateAnything top-3 |
 |---|---:|---:|---:|
-| attached to | 18% of 77 | 14% | 51% |
-| hanging on | 30% of 86 | 20% | 53% |
+| attached to | 17% of 77 | 14% | 51% |
+| hanging on | 29% of 86 | 20% | 53% |
 | leaning against | 0% of 6 | 0% | 0% |
 
 **C. Extra geometry edges.**
 
 | Predicate | Edges | GT agrees | GT contradicts | No GT on the pair |
 |---|---:|---:|---:|---:|
-| attached to | 64 | 40 | 0 | 24 |
-| above | 118 | 3 | 0 | 115 |
+| attached to | 62 | 38 | 0 | 24 |
+| above | 115 | 1 | 0 | 114 |
 | leaning against | 16 | 0 | 1 | 15 |
 
 Every annotated `attached to` and `above` edge agrees with 3DSSG. Most
@@ -84,6 +88,7 @@ Each step came from inspecting the failing pairs with their object labels.
 | 4 | 3DSSG splits a room into several wall instances; structural pairs counted as misses | Map each wall edge to the GT wall next to the subject; recall only over object subjects | Fair scoring |
 | 5 | Unannotated pairs counted as wrong ("above" read 0%) | Table C: agree / contradict / not annotated | Honest precision |
 | 6 | Doors, windows, curtains, blinds stand on the floor, so the unsupported-only rule never tried them | Flush with a wall: on the floor, at least 0.5 m tall, 80% of points within 0.15 m of a wall plane | Recall: attached to 10% to 18%, hanging on 19% to 30%; no contradiction |
+| 7 | Pillows on a bed, cushions on a sofa: the headboard or backrest puts the support's top (95th percentile) far above them, so they were "support unknown" (Replica: half of the wrong parents) | When nothing passes, measure the support's top under the object's footprint only (`support_occluded_max_gap_m: 0.10`) | Support parent 79.6% to 84.4%; attached to 18% to 17%, hanging on 30% to 29%. A 0.30 m gap (to bridge never-seen seats) gave 84.8% but attached to 13%, hanging on 22% |
 
 ## 4. Do relations help pick the right object? (goal grounding)
 
@@ -166,8 +171,18 @@ rooms, with the most cushions and soft furniture, score lowest.
 - `above` is the weakest edge: it depends on exact gaps between objects, and
   fused objects have noisy edges.
 
-Together with section 2: the rules are 79% right on human ground truth
-(3RScan), and with real perception 73% of found objects keep the support
+**With the local-top support test (section 3, step 7)**, on the same
+graphs: wrong parents halve (30 to 15) and the cushions are placed on their
+sofa (10 of them as "inside" it, since they lie within its hull). Agreement
+with the reference falls from 73% to 69% of found objects, because more
+objects now get an object parent, and that parent is more often a pipeline
+fragment with no visible ground-truth match (19 to 34) or an object the
+pipeline missed (11 to 19). Replica measures agreement between two outputs
+of the rules, not correctness; on 3RScan's human labels the same change
+raises support accuracy from 79.6% to 84.4%, so it is kept.
+
+Together with section 2: the rules are 84% right on human ground truth
+(3RScan), and with real perception 69-73% of found objects keep the support
 parent the rules give on perfect objects (Replica).
 
 Report: `/mnt/ravindu/rvk_HDD/Ravindu/relations_replica/report.md`.
