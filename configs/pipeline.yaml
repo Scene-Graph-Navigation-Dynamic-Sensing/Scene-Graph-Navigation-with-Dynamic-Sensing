@@ -233,6 +233,11 @@ scene_graph:
   # support_max_penetration_m above, A's lowest point
   support_max_gap_m: 0.10
   support_max_penetration_m: 0.15
+  # when nothing passes the test above, B's top is also measured under A's
+  # footprint only (a sofa's seat, not its backrest; a mattress, not the
+  # headboard), with this gap; 0 = off. 0.30 also catches never-seen seats but
+  # pulls wall items onto what is below them (3RScan: attached to 18% -> 13%)
+  support_occluded_max_gap_m: 0.10
   # "next to" (lateral edge): same parent, footprint gap <= next_to_max_gap_m,
   # height ranges overlapping by >= next_to_min_vertical_overlap of the shorter
   next_to_max_gap_m: 0.30

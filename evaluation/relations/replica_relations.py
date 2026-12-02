@@ -64,6 +64,7 @@ def build(view_dataset, inst, sg, root, scene_points=None):
         alpha_shape_overleaf_rate_threshold=sg["alpha_shape_overleaf_rate_threshold"],
         inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
         support_max_gap_m=sg["support_max_gap_m"], support_max_penetration_m=sg["support_max_penetration_m"],
+            support_occluded_max_gap_m=sg.get("support_occluded_max_gap_m", 0.0),
         next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"],
         extra_relations={**(sg.get("extra_relations") or {}), "enabled": True}, scene_points=scene_points)
 
