@@ -142,6 +142,8 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             self.small_merge_ratio = 0.0      # object_fusion.small_merge_ratio; 0 = off
             self.track_validation = {}        # object_fusion.track_validation (see _reject_track)
             self._stuff_probe = None
+            # signatures of the objects as they were when _rematch last finished (see _rematch)
+            self._rematch_clean: set[bytes] = set()
             self.small_merge_cosine = 0.9     # object_fusion.small_merge_cosine
             self.track_splits = 0
 
@@ -556,20 +558,45 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             self._last_containment = containment
             return geometric, cosine, agg, threshold, passing
 
+        @staticmethod
+        def _object_signature(obj) -> bytes:
+            """What decides a re-match pair: the voxels, the embedding, the detection count and whether
+            the object is saved (memory) or from this run."""
+            ft = obj["clip_ft"]
+            ft = ft.detach().cpu().numpy() if hasattr(ft, "detach") else np.asarray(ft)
+            h = hashlib.blake2b(digest_size=16)
+            h.update(np.asarray(obj["indexes"], dtype=np.int64).tobytes())
+            h.update(np.ascontiguousarray(ft, dtype=np.float32).tobytes())
+            h.update(str((int(obj.get("num_detections", 0)), bool(obj.get("memory_ids")))).encode())
+            return h.digest()
+
         def _rematch(self, idx: int) -> list[dict]:
             """Object fusion among this run's objects: an object committed
             before its neighbour grew (a laptop's screen track ending before
             the laptop's main track) is compared again, smallest first, with
             the same rule as a track, and merged if it now matches. Saved
             objects are never merged into each other."""
+            # Only pairs with an object changed since the last re-match (new, grown by a merge, or edited
+            # by the denoiser or the in-session monitor) are compared: every other pair was compared then,
+            # in both directions, and failed, and nothing that decides it has changed. Same merges as
+            # comparing every pair, but a merge costs (changed objects) x (map) instead of (map) x (map),
+            # which grew to ~40 s per merge at 110 objects.
             events, changed = [], True
             while changed:
                 changed = False
+                dirty = [j for j, o in enumerate(self.objects)
+                         if self._object_signature(o) not in self._rematch_clean]
+                if not dirty:
+                    break
+                dirty_set = set(dirty)
                 own = [k for k, o in enumerate(self.objects) if not o.get("memory_ids")]
                 for k in sorted(own, key=lambda k: len(self.objects[k]["indexes"])):
-                    candidates = [j for j in range(len(self.objects)) if j != k]
+                    if k in dirty_set:
+                        candidates = [j for j in range(len(self.objects)) if j != k]
+                    else:
+                        candidates = [j for j in dirty if j != k]
                     if not candidates:
-                        break
+                        continue
                     geometric, cosine, agg, threshold, passing = self._similarity(self.objects[k], candidates)
                     if self.rematch_min_containment is not None:
                         passing = np.where(self._last_containment >= self.rematch_min_containment, passing, -np.inf)
@@ -594,6 +621,7 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
                     events.append(event)
                     changed = True
                     break
+            self._rematch_clean = {self._object_signature(o) for o in self.objects}
             return events
 
         def _commit(self, key: int, idx: int) -> dict | None:
