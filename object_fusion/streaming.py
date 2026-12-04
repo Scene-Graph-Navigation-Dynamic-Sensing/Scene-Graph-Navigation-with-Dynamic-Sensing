@@ -55,6 +55,41 @@ def prepare_native_libraries() -> None:
         logger.debug("scikit-learn threadpool controller not warmed up", exc_info=True)
 
 
+_PERSON_MODELS: dict = {}
+
+
+def person_masks(cfg: dict, image_rgb: np.ndarray) -> list[np.ndarray]:
+    """Masks of the people in a frame, from a text-prompted YOLOE (detection.person_filter.weights,
+    prompted with "person"). The prompt-free detector has no classes, so a walking person is mapped as
+    objects that keep "moving"; this finds them. Low confidence also catches a person's floor
+    reflection, which would otherwise be mapped as an object under the floor."""
+    import cv2
+
+    pf = cfg["detection"].get("person_filter") or {}
+    weights = pf.get("weights", "models/checkpoints/yoloe-26s-seg.pt")
+    model = _PERSON_MODELS.get(weights)
+    if model is None:
+        from ultralytics import YOLOE
+
+        path = Path(weights)
+        path = path if path.is_absolute() else Path(__file__).resolve().parents[1] / path
+        model = YOLOE(str(path))
+        model.set_classes(["person"], model.get_text_pe(["person"]))
+        _PERSON_MODELS[weights] = model
+    h, w = image_rgb.shape[:2]
+    r = model.predict(np.ascontiguousarray(image_rgb[..., ::-1]), conf=pf.get("conf", 0.25),
+                      device=cfg["detection"].get("device"), verbose=False)[0]
+    if r.masks is None:
+        return []
+    out = []
+    for poly in r.masks.xy:
+        m = np.zeros((h, w), dtype=np.uint8)
+        if len(poly):
+            cv2.fillPoly(m, [np.round(poly).astype(np.int32)], 1)
+        out.append(m.astype(bool))
+    return out
+
+
 def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
     """One frame: YOLOE (+ BoT-SORT) boxes, masks, confidences, track ids, and
     the padded crop of each detection. Detector and crops see the frame after
@@ -74,6 +109,18 @@ def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
     else:
         boxes, masks = np.zeros((0, 4)), np.zeros((0, h, w), dtype=bool)
         confs, track_ids = np.zeros((0,)), np.zeros((0,), dtype=int)
+    # detection.person_filter: drop detections lying mostly (>= overlap) inside a person mask
+    pf = cfg["detection"].get("person_filter") or {}
+    if pf.get("enabled") and len(boxes):
+        people = person_masks(cfg, image_rgb)
+        if people:
+            union = np.logical_or.reduce(people)
+            m = masks.astype(bool)
+            inside = (m & union).sum((1, 2)) / np.maximum(m.sum((1, 2)), 1)
+            keep = inside < pf.get("overlap", 0.5)
+            if not keep.all():
+                logger.debug("person filter: dropped %d of %d detections", int((~keep).sum()), len(keep))
+                boxes, masks, confs, track_ids = boxes[keep], masks[keep], confs[keep], track_ids[keep]
     # detection.validation.pixel_ownership / purity_weighting (perception/detection/detection_validation.py):
     # a mask lying inside a larger one is subtracted from it (for the voxels AND the crop, whose removed pixels
     # are filled so CLIP does not see the inner object); each embedding is weighted by how much of its box is
