@@ -14,6 +14,7 @@ from pathlib import Path
 from scene_graph.storage.serializer import load_scene_graph
 from task_planning.clip_tool import make_clip_similarity_tool
 from task_planning.gemini_client import GeminiClient
+from task_planning.object_search import mark_searched
 from task_planning.prompts import SYSTEM_PROMPT, USER_TEMPLATE
 from task_planning.scene_memory import build_room_json
 
@@ -84,6 +85,7 @@ def plan(
     gemini_client: GeminiClient,
     semantic_decoding_cfg: dict | None = None,
     with_relations: bool = True,
+    searched: tuple[str, ...] = (),
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section (same NOVIC checkpoint used elsewhere) -- only used to lazily
@@ -91,6 +93,9 @@ def plan(
     tool (see task_planning/clip_tool.py); a query that never needs visual
     disambiguation never loads it. Pass None to disable the tool entirely.
     with_relations=False gives Gemini the names-only room JSON (the baseline).
+    searched: ids the robot already visited without finding the target
+    (task_planning/object_search.py). They are marked in the room JSON and
+    are not accepted as the answer.
     """
     data = load_scene_graph(scene_graph_path)
     scene_graph = data["scene_graph"]
@@ -98,6 +103,11 @@ def plan(
     node_embeddings = data.get("node_embeddings", {})
 
     room_json = build_room_json(scene_graph, with_relations=with_relations)
+    if searched:
+        room_json = mark_searched(room_json, searched)
+    valid_ids = set(scene_graph.object_nodes.keys()) - set(searched)
+    if not valid_ids:
+        raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
     tools = None
     if semantic_decoding_cfg is not None:
@@ -111,8 +121,7 @@ def plan(
             )
         tools = [make_clip_similarity_tool(node_embeddings, _build_novic_decoder)]
 
-    thought, receptacle_id, response = ground(room_json, command, gemini_client, scene_graph.object_nodes.keys(),
-                                              tools=tools)
+    thought, receptacle_id, response = ground(room_json, command, gemini_client, valid_ids, tools=tools)
 
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:

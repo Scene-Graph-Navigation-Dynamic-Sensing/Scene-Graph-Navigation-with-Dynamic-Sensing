@@ -48,6 +48,10 @@ RULES FOR REASONING:
    one object that fits, before any visual similarity.
 6. In "the X on / next to / attached to the Y", X is the target and Y only says where it
    is: answer with an id of class X, never Y's id.
+7. An object with "status": "searched: target not found here", or a receptacle with
+   "searched": true, was already visited and the target was not there. Never answer
+   with that id. Pick another matching object if one is left (rule 1 or 2); otherwise
+   treat the target as missing (rule 3) and pick the next most likely place.
 
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]

@@ -53,6 +53,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--output_dir", default=None, help="Default: outputs/task_plans/")
     p.add_argument("--names_only", action="store_true",
                    help="Give Gemini only the names in each receptacle, without relations (the baseline)")
+    p.add_argument("--searched", nargs="*", default=[],
+                   help="Node ids already visited without finding the target; grounding picks another place "
+                        "(task_planning/object_search.py)")
     return p
 
 
@@ -82,7 +85,7 @@ def main() -> None:
         logger.warning("Gemini client in stub mode (no/invalid API key) -- returning a placeholder plan.")
 
     task_plan = plan(Path(args.scene_graph), command, gemini_client, semantic_decoding_cfg=cfg.get("semantic_decoding"),
-                     with_relations=not args.names_only)
+                     with_relations=not args.names_only, searched=tuple(args.searched))
 
     print(f"\nCommand   : {task_plan.command}")
     print(f"Room      : {task_plan.room}")
