@@ -56,7 +56,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from navigation.exploration import (FREE, OCCUPIED, ExplorationGrid, ExploreParams, coverage, frame_to_grid,  # noqa: E402
-                                    plan_next)
+                                    frontier_mask, plan_next)
 from scripts.explore_replay import draw, load_recording  # noqa: E402
 
 CONTAINER = os.environ.get("ISAAC_CONTAINER", "isaac-go2-ros2")
@@ -234,8 +234,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max_rounds", type=int, default=40)
     ap.add_argument("--no_quality", action="store_true", help="frontiers only, no quality pass")
-    ap.add_argument("--hard_radius", type=float, default=0.25)
-    ap.add_argument("--soft_radius", type=float, default=0.45)
+    ap.add_argument("--hard_radius", type=float, default=None,
+                    help="m the explorer keeps from obstacles when it picks reachable viewpoints "
+                         "(default 0.25; 0.2 with --nav2, whose costmap checks the Go2's real footprint)")
+    ap.add_argument("--soft_radius", type=float, default=None, help="default hard_radius + 0.2")
     ap.add_argument("--pass_tol", type=float, default=0.2)
     ap.add_argument("--spin_rate", type=float, default=0.45,
                     help="rad/s for the start turn; at the recorder's 0.6 the Go2 rolls up to 12-20 deg and fell "
@@ -245,6 +247,10 @@ def main() -> int:
     ap.add_argument("--nav2", action="store_true", help="walk with Nav2 instead of the waypoint follower")
     ap.add_argument("--out_dir", type=Path, default=None)
     args = ap.parse_args()
+    if args.hard_radius is None:
+        args.hard_radius = 0.2 if args.nav2 else 0.25
+    if args.soft_radius is None:
+        args.soft_radius = args.hard_radius + 0.2
 
     run = f"explore_{datetime.now():%Y%m%d_%H%M%S}"
     out = args.out_dir or REPO / "outputs" / "exploration" / run
@@ -297,7 +303,9 @@ def main() -> int:
                  f"next: {plan.phase if plan else 'done'}")
             if plan is None:
                 log["rounds"].append(entry)
-                print(f"== round {r}: nothing left to explore")
+                left = int(frontier_mask(grid.state()).sum())
+                print(f"== round {r}: nothing left to explore"
+                      + (f" ({left} frontier cells left, none with a reachable viewpoint)" if left else ""))
                 rc = 0
                 break
             g = plan.goal
