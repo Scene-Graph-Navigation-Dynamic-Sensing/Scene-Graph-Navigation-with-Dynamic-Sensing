@@ -48,19 +48,10 @@ def camera_to_world(pose, mount=GO2_LEFT_CAMERA) -> np.ndarray:
     return T
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True, type=Path, help="run prefix: <dir>/explore_<time> (without _NN)")
-    ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--every", type=int, default=1)
-    ap.add_argument("--min_move", type=float, default=0.05)
-    ap.add_argument("--min_turn", type=float, default=3.0)
-    args = ap.parse_args()
-
-    recs = sorted(p for p in args.run.parent.glob(args.run.name + "_*") if (p / "frames.csv").exists())
-    if not recs:
-        print(f"no recordings {args.run}_*")
-        return 1
+def build_dataset(recs, out: Path, every: int = 1, min_move: float = 0.05, min_turn: float = 3.0,
+                  source: str = "") -> tuple[int, int]:
+    """Recorder folders (frames/, depth/, frames.csv, camera.json) -> data/raw layout in out.
+    Returns (frames with depth, frames kept)."""
     frames = []
     cam = None
     for rec in recs:
@@ -74,29 +65,46 @@ def main() -> int:
                     float(r.get("roll") or 0), float(r.get("pitch") or 0))
             frames.append((float(r["stamp"]), rec / "frames" / f"{int(r['frame']):06d}.jpg", dp, pose))
     frames.sort(key=lambda f: f[0])
-    frames = frames[::args.every]
+    frames = frames[::every]
 
     kept, last = [], None
     for f in frames:
         p = f[3]
-        if last is not None and math.hypot(p[0] - last[0], p[1] - last[1]) < args.min_move \
-                and abs(math.degrees((p[2] - last[2] + math.pi) % (2 * math.pi) - math.pi)) < args.min_turn:
+        if last is not None and math.hypot(p[0] - last[0], p[1] - last[1]) < min_move \
+                and abs(math.degrees((p[2] - last[2] + math.pi) % (2 * math.pi) - math.pi)) < min_turn:
             continue
         kept.append(f)
         last = p
 
     for sub in ("rgb", "depth", "poses"):
-        (args.out / sub).mkdir(parents=True, exist_ok=True)
+        (out / sub).mkdir(parents=True, exist_ok=True)
     for i, (_, rgb, dp, pose) in enumerate(kept):
         stem = f"{i:06d}"
-        shutil.copy2(rgb, args.out / "rgb" / f"{stem}.jpg")
-        shutil.copy2(dp, args.out / "depth" / f"{stem}.png")
-        np.savetxt(args.out / "poses" / f"{stem}.txt", camera_to_world(pose))
-    (args.out / "camera.yaml").write_text(
-        f"# from {args.run}_* (sim_explore.py recordings); camera at {GO2_LEFT_CAMERA} in the base frame\n"
+        shutil.copy2(rgb, out / "rgb" / f"{stem}.jpg")
+        shutil.copy2(dp, out / "depth" / f"{stem}.png")
+        np.savetxt(out / "poses" / f"{stem}.txt", camera_to_world(pose))
+    (out / "camera.yaml").write_text(
+        f"# from {source or 'sim_camera_recorder.py recordings'}; camera at {GO2_LEFT_CAMERA} in the base frame\n"
         f"fx: {cam['fx']}\nfy: {cam['fy']}\ncx: {cam['cx']}\ncy: {cam['cy']}\n"
         f"width: {cam['width']}\nheight: {cam['height']}\ndepth_scale: 1000.0\n")
-    print(f"{len(recs)} recordings, {len(frames)} frames with depth, kept {len(kept)} -> {args.out}")
+    return len(frames), len(kept)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", required=True, type=Path, help="run prefix: <dir>/explore_<time> (without _NN)")
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--every", type=int, default=1)
+    ap.add_argument("--min_move", type=float, default=0.05)
+    ap.add_argument("--min_turn", type=float, default=3.0)
+    args = ap.parse_args()
+
+    recs = sorted(p for p in args.run.parent.glob(args.run.name + "_*") if (p / "frames.csv").exists())
+    if not recs:
+        print(f"no recordings {args.run}_*")
+        return 1
+    n, k = build_dataset(recs, args.out, args.every, args.min_move, args.min_turn, source=f"{args.run}_*")
+    print(f"{len(recs)} recordings, {n} frames with depth, kept {k} -> {args.out}")
     return 0
 
 

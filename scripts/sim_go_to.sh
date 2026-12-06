@@ -31,6 +31,17 @@
 #                       Nav2 walks there with the Go2's footprint, live depth and its recoveries.
 #                       Its map is the scene graph's (navigation/nav2_map.py), or NAV2_GRID=
 #                       <sim_explore out_dir>/grid.npz (the exploration grid). Stopped on exit.
+#   --dynamic           (with --search, needs --nav2) keep the memory up to date while searching:
+#                       every Nav2 walk and look is recorded with depth; after each place without
+#                       the target, scripts/search_memory.py runs the change detection
+#                       (dynamic_updates/covis_gate) on all of them against the memory and plans
+#                       the next place on the updated graph. When it reports the target moved or
+#                       a new one seen, the robot goes there next. When the target is found, its
+#                       node is moved to where it was found and saved as
+#                       outputs/scene_graphs/<scene>_latest.pkl, which the next run starts from
+#                       (SEARCH_FRESH=1 ignores it). When every place is searched, the explorer
+#                       (scripts/sim_explore.py) covers the room and its frames are checked.
+#                       SEARCH_CONFIG = the pipeline config of the memory (default configs/pipeline.yaml).
 #
 # Frames: the plan is in the gravity-aligned map frame. navigation/sim_alignment.py
 # writes the map -> sim transform the follower needs: the gravity alignment alone
@@ -47,7 +58,7 @@ CMD=${1:?usage: sim_go_to.sh \"<command>\" [scene] [options] [follower args]}
 SCENE=${2:-synth_stride2_test_v5}
 shift $(( $# < 2 ? $# : 2 ))
 
-SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=() SEARCHED=() NAV2=""
+SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=() SEARCHED=() NAV2="" DYNAMIC=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         --scene_graph) SG=$2; shift 2;;
@@ -57,6 +68,7 @@ while [[ $# -gt 0 ]]; do
         --target)      TARGET=$2; shift 2;;
         --searched)    read -r -a SEARCHED <<< "${2//,/ }"; shift 2;;
         --nav2)        NAV2=1; shift;;
+        --dynamic)     DYNAMIC=1; shift;;
         *)             FOLLOWER_ARGS+=("$1"); shift;;
     esac
 done
@@ -77,9 +89,20 @@ conda activate scene_graph
 set -u
 export PYTHONPATH=$REPO:/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation${PYTHONPATH:+:$PYTHONPATH}
 
+# a memory updated by an earlier --dynamic search (the target's last known place) wins
+if [[ -z $SG && -f outputs/scene_graphs/${SCENE}_latest.pkl && -z ${SEARCH_FRESH:-} ]]; then
+    SG=outputs/scene_graphs/${SCENE}_latest.pkl
+    echo "memory: $SG (updated by an earlier search; SEARCH_FRESH=1 to start from $SCENE.pkl)"
+fi
 SG=${SG:-outputs/scene_graphs/$SCENE.pkl}
+SG0=$SG                          # the memory this run started from (written back to on success)
 SCENE_DIR=data/processed/$SCENE
+if [[ -n $DYNAMIC ]]; then
+    [[ $SEARCH -gt 1 && -n $NAV2 ]] || { echo "--dynamic needs --search N (N > 1) and --nav2"; exit 1; }
+    KEEP_DEPTH=1; RECS=(); DYN_GOAL=""; DYN_RUN=dyn_$(date +%Y%m%d_%H%M%S)
+fi
 ROOM=$(basename "$SG" .pkl)      # run_task_planning / run_navigation name their outputs after the pkl
+ROOM0=$ROOM
 [[ -f $SG ]] || { echo "no scene graph $SG"; exit 1; }
 [[ -d $SCENE_DIR ]] || { echo "no processed scene $SCENE_DIR (needs its gravity_alignment.json and poses/)"; exit 1; }
 [[ -f $SCENE_DIR/gravity_alignment.json ]] || echo "warning: no $SCENE_DIR/gravity_alignment.json, map frame taken as the scan frame"
@@ -147,8 +170,19 @@ walk_once() {
         echo "== 4/4 Nav2 goal (sim x y yaw): $GP, ${STOPD} m short of the target"
         T0=$(date +%s.%N)
         RC=0
+        local WREC=""
+        if [[ -n $DYNAMIC ]]; then   # record the walk (camera + depth) for the memory update
+            WREC=walk_${ROOM0}_$(date +%Y%m%d_%H%M%S)_$ATTEMPT
+            cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
+            docker exec -d "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT 600 \
+               /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$WREC --depth > /dev/null 2>&1"
+        fi
         python -c "import sys; from scripts.sim_explore import Nav2; sys.exit(Nav2.go(None, *map(float, sys.argv[1:4]), float(sys.argv[4])))" \
             $GP "${NAV2_GOAL_TIMEOUT:-240}" || RC=$?
+        if [[ -n $WREC ]]; then
+            docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$WREC" || true
+            sleep 2; RECS+=("$SHARED/$WREC")
+        fi
         echo "   nav2 walk: exit $RC in $(python -c "import time,sys; print(f'{time.time()-float(sys.argv[1]):.1f}')" "$T0") s"
         [[ $RC -eq 0 ]] && return 0
         [[ $SEARCH -gt 1 ]] || exit $RC
@@ -207,13 +241,122 @@ look_and_verify() {
     docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT $LOOK_T \
        /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK $LOOK_ARGS" > "$SHARED/$LOOK/recorder.log" 2>&1 || true
     set +e
-    python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG" \
+    # the memory the run started from: it holds the target instance's embedding (an update may have removed it)
+    python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG0" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" > /dev/null
     VRC=$?
     set -e
     [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
+    [[ -z $DYNAMIC ]] || RECS+=("$SHARED/$LOOK")
     # depth is ~1 MB a frame and the root disk is small: keep it only when asked (files are the container's)
     [[ -n ${KEEP_DEPTH:-} ]] || docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$LOOK/depth" || true
+}
+
+# --dynamic: change detection on everything recorded so far, against the memory; plan on the
+# result from now on, and when it saw the target somewhere new, make that the next place
+memory_update() {
+    local NAME=${SCENE}_${DYN_RUN}_$ATTEMPT UJ T0
+    UJ=$SHARED/$DYN_RUN/update_$ATTEMPT.json; mkdir -p "$SHARED/$DYN_RUN"
+    echo "== memory update: change detection on ${#RECS[@]} recordings"
+    T0=$(date +%s)
+    set +e
+    python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" \
+        --target "$TARGET" --recordings "${RECS[@]}" --name "$NAME" --out_json "$UJ" | tail -1
+    local URC=${PIPESTATUS[0]}
+    set -e
+    echo "   memory update: exit $URC in $(( $(date +%s) - T0 )) s"
+    [[ $URC -eq 0 ]] || return 0
+    SG=outputs/scene_graphs/$NAME.pkl; ROOM=$NAME
+    DYN_GOAL=$(python - "$UJ" "${REJECTED[@]:-}" <<'EOF'
+import json, sys, numpy as np
+u = json.load(open(sys.argv[1]))
+rej = [np.array(x.split(","), float) for x in sys.argv[2:] if x]
+cands = list(u.get("moved_to", {}).values()) + list(u.get("target_added", {}).values())
+for c in cands:
+    if not any(np.linalg.norm(np.asarray(c[:2]) - r[:2]) < 0.5 for r in rej):
+        print(" ".join(f"{v:.3f}" for v in c[:3])); break
+EOF
+)
+    python -c "
+import json,sys; u=json.load(open(sys.argv[1]))
+print('   memory now: removed', u['removed'], '| moved', list(u['moved']), '| added', u['added'])
+print('   target', u['target'], ':', u['memory_instances'], '| moved_to', u['moved_to'], '| new', u['target_added'])" "$UJ" || true
+    [[ -z $DYN_GOAL ]] || echo "   the memory update saw the \"$TARGET\" at map $DYN_GOAL: going there next"
+}
+
+# --dynamic, on success: move the target's node in the memory to where it was found, save it
+# as <scene>_latest.pkl (the next run starts from it)
+write_back() {
+    python - "$SG0" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2" <<'EOF'
+import json, pickle, sys, time
+import numpy as np
+src, dst, target, node, xyz = sys.argv[1:6]
+xyz = [float(v) for v in xyz.split()]
+d = pickle.load(open(src, "rb"))
+nodes = d["scene_graph"].object_nodes
+cls = {k: n.node_class for k, n in nodes.items()}
+cands = [k for k in cls if cls[k].lower() == target.lower() and d["node_centroids"].get(k) is not None]
+if not cands:
+    sys.exit(f"no {target} node in {src}; memory not updated")
+k = node if node in cands else min(cands, key=lambda k: np.linalg.norm(np.asarray(d["node_centroids"][k][:2]) - xyz[:2]))
+old = [round(float(v), 3) for v in d["node_centroids"][k]]
+d["node_centroids"][k] = np.asarray(xyz, dtype=float)
+note = d.setdefault("memory_updates", [])
+note.append({"node": k, "from": old, "to": xyz, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
+pickle.dump(d, open(dst, "wb"))
+json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
+print(f"memory: {k} moved {old} -> {xyz}; saved {dst}")
+EOF
+}
+
+# --dynamic, every memory place searched: explore the room and check its frames for the target
+explore_fallback() {
+    echo "== every place in memory searched: exploring the room (up to ${SEARCH_EXPLORE_ROUNDS:-6} rounds)"
+    local OUT=$SHARED/$DYN_RUN/explore N XYZ MARK=$SHARED/$DYN_RUN/explore_start
+    mkdir -p "$SHARED/$DYN_RUN"; touch "$MARK"
+    python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true
+    python scripts/sim_explore.py --nav2 --keep_depth --max_rounds "${SEARCH_EXPLORE_ROUNDS:-6}" --out_dir "$OUT" | tail -3 || true
+    python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" "${NAV2_GRID:-}" > /dev/null \
+        || { echo "Nav2 did not come back up"; return 1; }
+    # every 2nd frame with depth (every 10th frame, ~1 s of wall time apart; a look-around's 16 evenly
+    # spread frames would miss an object passed once) of this exploration, as one recording, so a
+    # single verify_target call checks them and can place the target (frames.csv, depth, camera.json)
+    local ALL=$SHARED/$DYN_RUN/explore_all
+    N=$(python - "$ALL" $(find "$SHARED" -maxdepth 1 -name 'explore_*_[0-9][0-9]*' -newer "$MARK" -type d | sort) <<'EOF'
+import csv, os, shutil, sys
+from pathlib import Path
+out, dirs = Path(sys.argv[1]), [Path(d) for d in sys.argv[2:]]
+for sub in ("frames", "depth"):
+    (out / sub).mkdir(parents=True, exist_ok=True)
+rows, n = [], 0
+for d in dirs:
+    if not (d / "frames.csv").exists():
+        continue
+    if (d / "camera.json").exists():
+        shutil.copy(d / "camera.json", out / "camera.json")
+    with_depth = [r for r in csv.DictReader(open(d / "frames.csv")) if (d / "depth" / f"{int(r['frame']):06d}.png").exists()]
+    for r in with_depth[::2]:
+        name = f"{int(r['frame']):06d}"
+        os.symlink(d / "frames" / f"{name}.jpg", out / "frames" / f"{n:06d}.jpg")
+        os.symlink(d / "depth" / f"{name}.png", out / "depth" / f"{n:06d}.png")
+        rows.append({**r, "frame": n}); n += 1
+if rows:
+    with open(out / "frames.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+print(n)
+EOF
+)
+    local ALLF=$ALL/frames
+    echo "   checking $N exploration frames for the \"$TARGET\""
+    python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$N" \
+        --alignment "$ALIGN" --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
+    XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" \
+          "$SHARED/$DYN_RUN/explore_verify.json" 2>/dev/null || true)
+    [[ -n $XYZ ]] || return 1
+    echo "FOUND \"$TARGET\" while exploring at map $XYZ"
+    GOAL_ARGS=(--goal_xyz $XYZ); walk_to || true
+    write_back "" "$XYZ"
+    return 0
 }
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
@@ -222,7 +365,10 @@ for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
 GOAL_ARGS=()
-if [[ -n $GOAL_ID && $ATTEMPT -eq 1 ]]; then
+if [[ -n ${DYN_GOAL:-} ]]; then
+    echo "== 1/4 goal: where the memory update saw the \"$TARGET\" ($DYN_GOAL)"
+    GOAL_ARGS=(--goal_xyz $DYN_GOAL); NODE="seen:$TARGET"; NODE_CLASS=$TARGET; DYN_GOAL=""
+elif [[ -n $GOAL_ID && $ATTEMPT -eq 1 ]]; then
     echo "== 1/4 goal: scene-graph node \"$GOAL_ID\" (no task planning)"
     GOAL=$(python - "$SG" "$GOAL_ID" <<'EOF'
 import sys
@@ -274,7 +420,10 @@ if k:
     print(k); print(" ".join(f"{v:.4f}" for v in c[k])); print(cls[k])
 EOF
 )
-        [[ -n $NEXT ]] || { echo "NOT FOUND: \"$TARGET\" -- every place in memory searched (${SEARCHED[*]})"; exit 4; }
+        if [[ -z $NEXT ]]; then
+            [[ -n $DYNAMIC ]] && explore_fallback && exit 0
+            echo "NOT FOUND: \"$TARGET\" -- every place in memory searched (${SEARCHED[*]})"; exit 4
+        fi
         NODE=$(sed -n 1p <<< "$NEXT"); NODE_CLASS=$(sed -n 3p <<< "$NEXT")
         GOAL_ARGS=(--goal_xyz $(sed -n 2p <<< "$NEXT"))
         echo "next place: $NODE ($NODE_CLASS)"
@@ -326,6 +475,7 @@ if [[ $RC -eq 0 ]]; then
         echo "== walking to the \"$TARGET\" itself"
         GOAL_ARGS=(--goal_xyz $XYZ)
         walk_to || echo "could not plan to the found target (exit $?); the robot stays at $NODE"
+        [[ -z $DYNAMIC ]] || write_back "" "$XYZ"
     fi
     exit 0
 fi
@@ -333,7 +483,9 @@ fi
 SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('seen_nodes', [])))" "$SEEN_JSON")
 echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
 for n in "$NODE" $SEEN; do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
+[[ -z $DYNAMIC ]] || memory_update
 done
 
+[[ -n $DYNAMIC ]] && explore_fallback && exit 0
 echo "NOT FOUND: \"$TARGET\" after $SEARCH places (searched: ${SEARCHED[*]})"
 exit 4

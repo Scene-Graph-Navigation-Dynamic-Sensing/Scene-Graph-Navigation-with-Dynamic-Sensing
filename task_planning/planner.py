@@ -105,7 +105,8 @@ def plan(
     room_json = build_room_json(scene_graph, with_relations=with_relations)
     if searched:
         room_json = mark_searched(room_json, searched)
-    valid_ids = set(scene_graph.object_nodes.keys()) - set(searched)
+    # a node the robot cannot walk to (no stored centroid, e.g. floor_0) is no answer either
+    valid_ids = {k for k in scene_graph.object_nodes if k not in set(searched) and node_centroids.get(k) is not None}
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
@@ -121,7 +122,21 @@ def plan(
             )
         tools = [make_clip_similarity_tool(node_embeddings, _build_novic_decoder)]
 
-    thought, receptacle_id, response = ground(room_json, command, gemini_client, valid_ids, tools=tools)
+    # the model tends to name the target's old receptacle again after it was searched, or the floor:
+    # one retry that says so, rather than failing the whole plan
+    asked = command
+    for attempt in (1, 2):
+        try:
+            thought, receptacle_id, response = ground(room_json, asked, gemini_client, valid_ids, tools=tools)
+            break
+        except ValueError as e:
+            bad = re.search(r"receptacle_id '([^']+)'", str(e))
+            if attempt == 2 or not bad:
+                raise
+            why = "was already searched" if bad.group(1) in set(searched) else "is not a place the robot can go to"
+            logger.warning(f"{bad.group(1)!r} {why}; asking again")
+            asked = (f"{command}\n(Do not answer {bad.group(1)}: it {why}. Answer the id of another receptacle "
+                     f"that is not marked searched.)")
 
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:

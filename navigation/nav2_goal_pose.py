@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 
 import numpy as np
@@ -103,23 +104,51 @@ def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, cleara
     return x, y, math.atan2(goal_xy[1] - y, goal_xy[0] - x)
 
 
+def safe_pose(free, res, origin, pose, goal_xy, clearance: float = 0.45, search_m: float = 1.5):
+    """pose moved to the nearest free cell with clearance m to the nearest non-free cell (within
+    search_m), facing goal_xy. The look-around turns the Go2 in place without any collision check, and
+    its body (0.72 x 0.38 m) sweeps a 0.41 m circle: turning closer to furniture wedged it twice."""
+    from scipy.ndimage import distance_transform_edt
+    clear = distance_transform_edt(free) * res
+    c, r = int((pose[0] - origin[0]) / res), int((pose[1] - origin[1]) / res)
+    if 0 <= r < free.shape[0] and 0 <= c < free.shape[1] and clear[r, c] >= clearance:
+        return pose
+    n = int(search_m / res)
+    r0, r1, c0, c1 = max(r - n, 0), min(r + n + 1, free.shape[0]), max(c - n, 0), min(c + n + 1, free.shape[1])
+    rr, cc = np.nonzero(clear[r0:r1, c0:c1] >= clearance)
+    if len(rr) == 0:
+        return pose
+    d = np.hypot(rr + r0 - r, cc + c0 - c)
+    i = int(np.argmin(d))
+    x, y = origin[0] + (cc[i] + c0 + 0.5) * res, origin[1] + (rr[i] + r0 + 0.5) * res
+    gx, gy = goal_xy if goal_xy is not None else (x + math.cos(pose[2]), y + math.sin(pose[2]))
+    return x, y, math.atan2(gy - y, gx - x)
+
+
 def main() -> int:
     plan = json.load(open(sys.argv[1]))
     T = json.load(open(sys.argv[2]))["transform"]
     stop = float(sys.argv[3])
     goal = plan.get("goal_xyz")
     pose = map_pose_to_sim(standoff_pose(plan["waypoints"], goal[:2] if goal else None, stop), T)
-    if goal and len(sys.argv) > 4:
-        end = map_pose_to_sim(tuple(plan["waypoints"][-1]), T)
-        g = map_pose_to_sim((goal[0], goal[1], 0.0), T)
-        if math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
-            free, res, origin = load_nav2_map(sys.argv[4])
-            robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
-            ring = ring_pose(free, res, origin, g[:2], robot[:2], stop)
-            if ring is not None:
-                print(f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
-                      "goal picked on a ring in the Nav2 map", file=sys.stderr)
-                pose = ring
+    if len(sys.argv) > 4:
+        free, res, origin = load_nav2_map(sys.argv[4])
+        clearance = float(os.environ.get("NAV2_LOOK_CLEARANCE", 0.45))
+        g = map_pose_to_sim((goal[0], goal[1], 0.0), T) if goal else None
+        if goal:
+            end = map_pose_to_sim(tuple(plan["waypoints"][-1]), T)
+            if math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
+                robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
+                ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance)
+                if ring is not None:
+                    print(f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
+                          "goal picked on a ring in the Nav2 map", file=sys.stderr)
+                    pose = ring
+        moved = safe_pose(free, res, origin, pose, g[:2] if g else None, clearance)
+        if moved != pose:
+            print(f"goal moved {math.hypot(moved[0] - pose[0], moved[1] - pose[1]):.2f} m to {clearance} m "
+                  "clearance (room to turn)", file=sys.stderr)
+            pose = moved
     print(" ".join(f"{v:.4f}" for v in pose))
     return 0
 
