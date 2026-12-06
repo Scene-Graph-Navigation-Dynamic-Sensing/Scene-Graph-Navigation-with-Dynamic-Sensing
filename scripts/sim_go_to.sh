@@ -15,10 +15,14 @@
 #                       scene name (replica_room_2_final -> room_2), none for other scenes
 #   --goal_id NODE      skip Gemini and go to this scene-graph node (e.g. "dining table_0")
 #   --search N          try up to N places (default 1: walk once, no check). After each walk the
-#                       robot records SEARCH_LOOK_S (default 4) s of camera at the goal, and
-#                       scripts/verify_target.py checks the frames for the target. Not found: the
-#                       place is marked searched and Gemini picks the next one
+#                       robot turns once in place (SEARCH_SPIN_DEG, default 360; 0 = stand still
+#                       for SEARCH_LOOK_S s) recording camera + depth, and scripts/verify_target.py
+#                       checks the frames for the target. Found: the robot walks to the target's
+#                       measured position. Not found: the place and every scene-graph node the
+#                       camera saw are marked searched and Gemini picks the next place
 #                       (task_planning/object_search.py). Exit 4 when no place had it.
+#   Exit 5: the robot fell over (base height < 0.25 m). Exit 6: the camera renders flat grey.
+#   --searched "A B"    node ids already searched (resume a search; with --search)
 #   --target NAME       class name to look for (default: the class of the first place planned;
 #                       give it when the target is not in the scene graph at all)
 #
@@ -37,7 +41,7 @@ CMD=${1:?usage: sim_go_to.sh \"<command>\" [scene] [options] [follower args]}
 SCENE=${2:-synth_stride2_test_v5}
 shift $(( $# < 2 ? $# : 2 ))
 
-SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=()
+SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=() SEARCHED=()
 while [[ $# -gt 0 ]]; do
     case $1 in
         --scene_graph) SG=$2; shift 2;;
@@ -45,6 +49,7 @@ while [[ $# -gt 0 ]]; do
         --goal_id)     GOAL_ID=$2; shift 2;;
         --search)      SEARCH=$2; shift 2;;
         --target)      TARGET=$2; shift 2;;
+        --searched)    read -r -a SEARCHED <<< "${2//,/ }"; shift 2;;
         *)             FOLLOWER_ARGS+=("$1"); shift;;
     esac
 done
@@ -69,12 +74,97 @@ ROOM=$(basename "$SG" .pkl)      # run_task_planning / run_navigation name their
 [[ -f $SCENE_DIR/gravity_alignment.json ]] || echo "warning: no $SCENE_DIR/gravity_alignment.json, map frame taken as the scan frame"
 
 mkdir -p "$SHARED"
+OBST_DIR=$REPO/outputs/search_obstacles; mkdir -p "$OBST_DIR"   # written by verify_target.py (host-owned)
 ALIGN=$SHARED/${SCENE}_map_to_sim.json
 python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
     --manifest "$MANIFEST" --out "$ALIGN"
 echo "map -> sim alignment: $ALIGN ($(python -c "import json; print(json.load(open('$ALIGN'))['replica_scene'] or 'sim-recorded scene')"))"
 
-SEARCHED=()
+# steps 2-4: plan from the robot's pose to GOAL_ARGS and walk there. Returns A*'s exit code.
+walk_to() {
+    echo "== 2/4 robot pose in sim"
+    POSE=$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
+      timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)
+    [[ -n $POSE ]] || { echo "no /unitree_go2/odom -- is the sim running?"; exit 1; }
+    local SX SY SZ RC NP
+    read -r SX SY SZ _ <<< "$POSE"
+    # the Go2 base stands at ~0.42 m; much lower means it fell over (restart the sim)
+    python -c "import sys; sys.exit(float(sys.argv[1]) < 0.25)" "$SZ" \
+        || { echo "robot base at z=$SZ m: the Go2 has fallen; restart the sim"; exit 5; }
+    START_MAP=$(python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
+        --manifest "$MANIFEST" --out "$ALIGN" --sim_to_map "$SX" "$SY")
+    echo "robot sim pose (x y z yaw): $POSE  -> map start: $START_MAP"
+
+    echo "== 3/4 A* path"
+    set +e
+    python scripts/run_navigation.py --scene_graph "$SG" "${GOAL_ARGS[@]}" --start_xyz $START_MAP "${NAV_ARGS[@]}" | tail -5
+    RC=${PIPESTATUS[0]}
+    if [[ $RC -eq 2 && $ATTEMPT -eq 1 ]]; then
+        START_MAP=$(python -c "import numpy as np; p=np.loadtxt('$SCENE_DIR/poses/000000.txt')[:3,3]; print(f'{p[0]:.3f} {p[1]:.3f} 0.0')")
+        echo "no path from the robot's pose (outside the map?) -- retrying from dataset start $START_MAP"
+        echo "robot will first walk straight to that start point"
+        python scripts/run_navigation.py --scene_graph "$SG" "${GOAL_ARGS[@]}" --start_xyz $START_MAP "${NAV_ARGS[@]}" | tail -5
+        RC=${PIPESTATUS[0]}
+    fi
+    set -e
+    if [[ $RC -ne 0 ]]; then
+        echo "A* planning failed (exit $RC)"
+        return $RC
+    fi
+    NP=$(ls -t outputs/navigation_plans/${ROOM}_*.json | head -1)
+
+    echo "== 4/4 Go2 follows $NP"
+    cp "$NP" "$SHARED/"
+    docker exec $TTY "$CONTAINER" bash -lc \
+      "source /opt/ros/humble/setup.bash; /usr/bin/python3 -u /home/ubuntu/isaac-go2-ros2/waypoint_follower.py \
+       --plan $C_SHARED/$(basename "$NP") --alignment $C_SHARED/$(basename "$ALIGN") ${FOLLOWER_ARGS[*]:-}" \
+      || { RC=$?; [[ $SEARCH -gt 1 ]] || exit $RC; echo "follower stopped early (exit $RC); looking from here"; }
+    return 0
+}
+
+# A*: NAV_OCC_THRESHOLD map points per 5 cm cell make it occupied (the config's 100 drops stools, low
+# tables, baskets); obstacles the camera saw during this search's look-arounds are added on top.
+read -r -a OBSTACLES <<< "${SEARCH_OBSTACLES:-}"   # resume: earlier look-arounds' .npy files
+# Search mode maps low furniture (threshold 20, look-around depth), so the 0.4 m
+# inflation of the config would close most gaps; 0.35 m still leaves the Go2 room to turn.
+nav_args() { NAV_ARGS=(--occ_threshold "${NAV_OCC_THRESHOLD:-20}" --occ_avoid_radius "${NAV_AVOID_RADIUS:-0.35}"); [[ ${#OBSTACLES[@]} -eq 0 ]] || NAV_ARGS+=(--extra_obstacles "${OBSTACLES[@]}"); }
+nav_args
+if [[ $SEARCH -gt 1 ]]; then
+    # a Replica scan sometimes renders flat grey after a sim (re)start; verification is blind then
+    CHK=camcheck_$(date +%Y%m%d_%H%M%S); mkdir -p "$SHARED/$CHK"; cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
+    docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT 6 \
+       /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$CHK" > /dev/null 2>&1 || true
+    STD=$(python -c "
+import sys, numpy as np; from PIL import Image; from pathlib import Path
+f = sorted(Path(sys.argv[1]).glob('*.jpg'))
+print(f'{np.asarray(Image.open(f[-1]).convert(\"L\"), dtype=float).std():.1f}' if f else 0)" "$SHARED/$CHK/frames")
+    docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$CHK" || true
+    python -c "import sys; sys.exit(float(sys.argv[1]) < 8)" "$STD" \
+        || { echo "camera image is flat (pixel std $STD): the sim renders grey; restart it (docker restart $CONTAINER)"; exit 6; }
+    echo "camera ok (pixel std $STD)"
+fi
+
+# Record a look (turning SPIN deg, or standing SEARCH_LOOK_S s when 0) and run verify_target.py
+# on it. Sets LOOK (the recording) and VRC (0 found, 3 not found, else an error).
+look_and_verify() {
+    local SPIN=$1 LOOK_ARGS LOOK_T
+    LOOK=search_${ROOM}_$(date +%Y%m%d_%H%M%S)_$ATTEMPT
+    mkdir -p "$SHARED/$LOOK"
+    cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
+    if [[ $SPIN == 0 ]]; then LOOK_ARGS="--depth"; LOOK_T=${SEARCH_LOOK_S:-10}; else LOOK_ARGS="--depth --spin_deg $SPIN"; LOOK_T=${SEARCH_LOOK_MAX_S:-120}; fi
+    echo "   looking ($([[ $SPIN == 0 ]] && echo "$LOOK_T s, standing" || echo "turn $SPIN deg"))"
+    docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT $LOOK_T \
+       /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK $LOOK_ARGS" > "$SHARED/$LOOK/recorder.log" 2>&1 || true
+    set +e
+    python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG" \
+        --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" > /dev/null
+    VRC=$?
+    set -e
+    [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
+    # depth is ~1 MB a frame and the root disk is small: keep it only when asked (files are the container's)
+    [[ -n ${KEEP_DEPTH:-} ]] || docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$LOOK/depth" || true
+}
+
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
@@ -103,72 +193,76 @@ else
         ${SEARCHED[@]:+--searched "${SEARCHED[@]}"} | tail -3
     RC=${PIPESTATUS[0]}
     set -e
-    [[ $RC -eq 0 ]] || { echo "task planning failed (exit $RC)"; exit $RC; }
-    TP=$(ls -t outputs/task_plans/${ROOM}_*.json | head -1)
-    GOAL_ARGS=(--task_plan "$TP")
-    NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
-    NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")
+    if [[ $RC -eq 0 ]]; then
+        TP=$(ls -t outputs/task_plans/${ROOM}_*.json | head -1)
+        GOAL_ARGS=(--task_plan "$TP")
+        NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
+        NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")
+    elif [[ $SEARCH -gt 1 && ${#SEARCHED[@]} -gt 0 ]]; then
+        # the planner had no new place (or named a searched one): cover the rest of the memory,
+        # nearest unsearched node first (task_planning/object_search.next_place)
+        echo "task planning gave no new place (exit $RC); falling back to the nearest unsearched node"
+        POSE=$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
+          timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)
+        read -r SX SY _ <<< "$POSE"
+        ROBOT_MAP=$(python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
+            --manifest "$MANIFEST" --out "$ALIGN" --sim_to_map "$SX" "$SY")
+        NEXT=$(python - "$SG" $ROBOT_MAP -- "${SEARCHED[@]}" <<'EOF'
+import sys
+from scene_graph.storage.serializer import load_scene_graph
+from task_planning.object_search import next_place
+sg, x, y = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+searched = sys.argv[sys.argv.index("--") + 1:]
+d = load_scene_graph(sg)
+cls = {k: n.node_class for k, n in d["scene_graph"].object_nodes.items()}
+c = {k: v for k, v in d.get("node_centroids", {}).items() if v is not None and k in cls}
+skip = ["wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"]
+k = next_place(c, searched, (x, y), skip_classes=skip, node_class=cls)
+if k:
+    print(k); print(" ".join(f"{v:.4f}" for v in c[k])); print(cls[k])
+EOF
+)
+        [[ -n $NEXT ]] || { echo "NOT FOUND: \"$TARGET\" -- every place in memory searched (${SEARCHED[*]})"; exit 4; }
+        NODE=$(sed -n 1p <<< "$NEXT"); NODE_CLASS=$(sed -n 3p <<< "$NEXT")
+        GOAL_ARGS=(--goal_xyz $(sed -n 2p <<< "$NEXT"))
+        echo "next place: $NODE ($NODE_CLASS)"
+    else
+        echo "task planning failed (exit $RC)"; exit $RC
+    fi
 fi
 if [[ $SEARCH -gt 1 && -z $TARGET ]]; then
     TARGET=$NODE_CLASS
     echo "searching for \"$TARGET\" (class of the first place; pass --target if that is a receptacle, not the target)"
 fi
 
-echo "== 2/4 robot pose in sim"
-POSE=$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
-  timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)
-[[ -n $POSE ]] || { echo "no /unitree_go2/odom -- is the sim running?"; exit 1; }
-read -r SX SY _ <<< "$POSE"
-START_MAP=$(python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
-    --manifest "$MANIFEST" --out "$ALIGN" --sim_to_map "$SX" "$SY")
-echo "robot sim pose (x y z yaw): $POSE  -> map start: $START_MAP"
-
-echo "== 3/4 A* path"
-set +e
-python scripts/run_navigation.py --scene_graph "$SG" "${GOAL_ARGS[@]}" --start_xyz $START_MAP | tail -5
-RC=${PIPESTATUS[0]}
-if [[ $RC -eq 2 && $ATTEMPT -eq 1 ]]; then
-    START_MAP=$(python -c "import numpy as np; p=np.loadtxt('$SCENE_DIR/poses/000000.txt')[:3,3]; print(f'{p[0]:.3f} {p[1]:.3f} 0.0')")
-    echo "no path from the robot's pose (outside the map?) -- retrying from dataset start $START_MAP"
-    echo "robot will first walk straight to that start point"
-    python scripts/run_navigation.py --scene_graph "$SG" "${GOAL_ARGS[@]}" --start_xyz $START_MAP | tail -5
-    RC=${PIPESTATUS[0]}
-fi
-set -e
+RC=0
+walk_to || RC=$?     # (walk_to turns set -e back on; || keeps a failure from ending the script)
 if [[ $RC -ne 0 ]]; then
-    echo "A* planning failed (exit $RC)"
     [[ $SEARCH -gt 1 ]] || exit $RC
     echo "$NODE is unreachable; marking it searched"
     SEARCHED+=("$NODE"); continue
 fi
-NP=$(ls -t outputs/navigation_plans/${ROOM}_*.json | head -1)
-
-echo "== 4/4 Go2 follows $NP"
-cp "$NP" "$SHARED/"
-docker exec $TTY "$CONTAINER" bash -lc \
-  "source /opt/ros/humble/setup.bash; /usr/bin/python3 -u /home/ubuntu/isaac-go2-ros2/waypoint_follower.py \
-   --plan $C_SHARED/$(basename "$NP") --alignment $C_SHARED/$(basename "$ALIGN") ${FOLLOWER_ARGS[*]:-}"
 
 [[ $SEARCH -gt 1 ]] || exit 0
 
 echo "== check: is the \"$TARGET\" at $NODE?"
-LOOK=search_${ROOM}_$(date +%Y%m%d_%H%M%S)_$ATTEMPT
-mkdir -p "$SHARED/$LOOK"
-cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
-docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT ${SEARCH_LOOK_S:-4} \
-   /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK" > /dev/null 2>&1 || true
-set +e
-python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG" \
-    --out_json "$SHARED/$LOOK/verify.json" > /dev/null
-RC=$?
-set -e
+SPIN=${SEARCH_SPIN_DEG:-360}
+look_and_verify $SPIN; RC=$VRC
+SEEN_JSON=$SHARED/$LOOK/verify.json
 if [[ $RC -eq 0 ]]; then
-    echo "FOUND \"$TARGET\" at $NODE (place $ATTEMPT); frames and scores in $SHARED/$LOOK"
+    XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" "$SHARED/$LOOK/verify.json")
+    echo "FOUND \"$TARGET\" from $NODE (place $ATTEMPT) at map ${XYZ:-?}; frames and scores in $SHARED/$LOOK"
+    if [[ -n $XYZ ]]; then
+        echo "== walking to the \"$TARGET\" itself"
+        GOAL_ARGS=(--goal_xyz $XYZ)
+        walk_to || echo "could not plan to the found target (exit $?); the robot stays at $NODE"
+    fi
     exit 0
 fi
 [[ $RC -eq 3 ]] || { echo "verify_target.py failed (exit $RC)"; exit $RC; }
-echo "\"$TARGET\" not at $NODE; marking it searched ($SHARED/$LOOK/verify.json)"
-SEARCHED+=("$NODE")
+SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('seen_nodes', [])))" "$SEEN_JSON")
+echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
+for n in "$NODE" $SEEN; do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
 done
 
 echo "NOT FOUND: \"$TARGET\" after $SEARCH places (searched: ${SEARCHED[*]})"
