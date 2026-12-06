@@ -57,6 +57,40 @@ ros2 topic pub --once /scene_graph/target scene_graph_nav_msgs/msg/SceneGraphObj
 
 Parameters: `config/scene_graph_nav.yaml`.
 
+## Go2 in Isaac Sim: Nav2 with the scene-graph map
+
+`launch/go2_nav2.launch.py` brings up everything the Go2 needs in the sim:
+- the Nav2 servers, with `config/nav2_go2.yaml` and the tree `behavior_trees/navigate_go2.xml`;
+- `depth_to_cloud.py`, which feeds the ZED depth camera to the costmaps;
+- a static transform `map -> scene_graph`;
+- this node.
+
+The map is the scene graph's voxel map, flattened by `navigation/nav2_map.py`
+into the sim frame. The same run writes `map_info.json`, which holds the
+transform between the scene-graph frame and the sim frame.
+
+```bash
+# repo root, scene_graph conda env
+python -m navigation.nav2_map --scene_graph outputs/scene_graphs/<scene>.pkl \
+    --scene_dir data/processed/<scene> --out <dir>
+# inside the isaac-go2-ros2 container
+ros2 launch scene_graph_nav go2_nav2.launch.py map:=<dir>/map.yaml \
+    task_plan:=<repo>/outputs/task_plans/<plan>.json
+```
+
+Task plans and `scene_graph/target` messages are in the `scene_graph` frame.
+Nav2 works in `map`, the sim world frame, and localises with the sim's
+ground-truth TF.
+
+Settings, from the A* vs Nav2 trials (`evaluation/nav2/`):
+- **Controller.** Regulated Pure Pursuit at 0.5 m/s, with its collision check off.
+- **Obstacles.** A voxel layer between 0.25 and 0.8 m above the floor. The 2D
+  obstacle layer cleared low objects again.
+- **Behaviour tree.** It waits 1 s before the first plan, so the costmaps see
+  the start view. Recoveries don't clear the costmaps.
+- **Map threshold.** The map export marks a 5 cm cell at 10 voxel points. A\*
+  uses 100, which drops flat furniture such as the room_0 coffee table.
+
 ## Tests
 
 ```bash

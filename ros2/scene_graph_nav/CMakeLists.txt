@@ -39,7 +39,8 @@ install(TARGETS scene_graph_nav_core
   RUNTIME DESTINATION bin)
 install(TARGETS scene_graph_nav_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch config behavior_trees DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/depth_to_cloud.py DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
