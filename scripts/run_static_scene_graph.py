@@ -878,9 +878,6 @@ def main():
          for r in fusion.track_name_log if r["track_id"] in track_to_node], indent=2))
     save_semantic_decoding_visualization(cfg, objects, frame_records)
 
-    # ─── Stage 8: Instance visualization ───
-    save_instances_screenshot(objects, view_dataset, viz_root / "instances" / "instances.png")
-
     # the per-frame masks are never read after fusion and are ~30 MB per object
     for obj in objects:
         obj.pop("mask", None)
@@ -888,6 +885,17 @@ def main():
         REPO_ROOT / cfg["outputs"]["scene_graphs_dir"], scene_name, scene_graph, objects, node_embeddings,
         view_dataset=view_dataset,
     )
+
+    # ─── Stage 8: Instance visualization ───
+    # Open3D's offscreen renderer needs a working EGL. When it has none (e.g. the NVIDIA driver was
+    # upgraded without a reboot) it segfaults, which no try/except catches. A forked child keeps
+    # that crash away from the run; the scene graph is already saved.
+    child = multiprocessing.get_context("fork").Process(
+        target=save_instances_screenshot, args=(objects, view_dataset, viz_root / "instances" / "instances.png"))
+    child.start()
+    child.join()
+    if child.exitcode != 0:
+        logger.warning(f"Instance screenshot failed (exit code {child.exitcode}, no working EGL?); skipped.")
     save_scene_graph_visualization(scene_graph, viz_root / "scene_graph")
     if session_monitor is not None:
         sg_dir = REPO_ROOT / cfg["outputs"]["scene_graphs_dir"]
