@@ -4,14 +4,20 @@ verify_target.py — Is the target in the frames the robot saw at the goal?
 ===========================================================================
 Runs the prompt-free YOLOE detector on the frames, embeds each detection crop
 with NOVIC's image encoder, and classifies it zero-shot against the target
-name and the other classes of the scene graph
+name, the other classes of the scene graph and a list of common indoor things
 (task_planning/object_search.py). Used by scripts/sim_go_to.sh --search.
+
+With the recorder's depth/ and camera.json next to frames/ (and the sim pose
+in frames.csv), it also writes to --out_json:
+  target_xyz   where the target is, in the scene graph's map frame (found only)
+  seen_nodes   the scene-graph nodes the camera saw (searched, when not found)
+--alignment is the map -> sim JSON of navigation/sim_alignment.py.
 
 Exit code: 0 target found, 3 target not found, 1 error.
 
 Usage:
-    python scripts/verify_target.py --frames_dir <dir of .jpg> --target "mug" \\
-        --scene_graph outputs/scene_graphs/<scene>.pkl
+    python scripts/verify_target.py --frames_dir <rec>/frames --target "mug" \\
+        --scene_graph outputs/scene_graphs/<scene>.pkl [--alignment <map_to_sim.json>]
 """
 from __future__ import annotations
 
@@ -30,50 +36,51 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import target_found, target_probs
+from task_planning.object_search import (candidate_classes, instance_match, localize, obstacle_points,
+                                         target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--frames_dir", required=True, help="Directory of RGB .jpg frames seen at the goal")
-    p.add_argument("--target", required=True, help="Class name of the object searched for, e.g. 'mug'")
-    p.add_argument("--scene_graph", required=True,
-                   help="Saved scene graph; its other class names are the alternatives a crop is scored against")
-    p.add_argument("--config", default="configs/pipeline.yaml")
-    p.add_argument("--max_frames", type=int, default=10, help="Frames used, spread evenly over the directory")
-    p.add_argument("--min_prob", type=float, default=0.5)
-    p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
-    p.add_argument("--out_json", default=None, help="Write the per-frame scores here")
-    return p
-
-
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-    args = build_arg_parser().parse_args()
-
-    config_path = Path(args.config)
-    if not config_path.is_absolute():
-        config_path = REPO_ROOT / config_path
-    cfg = yaml.safe_load(config_path.read_text())
-
-    frames = sorted(Path(args.frames_dir).glob("*.jpg"))
-    if not frames:
-        logger.error(f"No .jpg frames in {args.frames_dir}")
-        return 1
-    if len(frames) > args.max_frames:
-        frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
-
-    ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
+def load_graph(scene_graph_pkl):
+    """(node id -> lower-case class, node id -> centroid in the map frame,
+    node id -> image embedding) of a saved scene graph (dovsg must be importable)."""
     from scene_graph.storage.serializer import load_scene_graph
-    scene_graph = load_scene_graph(args.scene_graph)["scene_graph"]
-    target = args.target.strip().lower()
-    others = sorted({n.node_class.strip().lower() for n in scene_graph.object_nodes.values()} - {target})
-    classes = [target] + others
+    d = load_scene_graph(scene_graph_pkl)
+    node_class = {k: n.node_class.strip().lower() for k, n in d["scene_graph"].object_nodes.items()}
+    centroids = {k: np.asarray(v, dtype=float) for k, v in (d.get("node_centroids") or {}).items()
+                 if v is not None}
+    embeddings = {k: np.asarray(v, dtype=np.float32) for k, v in (d.get("node_embeddings") or {}).items()
+                  if v is not None}
+    return node_class, centroids, embeddings
 
+
+def load_views(rec_dir: Path, names: list[str]):
+    """(K, image size, {frame name: (pose, depth in m)}) from a sim_camera_recorder
+    run with --depth, or None when it has no depth."""
+    import csv
+    cam = rec_dir / "camera.json"
+    if not cam.exists() or not (rec_dir / "depth").is_dir():
+        return None
+    c = json.loads(cam.read_text())
+    rows = {f"{int(r['frame']):06d}.jpg": r for r in csv.DictReader(open(rec_dir / "frames.csv"))}
+    views = {}
+    for name in names:
+        r, dp = rows.get(name), rec_dir / "depth" / name.replace(".jpg", ".png")
+        if r is None or not dp.exists() or "z" not in r:
+            continue
+        depth = np.asarray(Image.open(dp), dtype=np.float32) / 1000.0
+        pose = (float(r["x"]), float(r["y"]), float(r["yaw"]), float(r["z"]))
+        if r.get("roll") and r.get("pitch"):
+            pose += (float(r["roll"]), float(r["pitch"]))
+        views[name] = (pose, depth)
+    return (c["fx"], c["fy"], c["cx"], c["cy"]), (c["width"], c["height"]), views
+
+
+def load_models(cfg: dict):
+    """(detector, NOVIC decoder, crop mode) from the pipeline config, or None
+    when the NOVIC checkpoint does not load."""
     from perception.detection.yoloe_seg_detector import YOLOESegDetector
-    from semantic_decoding.novic.crop_utils import extract_crop
     from semantic_decoding.novic.novic_decoder import NOVICDecoder
 
     det_cfg, sd_cfg = cfg["detection"], cfg["semantic_decoding"]
@@ -93,23 +100,117 @@ def main() -> int:
     )
     if decoder.is_stub:
         logger.error("NOVIC checkpoint not loaded; cannot verify the target.")
-        return 1
-    class_text = decoder.embed_text(classes)
+        return None
+    return detector, decoder, sd_cfg.get("crop_mode", "bbox")
 
-    per_frame, report = [], []
+
+def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str,
+                       memory=None):
+    """(target probability per kept crop, their boxes, number of detections) for one RGB frame.
+    memory = (node embeddings (M, F), is-target (M,)): a crop that does not
+    look like a remembered target instance gets probability 0."""
+    from semantic_decoding.novic.crop_utils import extract_crop
+
+    dets = detector.detect(rgb)
+    kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
+    kept = [(c, b) for c, b in kept if c.size]
+    if not kept:
+        return np.zeros(0, np.float32), [], len(dets)
+    emb = decoder.embed_crops([c for c, _ in kept])
+    probs = target_probs(emb, class_text)
+    if memory is not None:
+        probs = np.where(instance_match(emb, *memory), probs, 0.0).astype(np.float32)
+    return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--frames_dir", required=True, help="Directory of RGB .jpg frames seen at the goal")
+    p.add_argument("--target", required=True, help="Class name of the object searched for, e.g. 'mug'")
+    p.add_argument("--scene_graph", required=True,
+                   help="Saved scene graph; its other class names are the alternatives a crop is scored against")
+    p.add_argument("--config", default="configs/pipeline.yaml")
+    p.add_argument("--alignment", default=None,
+                   help="map -> sim JSON (navigation/sim_alignment.py); default: map frame = sim frame")
+    p.add_argument("--max_frames", type=int, default=16, help="Frames used, spread evenly over the directory")
+    p.add_argument("--min_prob", type=float, default=0.5)
+    p.add_argument("--no_instance_match", action="store_true",
+                   help="text match only: do not require crops to look like a remembered target instance")
+    p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
+    p.add_argument("--out_json", default=None, help="Write the per-frame scores here")
+    p.add_argument("--obstacles_out", default=None,
+                   help="Write the depth points seen (map frame, .npy) here, for run_navigation.py --extra_obstacles")
+    return p
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    args = build_arg_parser().parse_args()
+
+    config_path = Path(args.config)
+    if not config_path.is_absolute():
+        config_path = REPO_ROOT / config_path
+    cfg = yaml.safe_load(config_path.read_text())
+
+    frames = sorted(Path(args.frames_dir).glob("*.jpg"))
+    if not frames:
+        logger.error(f"No .jpg frames in {args.frames_dir}")
+        return 1
+    loaded = load_views(Path(args.frames_dir).parent, [f.name for f in frames])
+    K, size, views = loaded if loaded is not None else (None, None, {})
+    if views:   # only frames with depth can place the target
+        frames = [f for f in frames if f.name in views]
+    if len(frames) > args.max_frames:
+        frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
+
+    ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
+    node_class, centroids, embeddings = load_graph(args.scene_graph)
+    classes = candidate_classes(args.target, set(node_class.values()))
+    target = classes[0]
+    memory = None
+    ids = sorted(embeddings)
+    is_target = np.array([node_class.get(i) == target for i in ids], dtype=bool)
+    if not args.no_instance_match and is_target.any():
+        memory = (np.stack([embeddings[i] for i in ids]), is_target)
+        logger.info(f"instance match against {', '.join(i for i, t in zip(ids, is_target) if t)}")
+
+    T = np.eye(4)   # map -> sim
+    if args.alignment:
+        T = np.asarray(json.loads(Path(args.alignment).read_text())["map_to_sim"], dtype=float)
+
+    models = load_models(cfg)
+    if models is None:
+        return 1
+    class_text = models[1].embed_text(classes)
+
+    per_frame, report, hits = [], [], []
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        dets = detector.detect(rgb)
-        crops = [extract_crop(rgb, d.bbox, d.mask, mode=sd_cfg.get("crop_mode", "bbox")) for d in dets]
-        crops = [c for c in crops if c.size]
-        probs = target_probs(decoder.embed_crops(crops), class_text) if crops else np.zeros(0, np.float32)
+        probs, boxes, n_det = frame_target_probs(rgb, class_text, *models, memory=memory)
         per_frame.append(probs)
-        report.append({"frame": f.name, "detections": len(dets),
+        report.append({"frame": f.name, "detections": n_det,
                        "best_target_prob": float(probs.max()) if len(probs) else 0.0})
+        if f.name in views:
+            pose, depth = views[f.name]
+            hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
-    summary = {"target": target, "found": found, "frames": report,
+    summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
+               "instance_match": memory is not None,
                "min_prob": args.min_prob, "min_frames": args.min_frames}
+    if loaded is not None and args.obstacles_out:
+        Ti = np.linalg.inv(T)
+        obs = obstacle_points(list(views.values()), K) @ Ti[:3, :3].T + Ti[:3, 3]
+        np.save(args.obstacles_out, obs.astype(np.float32))
+        summary["obstacle_points"] = int(len(obs))
+    if loaded is not None:
+        sim_centroids = {k: (T[:3, :3] @ c + T[:3, 3]) for k, c in centroids.items()}
+        summary["seen_nodes"] = sorted(visible_nodes(sim_centroids, list(views.values()), K, size))
+        Ti = np.linalg.inv(T)
+        if found:
+            p_sim = localize(hits, K)
+            if p_sim is not None:
+                summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
     print(json.dumps(summary, indent=2))
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(summary, indent=2))
