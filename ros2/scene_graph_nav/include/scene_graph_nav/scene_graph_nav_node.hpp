@@ -62,6 +62,7 @@ private:
   StaleTracker tracker_;
   bool send_pending_ = false;      // a goal for the tracker's target still has to go out
   double send_pending_since_s_ = 0.0;
+  double retry_after_s_ = 0.0;     // after a rejected goal, try again from this time
   uint64_t goal_seq_ = 0;          // callbacks of superseded goals carry an old seq and are ignored
   GoalHandle::SharedPtr goal_handle_;
   double goal_sent_s_ = 0.0;

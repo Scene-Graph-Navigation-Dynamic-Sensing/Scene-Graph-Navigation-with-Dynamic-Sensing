@@ -107,6 +107,8 @@ def generate_launch_description():
                  "plan_frame": "scene_graph",
                  "global_frame": "map",
                  "robot_base_frame": "unitree_go2/base_link",
+                 # Nav2 can take a while to activate in the sim: keep retrying the goal.
+                 "send_timeout_s": 120.0,
                  "task_plan_path": ParameterValue(LaunchConfiguration("task_plan"), value_type=str),
              }]),
     ])

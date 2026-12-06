@@ -155,7 +155,7 @@ void SceneGraphNavNode::tick()
     send_pending_since_s_ = t;
   }
 
-  if (send_pending_ && tracker_.has_target()) {
+  if (send_pending_ && tracker_.has_target() && t >= retry_after_s_) {
     if (send_goal()) {
       send_pending_ = false;
       tracker_.mark_sent(t);
@@ -233,7 +233,15 @@ bool SceneGraphNavNode::send_goal()
         return;
       }
       if (!handle) {
-        RCLCPP_ERROR(get_logger(), "goal for '%s' rejected by the server", id.c_str());
+        // Nav2 rejects goals until bt_navigator is active, which can come
+        // after its action server appears: retry until the send timeout.
+        if (now_s() - send_pending_since_s_ <= send_timeout_s_) {
+          RCLCPP_WARN(get_logger(), "goal for '%s' rejected, retrying in 1 s", id.c_str());
+          send_pending_ = true;
+          retry_after_s_ = now_s() + 1.0;
+          return;
+        }
+        RCLCPP_ERROR(get_logger(), "goal for '%s' rejected by the server, giving up", id.c_str());
         tracker_.clear();
         return;
       }

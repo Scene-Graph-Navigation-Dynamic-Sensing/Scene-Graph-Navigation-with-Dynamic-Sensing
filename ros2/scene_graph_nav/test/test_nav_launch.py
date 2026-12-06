@@ -71,10 +71,12 @@ def generate_test_description():
 
 
 class FakeNav2(object):
-    """NavigateToPose server that records goals and cancel requests."""
+    """NavigateToPose server that records goals and cancel requests. It rejects
+    the first goal, as Nav2 does before bt_navigator is active."""
 
     def __init__(self, node):
-        self.goals = []        # PoseStamped, in arrival order
+        self.goals = []        # accepted goals' PoseStamped, in arrival order
+        self.rejected = 0
         self.cancelled = []    # goal ids (bytes)
         self.lock = threading.Lock()
         self.server = ActionServer(
@@ -86,6 +88,9 @@ class FakeNav2(object):
 
     def _on_goal(self, goal):
         with self.lock:
+            if self.rejected == 0:
+                self.rejected += 1
+                return GoalResponse.REJECT
             self.goals.append(goal.pose)
         return GoalResponse.ACCEPT
 
@@ -143,6 +148,7 @@ class TestSceneGraphNav(unittest.TestCase):
         # task plan -> first goal, transformed from sg_map to map
         self.assertTrue(self.wait_for(lambda: len(self.fake.goals) >= 1, timeout=30.0),
                         "no goal from the task plan")
+        self.assertEqual(self.fake.rejected, 1, "the rejected first goal was not retried")
         g = self.fake.goals[0]
         self.assertEqual(g.header.frame_id, "map")
         self.assertAlmostEqual(g.pose.position.x, 3.0 - STANDOFF, places=3)
