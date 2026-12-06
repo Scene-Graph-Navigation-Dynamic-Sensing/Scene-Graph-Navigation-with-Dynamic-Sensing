@@ -52,6 +52,28 @@ def test_target_found_needs_min_frames():
     assert target_found(two, min_prob=0.5, min_frames=2)
 
 
+# ---- recognising the target (task_planning/object_search.py) ----
+from task_planning.object_search import candidate_classes
+
+K = (448.0, 448.0, 640.0, 360.0)
+POSE = (1.0, 2.0, np.pi / 2, 0.42)   # base at (1, 2), facing +y
+
+
+def test_candidate_classes_puts_target_first_and_drops_its_variants():
+    c = candidate_classes("vase", ["sofa", "vase", "flower vase", "pot"], extra=["pot", "cup"])
+    assert c == ["vase", "cup", "pot", "sofa"]
+
+
+def test_instance_match_uses_the_nearest_remembered_node():
+    from task_planning.object_search import instance_match
+    nodes = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    is_target = np.array([True, False, False])
+    crops = np.array([[0.9, 0.1, 0.0], [0.6, 0.8, 0.0], [0.0, 0.2, 0.9], [0.71, 0.70, 0.0]])
+    # the last crop is nearest the target, but only just: not a match
+    assert instance_match(crops, nodes, is_target).tolist() == [True, False, False, False]
+    assert instance_match(np.zeros((0, 3)), nodes, is_target).size == 0
+
+
 def test_extra_points_mark_cells_occupied():
     from types import SimpleNamespace
     from navigation.core.occupancy import build_occupancy_map
