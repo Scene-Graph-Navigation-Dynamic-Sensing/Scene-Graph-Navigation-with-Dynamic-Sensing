@@ -23,6 +23,15 @@ identity alignment. Every round writes round_NN.png (grid, targets, tour,
 path) and log.json (pose, phase, gain, coverage, walked metres, timings) to
 --out_dir; grid.npz holds the final grid.
 
+--nav2 walks with Nav2 (ros2/scene_graph_nav go2_nav2.launch.py) instead of
+the waypoint follower: footprint costmaps, live depth obstacles, velocity
+smoother and recoveries. The exploration grid is Nav2's map: written as
+map_NN.pgm/.yaml each round and loaded with map_server's load_map service.
+Unknown cells stay unknown, and the global planner keeps to known free
+space; Nav2's voxel layer adds what the camera sees. Turns are gentler than the repo
+config (angular acceleration 1.0 rad/s2 instead of 3.0-3.2). Needs the
+ros2/ packages built in NAV2_WS (default: the nav2_eval workspace).
+
 --dataset also runs the sim repo's record_dataset.py for the whole run: the
 RGB-D + IMU + odom recording that the offline mapping takes. It writes about
 4 MB a frame to the container's ~/dataset (root disk): mind the space.
@@ -46,7 +55,8 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from navigation.exploration import ExplorationGrid, ExploreParams, coverage, frame_to_grid, plan_next  # noqa: E402
+from navigation.exploration import (FREE, OCCUPIED, ExplorationGrid, ExploreParams, coverage, frame_to_grid,  # noqa: E402
+                                    plan_next)
 from scripts.explore_replay import draw, load_recording  # noqa: E402
 
 CONTAINER = os.environ.get("ISAAC_CONTAINER", "isaac-go2-ros2")
@@ -136,6 +146,76 @@ def camera_ok() -> bool:
     return std >= 8
 
 
+NAV2_WS = os.environ.get("NAV2_WS", "/home/ubuntu/dataset/nav2_eval/repo_ws/install/setup.bash")
+NAV2_KILL = ("pkill -INT -f '[g]o2_nav2.launch.py'; sleep 4; "
+             "pkill -9 -f '[n]av2_|[d]epth_to_cloud|[l]ifecycle_manager|[s]cene_graph_tf'; true")
+
+
+class Nav2:
+    """Nav2 in the container, with the exploration grid as its map."""
+
+    def __init__(self, run: str):
+        self.name = f"{run}_nav2"
+        self.dir = SHARED / self.name
+        self.dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "scripts" / "nav2_goal.py", SHARED / "nav2_goal.py")
+        import yaml
+        cfg = yaml.safe_load(open(REPO / "ros2" / "scene_graph_nav" / "config" / "nav2_go2.yaml"))
+        # gentler turns: the Go2 rolls when the turn rate jumps (it fell turning in place)
+        fp = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+        fp["max_angular_accel"] = 1.0
+        fp["rotate_to_heading_angular_vel"] = 0.6
+        vs = cfg["velocity_smoother"]["ros__parameters"]
+        vs["max_accel"][2], vs["max_decel"][2] = 1.0, -1.0
+        # the map has unknown cells: plan only through known free space
+        cfg["global_costmap"]["global_costmap"]["ros__parameters"]["track_unknown_space"] = True
+        cfg["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"] = False
+        (self.dir / "params.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+        (self.dir / "map_00_info.json").write_text(json.dumps({"map_to_sim": np.eye(4).tolist()}))
+        self.c_dir = f"{C_SHARED}/{self.name}"
+
+    def write_map(self, grid: ExplorationGrid, n: int) -> str:
+        """map_NN.pgm/.yaml for map_server, trinary: occupied 0, free 254, unknown 205."""
+        s = grid.state()
+        img = np.full(s.shape, 205, np.uint8)
+        img[s == FREE] = 254
+        img[s == OCCUPIED] = 0
+        img = img[::-1]                       # PGM's first row is the highest y
+        name = f"map_{n:02d}"
+        with open(self.dir / f"{name}.pgm", "wb") as f:
+            f.write(f"P5\n{img.shape[1]} {img.shape[0]}\n255\n".encode() + img.tobytes())
+        (self.dir / f"{name}.yaml").write_text(
+            f"image: {name}.pgm\nmode: trinary\nresolution: {grid.resolution}\n"
+            f"origin: [{grid.origin[0]:.4f}, {grid.origin[1]:.4f}, 0.0]\n"
+            "negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n")
+        return f"{self.c_dir}/{name}.yaml"
+
+    def start(self, map_yaml: str) -> bool:
+        docker(NAV2_KILL)
+        log = self.dir / "nav2.log"
+        subprocess.run(["docker", "exec", "-d", CONTAINER, "bash", "-lc",
+                        ROS + f"source {NAV2_WS}; exec ros2 launch scene_graph_nav go2_nav2.launch.py "
+                        f"map:={map_yaml} params_file:={self.c_dir}/params.yaml start_scene_graph_nav:=false "
+                        f"> {self.c_dir}/nav2.log 2>&1"])
+        for _ in range(90):
+            time.sleep(2)
+            if log.exists() and "Managed nodes are active" in log.read_text(errors="ignore"):
+                return True
+        print(log.read_text(errors="ignore")[-2000:] if log.exists() else "no nav2 log")
+        return False
+
+    def load_map(self, map_yaml: str) -> int:
+        return docker(ROS + f"source {NAV2_WS}; timeout 30 ros2 service call /map_server/load_map "
+                      f"nav2_msgs/srv/LoadMap \"{{map_url: '{map_yaml}'}}\"", timeout=60)
+
+    def go(self, x: float, y: float, yaw: float, timeout: float = 240) -> int:
+        return docker(ROS + f"source {NAV2_WS}; /usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
+                      f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60)
+
+    def stop(self) -> None:
+        docker(NAV2_KILL)
+
+
 def write_plan(path: Path, robot, plan) -> None:
     """Follower plan in the sim frame: heading to the next waypoint at each
     one, the viewpoint's heading at the last (the follower turns to it)."""
@@ -162,6 +242,7 @@ def main() -> int:
                          "in 2 of 3 starts")
     ap.add_argument("--keep_depth", action="store_true", help="keep the recorders' depth images")
     ap.add_argument("--dataset", action="store_true", help="also run record_dataset.py for the offline mapping")
+    ap.add_argument("--nav2", action="store_true", help="walk with Nav2 instead of the waypoint follower")
     ap.add_argument("--out_dir", type=Path, default=None)
     args = ap.parse_args()
 
@@ -193,6 +274,15 @@ def main() -> int:
     walked_total += w
     print(f"   {n} depth frames; " + "  ".join(f"{k} {v:.2f}" for k, v in coverage(grid).items()))
 
+    nav = None
+    if args.nav2:
+        nav = Nav2(run)
+        if not nav.start(nav.write_map(grid, 0)):
+            print("Nav2 did not come up")
+            nav.stop()
+            return 1
+        print("   Nav2 active")
+
     try:
         for r in range(1, args.max_rounds + 1):
             x, y, z, yaw = robot_pose()
@@ -214,13 +304,19 @@ def main() -> int:
             entry.update(phase=plan.phase, goal=[*g.xy, g.yaw], gain=g.gain, tour=len(plan.tour))
             print(f"== round {r} ({plan.phase}): viewpoint ({g.xy[0]:.2f}, {g.xy[1]:.2f}) "
                   f"yaw {math.degrees(g.yaw):.0f}, gain {g.gain}, tour {len(plan.tour)}, plan {plan_s:.2f} s")
-            pf = SHARED / f"{run}_plan_{r:02d}.json"
-            write_plan(pf, (x, y), plan)
+            if nav is not None:
+                nav.load_map(nav.write_map(grid, r))
+            else:
+                pf = SHARED / f"{run}_plan_{r:02d}.json"
+                write_plan(pf, (x, y), plan)
             rec = Recorder(f"{run}_{r:02d}")
             rec.start()
-            frc = docker(ROS + f"/usr/bin/python3 -u {SIM_REPO}/waypoint_follower.py --plan {C_SHARED}/{pf.name} "
-                         f"--alignment {C_SHARED}/{align.name} --pass_tol {args.pass_tol} --stop_distance 0",
-                         timeout=600)
+            if nav is not None:
+                frc = nav.go(g.xy[0], g.xy[1], g.yaw)
+            else:
+                frc = docker(ROS + f"/usr/bin/python3 -u {SIM_REPO}/waypoint_follower.py --plan {C_SHARED}/{pf.name} "
+                             f"--alignment {C_SHARED}/{align.name} --pass_tol {args.pass_tol} --stop_distance 0",
+                             timeout=600)
             time.sleep(2.0)                     # a few frames standing at the viewpoint
             rec.stop()
             n, w = rec.integrate(grid, args.keep_depth)
@@ -228,8 +324,12 @@ def main() -> int:
             entry.update(follower_rc=frc, frames=n)
             xa, ya, _, _ = robot_pose()
             if frc != 0 or math.hypot(xa - g.xy[0], ya - g.xy[1]) > 0.5:
-                print(f"   did not reach it (follower exit {frc}); skipping this viewpoint, backing up")
                 params.skip_xy.append(list(g.xy))
+                if nav is not None:     # Nav2 already ran its recoveries (back-up included)
+                    print(f"   did not reach it (Nav2 exit {frc}); skipping this viewpoint")
+                    log["rounds"].append(entry)
+                    continue
+                print(f"   did not reach it (follower exit {frc}); skipping this viewpoint, backing up")
                 back = Recorder(f"{run}_{r:02d}b", extra=f"--drive_m -{os.environ.get('SEARCH_BACKUP_M', '0.5')}")
                 back.run(60)
                 walked_total += back.integrate(grid, args.keep_depth)[1]
@@ -239,6 +339,8 @@ def main() -> int:
         rc = e.code
         raise
     finally:
+        if nav is not None:
+            nav.stop()
         if dataset is not None:
             docker("pkill -INT -f '[r]ecord_dataset.py'")
             dataset.wait(timeout=60)
