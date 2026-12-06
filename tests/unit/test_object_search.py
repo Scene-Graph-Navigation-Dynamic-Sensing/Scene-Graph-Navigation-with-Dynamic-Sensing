@@ -50,3 +50,19 @@ def test_target_found_needs_min_frames():
     two = [np.array([0.9]), np.array([0.2, 0.7]), np.zeros(0)]
     assert not target_found(one, min_prob=0.5, min_frames=2)
     assert target_found(two, min_prob=0.5, min_frames=2)
+
+
+def test_extra_points_mark_cells_occupied():
+    from types import SimpleNamespace
+    from navigation.core.occupancy import build_occupancy_map
+    floor = np.array([[x, y, 0.0] for x in np.arange(0, 2, 0.05) for y in np.arange(0, 2, 0.05)])
+    vm = SimpleNamespace(bounds=SimpleNamespace(xmin=0.0, ymin=0.0, xdiff=2.0, ydiff=2.0),
+                         indexes_colors_mapping_dict={i: None for i in range(len(floor))},
+                         index_to_point=lambda idx: floor[idx])
+    free = build_occupancy_map(vm, 0.2, 1.4, 0.05, 100, occ_avoid=0)
+    assert not free.grid.any()
+    basket = np.tile([1.0, 1.0, 0.3], (5, 1))   # 5 hits at 0.3 m
+    low = np.tile([0.5, 0.5, 0.05], (5, 1))    # below min_height: the floor, not an obstacle
+    occ = build_occupancy_map(vm, 0.2, 1.4, 0.05, 100, occ_avoid=0, extra_points=np.vstack([basket, low]))
+    assert occ.grid.sum() == 1 and occ.grid[20, 20]
+
