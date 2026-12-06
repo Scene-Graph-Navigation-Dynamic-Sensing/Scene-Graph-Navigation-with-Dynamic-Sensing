@@ -44,7 +44,8 @@ def wrap(a):
 
 class Recorder(Node):
     def __init__(self, out, image_topic, odom_topic, depth_topic=None, info_topic=None,
-                 cmd_topic=None, spin_deg=0.0, spin_rate=0.6, depth_every=5, drive_m=0.0, drive_speed=0.3):
+                 cmd_topic=None, spin_deg=0.0, spin_rate=0.6, depth_every=5, drive_m=0.0, drive_speed=0.3,
+                 spin_accel=0.8):
         super().__init__("sim_camera_recorder")
         self.out = out
         os.makedirs(os.path.join(out, "frames"), exist_ok=True)
@@ -68,6 +69,9 @@ class Recorder(Node):
         # look around: turn in place by spin_deg, then stop
         self.spin_left = math.radians(spin_deg)
         self.spin_rate = spin_rate
+        # the turn rate ramps up at spin_accel rad/s2: a step to the full rate rolls the Go2
+        # (up to 0.36 rad at 0.6 rad/s) and it fell in two of three starts
+        self.spin_accel, self.spin_cmd = spin_accel, 0.0
         self.last_yaw = None
         # or walk straight by drive_m (negative: backwards), then stop
         self.drive_m, self.drive_speed, self.drive_from = drive_m, drive_speed, None
@@ -142,7 +146,9 @@ class Recorder(Node):
             self.cmd_pub.publish(cmd)  # stop
             self.done = True
             return
-        cmd.angular.z = self.spin_rate
+        # ramp up only: slowing down below ~0.4 rad/s the Go2 stops turning and the turn never ends
+        self.spin_cmd = min(self.spin_cmd + self.spin_accel * 0.1, self.spin_rate)   # 10 Hz timer
+        cmd.angular.z = self.spin_cmd
         self.cmd_pub.publish(cmd)
 
     def stop_robot(self):
@@ -168,6 +174,7 @@ def main():
     ap.add_argument("--spin_deg", type=float, default=0.0,
                     help="turn in place by this many degrees while recording, then exit (0: record until SIGINT)")
     ap.add_argument("--spin_rate", type=float, default=0.6, help="rad/s while turning")
+    ap.add_argument("--spin_accel", type=float, default=0.8, help="rad/s2 to ramp the turn up")
     ap.add_argument("--drive_m", type=float, default=0.0,
                     help="walk straight by this many metres (negative: backwards) while recording, then exit")
     ap.add_argument("--cmd_topic", default="/unitree_go2/cmd_vel")
@@ -177,7 +184,7 @@ def main():
     node = Recorder(args.out, args.image_topic, args.odom_topic,
                     depth_topic=args.depth_topic if args.depth else None, info_topic=args.info_topic,
                     cmd_topic=args.cmd_topic, spin_deg=args.spin_deg, spin_rate=args.spin_rate,
-                    depth_every=args.depth_every, drive_m=args.drive_m)
+                    depth_every=args.depth_every, drive_m=args.drive_m, spin_accel=args.spin_accel)
     stop = []
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.append(1))
