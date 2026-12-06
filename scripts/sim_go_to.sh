@@ -25,6 +25,11 @@
 #   --searched "A B"    node ids already searched (resume a search; with --search)
 #   --target NAME       class name to look for (default: the class of the first place planned;
 #                       give it when the target is not in the scene graph at all)
+#   --nav2              walk with Nav2 (ros2/scene_graph_nav go2_nav2.launch.py) instead of the
+#                       waypoint follower. A* still plans the path and the stop point (the first
+#                       point within --stop_distance of the target, default 1.0 m, facing it);
+#                       Nav2 walks there with the Go2's footprint, live depth and its recoveries.
+#                       Its map is the scene graph's (navigation/nav2_map.py). Stopped on exit.
 #
 # Frames: the plan is in the gravity-aligned map frame. navigation/sim_alignment.py
 # writes the map -> sim transform the follower needs: the gravity alignment alone
@@ -41,7 +46,7 @@ CMD=${1:?usage: sim_go_to.sh \"<command>\" [scene] [options] [follower args]}
 SCENE=${2:-synth_stride2_test_v5}
 shift $(( $# < 2 ? $# : 2 ))
 
-SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=() SEARCHED=()
+SG="" REPLICA=auto GOAL_ID="" SEARCH=1 TARGET="" FOLLOWER_ARGS=() SEARCHED=() NAV2=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         --scene_graph) SG=$2; shift 2;;
@@ -50,6 +55,7 @@ while [[ $# -gt 0 ]]; do
         --search)      SEARCH=$2; shift 2;;
         --target)      TARGET=$2; shift 2;;
         --searched)    read -r -a SEARCHED <<< "${2//,/ }"; shift 2;;
+        --nav2)        NAV2=1; shift;;
         *)             FOLLOWER_ARGS+=("$1"); shift;;
     esac
 done
@@ -133,6 +139,21 @@ walk_once() {
     fi
     NP=$(ls -t outputs/navigation_plans/${ROOM}_*.json | head -1)
 
+    if [[ -n $NAV2 ]]; then
+        local STOPD=1.0 A PREV="" GP T0
+        for A in "${FOLLOWER_ARGS[@]}" "${STOP_ARGS[@]}"; do [[ $PREV == --stop_distance ]] && STOPD=$A; PREV=$A; done
+        GP=$(python -m navigation.nav2_goal_pose "$NP" "$ALIGN" "$STOPD")
+        echo "== 4/4 Nav2 goal (sim x y yaw): $GP, ${STOPD} m short of the target"
+        T0=$(date +%s.%N)
+        RC=0
+        python -c "import sys; from scripts.sim_explore import Nav2; sys.exit(Nav2.go(None, *map(float, sys.argv[1:4]), float(sys.argv[4])))" \
+            $GP "${NAV2_GOAL_TIMEOUT:-240}" || RC=$?
+        echo "   nav2 walk: exit $RC in $(python -c "import time,sys; print(f'{time.time()-float(sys.argv[1]):.1f}')" "$T0") s"
+        [[ $RC -eq 0 ]] && return 0
+        [[ $SEARCH -gt 1 ]] || exit $RC
+        echo "Nav2 did not get there (exit $RC); looking from here"; return 99
+    fi
+
     echo "== 4/4 Go2 follows $NP"
     cp "$NP" "$SHARED/"
     docker exec $TTY "$CONTAINER" bash -lc \
@@ -141,6 +162,13 @@ walk_once() {
       || { RC=$?; [[ $SEARCH -gt 1 ]] || exit $RC; echo "follower stopped early (exit $RC); looking from here"; return 99; }
     return 0
 }
+
+if [[ -n $NAV2 ]]; then
+    NAV2_RUN=task_${ROOM}_$(date +%Y%m%d_%H%M%S)
+    echo "== Nav2: map from the scene graph, starting the servers"
+    python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" || { echo "Nav2 did not come up"; exit 1; }
+    trap 'python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
+fi
 
 # A*: NAV_OCC_THRESHOLD map points per 5 cm cell make it occupied (the config's 100 drops stools, low
 # tables, baskets); obstacles the camera saw during this search's look-arounds are added on top.
