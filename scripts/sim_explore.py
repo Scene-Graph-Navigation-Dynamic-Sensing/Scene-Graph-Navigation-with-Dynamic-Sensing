@@ -165,9 +165,11 @@ class Nav2:
         cfg = yaml.safe_load(open(REPO / "ros2" / "scene_graph_nav" / "config" / "nav2_go2.yaml"))
         # gentler turns: the Go2 rolls when the turn rate jumps (it fell turning in place)
         fp = cfg["controller_server"]["ros__parameters"]["FollowPath"]
-        # ramp the turn rate up, but keep the repo's 0.8 rad/s: at 0.6 the Go2 stood still for 50 s
-        # while RPP asked it to turn towards the path (its policy barely turns below ~0.4-0.6 rad/s)
-        fp["max_angular_accel"] = 1.0
+        # RPP limits each turn command to the MEASURED turn rate + max_angular_accel x 0.1 s. Standing,
+        # that is 0 + 0.1 rad/s at 1.0 rad/s2, and the Go2 does not turn at all below ~0.4 rad/s, so
+        # the command never grew and the robot stood still until the progress checker gave up. A high
+        # limit here lets RPP ask for the full rate; the velocity smoother below does the gentle ramp.
+        fp["max_angular_accel"] = 8.0
         vs = cfg["velocity_smoother"]["ros__parameters"]
         vs["max_accel"][2], vs["max_decel"][2] = 1.0, -1.0
         # the map has unknown cells: plan only through known free space

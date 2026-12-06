@@ -29,7 +29,8 @@
 #                       waypoint follower. A* still plans the path and the stop point (the first
 #                       point within --stop_distance of the target, default 1.0 m, facing it);
 #                       Nav2 walks there with the Go2's footprint, live depth and its recoveries.
-#                       Its map is the scene graph's (navigation/nav2_map.py). Stopped on exit.
+#                       Its map is the scene graph's (navigation/nav2_map.py), or NAV2_GRID=
+#                       <sim_explore out_dir>/grid.npz (the exploration grid). Stopped on exit.
 #
 # Frames: the plan is in the gravity-aligned map frame. navigation/sim_alignment.py
 # writes the map -> sim transform the follower needs: the gravity alignment alone
@@ -166,7 +167,7 @@ walk_once() {
 if [[ -n $NAV2 ]]; then
     NAV2_RUN=task_${ROOM}_$(date +%Y%m%d_%H%M%S)
     echo "== Nav2: map from the scene graph, starting the servers"
-    python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" || { echo "Nav2 did not come up"; exit 1; }
+    python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" "${NAV2_GRID:-}" || { echo "Nav2 did not come up"; exit 1; }
     trap 'python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
 fi
 
