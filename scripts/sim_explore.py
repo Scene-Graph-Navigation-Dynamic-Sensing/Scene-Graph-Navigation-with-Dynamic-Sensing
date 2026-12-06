@@ -100,8 +100,10 @@ class Recorder:
                     f"--out {C_SHARED}/{name} --depth {extra}")
 
     def run(self, wall_s: float) -> None:
-        """Blocking: for recordings that end by themselves (a turn, a back-up)."""
-        docker(self.cmd, timeout=wall_s + 30)
+        """Blocking: for recordings that end by themselves (a turn, a back-up).
+        The recorder in the container is stopped after wall_s too: a turn
+        blocked by furniture never ends by itself."""
+        docker(self.cmd.replace("timeout -s INT 900 ", f"timeout -s INT {wall_s:.0f} ", 1), timeout=wall_s + 30)
 
     def start(self) -> None:
         self.proc = subprocess.Popen(["docker", "exec", CONTAINER, "bash", "-lc", self.cmd],
