@@ -247,6 +247,12 @@ def main() -> int:
     ap.add_argument("--keep_depth", action="store_true", help="keep the recorders' depth images")
     ap.add_argument("--dataset", action="store_true", help="also run record_dataset.py for the offline mapping")
     ap.add_argument("--nav2", action="store_true", help="walk with Nav2 instead of the waypoint follower")
+    ap.add_argument("--goal_timeout", type=float, default=240, help="s per Nav2 goal while exploring frontiers")
+    ap.add_argument("--quality_timeout", type=float, default=90,
+                    help="s per Nav2 goal in the quality pass: its viewpoints sit in tight spots, and two "
+                         "unreachable ones took 8 of 14 minutes at 240 s")
+    ap.add_argument("--close_stop", type=float, default=0.85,
+                    help="end the quality pass once this share of occupied cells was seen close")
     ap.add_argument("--out_dir", type=Path, default=None)
     args = ap.parse_args()
     if args.hard_radius is None:
@@ -310,6 +316,11 @@ def main() -> int:
                       + (f" ({left} frontier cells left, none with a reachable viewpoint)" if left else ""))
                 rc = 0
                 break
+            if plan.phase == "quality" and cov["occupied_seen_close"] >= args.close_stop:
+                log["rounds"].append(entry)
+                print(f"== round {r}: {cov['occupied_seen_close']:.0%} of surfaces seen close; done")
+                rc = 0
+                break
             g = plan.goal
             entry.update(phase=plan.phase, goal=[*g.xy, g.yaw], gain=g.gain, tour=len(plan.tour))
             print(f"== round {r} ({plan.phase}): viewpoint ({g.xy[0]:.2f}, {g.xy[1]:.2f}) "
@@ -322,7 +333,8 @@ def main() -> int:
             rec = Recorder(f"{run}_{r:02d}")
             rec.start()
             if nav is not None:
-                frc = nav.go(g.xy[0], g.xy[1], g.yaw)
+                frc = nav.go(g.xy[0], g.xy[1], g.yaw,
+                             timeout=args.quality_timeout if plan.phase == "quality" else args.goal_timeout)
             else:
                 frc = docker(ROS + f"/usr/bin/python3 -u {SIM_REPO}/waypoint_follower.py --plan {C_SHARED}/{pf.name} "
                              f"--alignment {C_SHARED}/{align.name} --pass_tol {args.pass_tol} --stop_distance 0",
