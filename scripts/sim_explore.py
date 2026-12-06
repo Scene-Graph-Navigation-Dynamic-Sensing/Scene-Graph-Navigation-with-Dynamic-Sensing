@@ -165,8 +165,9 @@ class Nav2:
         cfg = yaml.safe_load(open(REPO / "ros2" / "scene_graph_nav" / "config" / "nav2_go2.yaml"))
         # gentler turns: the Go2 rolls when the turn rate jumps (it fell turning in place)
         fp = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+        # ramp the turn rate up, but keep the repo's 0.8 rad/s: at 0.6 the Go2 stood still for 50 s
+        # while RPP asked it to turn towards the path (its policy barely turns below ~0.4-0.6 rad/s)
         fp["max_angular_accel"] = 1.0
-        fp["rotate_to_heading_angular_vel"] = 0.6
         vs = cfg["velocity_smoother"]["ros__parameters"]
         vs["max_accel"][2], vs["max_decel"][2] = 1.0, -1.0
         # the map has unknown cells: plan only through known free space
@@ -195,13 +196,21 @@ class Nav2:
     def start(self, map_yaml: str) -> bool:
         docker(NAV2_KILL)
         log = self.dir / "nav2.log"
-        subprocess.run(["docker", "exec", "-d", CONTAINER, "bash", "-lc",
-                        ROS + f"source {NAV2_WS}; exec ros2 launch scene_graph_nav go2_nav2.launch.py "
+        # a clean PATH, as in evaluation/nav2/start_nav2.sh: the login shell puts conda's python first,
+        # which has no numpy, and depth_to_cloud.py (#!/usr/bin/env python3) then dies at start, so
+        # the costmaps get no live depth
+        subprocess.run(["docker", "exec", "-d", CONTAINER, "bash", "-c",
+                        "export PATH=/usr/sbin:/usr/bin:/sbin:/bin ROS_DOMAIN_ID=100 "
+                        "RMW_IMPLEMENTATION=rmw_cyclonedds_cpp; "
+                        + ROS + f"source {NAV2_WS}; exec ros2 launch scene_graph_nav go2_nav2.launch.py "
                         f"map:={map_yaml} params_file:={self.c_dir}/params.yaml start_scene_graph_nav:=false "
                         f"> {self.c_dir}/nav2.log 2>&1"])
         for _ in range(90):
             time.sleep(2)
-            if log.exists() and "Managed nodes are active" in log.read_text(errors="ignore"):
+            text = log.read_text(errors="ignore") if log.exists() else ""
+            if "Managed nodes are active" in text:
+                if "depth_to_cloud.py" in text and "process has died" in text:
+                    print("   warning: depth_to_cloud died; Nav2 has no live depth obstacles")
                 return True
         print(log.read_text(errors="ignore")[-2000:] if log.exists() else "no nav2 log")
         return False
