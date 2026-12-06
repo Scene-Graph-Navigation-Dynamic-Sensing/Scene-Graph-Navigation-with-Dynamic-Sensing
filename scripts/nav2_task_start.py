@@ -40,7 +40,9 @@ def main() -> int:
         grid = ExplorationGrid(origin=tuple(g["origin"]), resolution=float(g["resolution"]),
                                logodds=g["logodds"], close_seen=g["close_seen"])
         nav2.write_map(grid, 0)
-        (nav2.dir / "map.yaml").write_text((nav2.dir / "map_00.yaml").read_text())
+        for ext in ("yaml", "_info.json"):    # go2_nav2.launch.py reads <map>_info.json too
+            sep = "." if ext == "yaml" else ""
+            (nav2.dir / f"map{sep}{ext}").write_text((nav2.dir / f"map_00{sep}{ext}").read_text())
         print(f"Nav2 map: exploration grid {grid_npz}")
     else:
         cmd = [sys.executable, "-m", "navigation.nav2_map", "--scene_graph", sg, "--scene_dir", scene_dir,
