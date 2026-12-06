@@ -157,6 +157,9 @@ def main() -> int:
     ap.add_argument("--hard_radius", type=float, default=0.25)
     ap.add_argument("--soft_radius", type=float, default=0.45)
     ap.add_argument("--pass_tol", type=float, default=0.2)
+    ap.add_argument("--spin_rate", type=float, default=0.45,
+                    help="rad/s for the start turn; at the recorder's 0.6 the Go2 rolls up to 12-20 deg and fell "
+                         "in 2 of 3 starts")
     ap.add_argument("--keep_depth", action="store_true", help="keep the recorders' depth images")
     ap.add_argument("--dataset", action="store_true", help="also run record_dataset.py for the offline mapping")
     ap.add_argument("--out_dir", type=Path, default=None)
@@ -184,7 +187,7 @@ def main() -> int:
     t0, walked_total, rc = time.time(), 0.0, 4
 
     print("== start: turn 360 deg")
-    spin = Recorder(f"{run}_00", extra="--spin_deg 360")
+    spin = Recorder(f"{run}_00", extra=f"--spin_deg 360 --spin_rate {args.spin_rate}")
     spin.run(150)
     n, w = spin.integrate(grid, args.keep_depth)
     walked_total += w
