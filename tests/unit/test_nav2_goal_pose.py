@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from navigation.nav2_goal_pose import map_pose_to_sim, standoff_pose
+from navigation.nav2_goal_pose import map_pose_to_sim, ring_pose, standoff_pose
 
 
 def test_stops_on_the_path_at_the_stop_distance_facing_the_goal():
@@ -26,3 +26,12 @@ def test_map_to_sim_inverts_the_alignment():
     x, y, yaw = map_pose_to_sim((1.0, -2.0, 0.3), T)
     assert math.isclose(x, 0.0, abs_tol=1e-9) and math.isclose(y, 0.0, abs_tol=1e-9)
     assert math.isclose(yaw, 0.0, abs_tol=1e-9)
+
+
+def test_ring_pose_is_free_near_the_robot_and_faces_the_goal():
+    free = np.ones((100, 100), bool)          # 5 x 5 m, origin (0, 0)
+    free[:, 40:60] = False                    # a wall band x 2-3 m
+    x, y, yaw = ring_pose(free, 0.05, (0.0, 0.0), (2.5, 2.5), (4.5, 2.5), 1.0)
+    assert x > 3.0                            # robot's side of the wall
+    assert math.isclose(math.hypot(x - 2.5, y - 2.5), 1.0, abs_tol=0.3)
+    assert math.cos(yaw - math.atan2(2.5 - y, 2.5 - x)) > 0.99

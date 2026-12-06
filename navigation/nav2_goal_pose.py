@@ -8,7 +8,13 @@ trim_to_standoff does), facing the target. The pose is then moved into the
 sim frame with the follower's alignment file (transform = sim -> map, so
 p_sim = inv(transform) p_map; see navigation/sim_alignment.py).
 
-    python -m navigation.nav2_goal_pose PLAN.json ALIGN.json STOP_DISTANCE
+When A* stops well short of the target (its clearance closes a gap the Go2
+fits through, so it returns the nearest reachable cell), the pose is instead
+picked on a ring around the target in Nav2's own map (MAP_YAML, sim frame):
+a free cell with clearance, about stop_distance from the target, nearest the
+robot. Nav2 then finds its own way there with the real footprint.
+
+    python -m navigation.nav2_goal_pose PLAN.json ALIGN.json STOP_DISTANCE [MAP_YAML]
     -> "x y yaw" in the sim frame
 """
 from __future__ import annotations
@@ -59,13 +65,62 @@ def map_pose_to_sim(pose, transform) -> tuple[float, float, float]:
     return float(p[0]), float(p[1]), math.atan2(d[1], d[0])
 
 
+def load_nav2_map(yaml_path):
+    """(free bool grid, row 0 = lowest y), resolution, origin (x, y) of a nav2_map.py map."""
+    from pathlib import Path
+    meta = dict(line.split(":", 1) for line in Path(yaml_path).read_text().splitlines() if ":" in line)
+    res = float(meta["resolution"])
+    origin = [float(v) for v in meta["origin"].strip(" []").split(",")[:2]]
+    raw = (Path(yaml_path).parent / meta["image"].strip()).read_bytes()
+    parts = raw.split(b"\n", 3)                       # P5, "w h", 255, data
+    w, h = (int(v) for v in parts[1].split())
+    img = np.frombuffer(parts[3][: w * h], dtype=np.uint8).reshape(h, w)[::-1]
+    return img > 250, res, origin
+
+
+def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3):
+    """A free pose about stop_distance from goal_xy with clearance m to the nearest
+    non-free cell, nearest robot_xy, facing the goal. None when there is none."""
+    from scipy.ndimage import distance_transform_edt
+    clear = distance_transform_edt(free) * res
+    best = None
+    for r in (stop_distance, stop_distance + 0.25, stop_distance - 0.25, stop_distance + 0.5, stop_distance + 0.75):
+        if r <= 0.3:
+            continue
+        for a in np.linspace(-math.pi, math.pi, 72, endpoint=False):
+            x, y = goal_xy[0] + r * math.cos(a), goal_xy[1] + r * math.sin(a)
+            c, rw = int((x - origin[0]) / res), int((y - origin[1]) / res)
+            if not (0 <= rw < free.shape[0] and 0 <= c < free.shape[1]) or clear[rw, c] < clearance:
+                continue
+            d = math.hypot(x - robot_xy[0], y - robot_xy[1])
+            if best is None or d < best[0]:
+                best = (d, x, y)
+        if best is not None:
+            break
+    if best is None:
+        return None
+    _, x, y = best
+    return x, y, math.atan2(goal_xy[1] - y, goal_xy[0] - x)
+
+
 def main() -> int:
     plan = json.load(open(sys.argv[1]))
     T = json.load(open(sys.argv[2]))["transform"]
     stop = float(sys.argv[3])
     goal = plan.get("goal_xyz")
-    pose = standoff_pose(plan["waypoints"], goal[:2] if goal else None, stop)
-    print(" ".join(f"{v:.4f}" for v in map_pose_to_sim(pose, T)))
+    pose = map_pose_to_sim(standoff_pose(plan["waypoints"], goal[:2] if goal else None, stop), T)
+    if goal and len(sys.argv) > 4:
+        end = map_pose_to_sim(tuple(plan["waypoints"][-1]), T)
+        g = map_pose_to_sim((goal[0], goal[1], 0.0), T)
+        if math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
+            free, res, origin = load_nav2_map(sys.argv[4])
+            robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
+            ring = ring_pose(free, res, origin, g[:2], robot[:2], stop)
+            if ring is not None:
+                print(f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
+                      "goal picked on a ring in the Nav2 map", file=sys.stderr)
+                pose = ring
+    print(" ".join(f"{v:.4f}" for v in pose))
     return 0
 
 

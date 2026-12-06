@@ -142,7 +142,7 @@ walk_once() {
     if [[ -n $NAV2 ]]; then
         local STOPD=1.0 A PREV="" GP T0
         for A in "${FOLLOWER_ARGS[@]}" "${STOP_ARGS[@]}"; do [[ $PREV == --stop_distance ]] && STOPD=$A; PREV=$A; done
-        GP=$(python -m navigation.nav2_goal_pose "$NP" "$ALIGN" "$STOPD")
+        GP=$(python -m navigation.nav2_goal_pose "$NP" "$ALIGN" "$STOPD" "$SHARED/${NAV2_RUN}_nav2/map.yaml")
         echo "== 4/4 Nav2 goal (sim x y yaw): $GP, ${STOPD} m short of the target"
         T0=$(date +%s.%N)
         RC=0
@@ -175,6 +175,8 @@ fi
 read -r -a OBSTACLES <<< "${SEARCH_OBSTACLES:-}"   # resume: earlier look-arounds' .npy files
 # Search mode maps low furniture (threshold 20, look-around depth), so the 0.4 m
 # inflation of the config would close most gaps; 0.35 m still leaves the Go2 room to turn.
+# With --nav2, A* only picks the stop point (Nav2 checks the real footprint): 0.25 m keeps the gaps open.
+[[ -n $NAV2 ]] && NAV_AVOID_RADIUS=${NAV_AVOID_RADIUS:-0.25}
 nav_args() { NAV_ARGS=(--occ_threshold "${NAV_OCC_THRESHOLD:-20}" --occ_avoid_radius "${NAV_AVOID_RADIUS:-0.35}"); [[ ${#OBSTACLES[@]} -eq 0 ]] || NAV_ARGS+=(--extra_obstacles "${OBSTACLES[@]}"); }
 nav_args
 if [[ $SEARCH -gt 1 ]]; then
