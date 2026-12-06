@@ -137,7 +137,7 @@ walk_once() {
     cp "$NP" "$SHARED/"
     docker exec $TTY "$CONTAINER" bash -lc \
       "source /opt/ros/humble/setup.bash; /usr/bin/python3 -u /home/ubuntu/isaac-go2-ros2/waypoint_follower.py \
-       --plan $C_SHARED/$(basename "$NP") --alignment $C_SHARED/$(basename "$ALIGN") ${FOLLOWER_ARGS[*]:-}" \
+       --plan $C_SHARED/$(basename "$NP") --alignment $C_SHARED/$(basename "$ALIGN") ${FOLLOWER_ARGS[*]:-} ${STOP_ARGS[*]:-}" \
       || { RC=$?; [[ $SEARCH -gt 1 ]] || exit $RC; echo "follower stopped early (exit $RC); looking from here"; return 99; }
     return 0
 }
@@ -186,6 +186,7 @@ look_and_verify() {
 }
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
+REJECTED=() STOP_ARGS=()
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
@@ -269,6 +270,24 @@ echo "== check: is the \"$TARGET\" at $NODE?"
 SPIN=${SEARCH_SPIN_DEG:-360}
 look_and_verify $SPIN; RC=$VRC
 SEEN_JSON=$SHARED/$LOOK/verify.json
+if [[ $RC -eq 3 ]]; then
+    # the name matched but the crops did not look like the remembered instance (too near, cut
+    # off, odd angle; or a look-alike): walk to SEARCH_CONFIRM_DIST m from it, facing it, look again
+    CAND=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('candidate_xyz', []))))" "$SEEN_JSON")
+    if [[ -n $CAND ]] && ! python -c "
+import sys, numpy as np
+c = np.array(sys.argv[1:4], dtype=float)
+r = [np.array(x.split(','), dtype=float) for x in sys.argv[4:] if x]
+sys.exit(0 if any(np.linalg.norm(c[:2] - x[:2]) < 0.5 for x in r) else 1)" $CAND "${REJECTED[@]:-}"; then
+        echo "   name-only match at map $CAND: looking again from ${SEARCH_CONFIRM_DIST:-1.5} m"
+        GOAL_ARGS=(--goal_xyz $CAND)
+        STOP_ARGS=(--stop_distance "${SEARCH_CONFIRM_DIST:-1.5}")
+        RC2=0; walk_to || RC2=$?
+        STOP_ARGS=()
+        [[ $RC2 -ne 0 ]] || { look_and_verify 0; RC=$VRC; }
+        [[ $RC -eq 0 ]] || { echo "   not the \"$TARGET\" from there either"; REJECTED+=("${CAND// /,}"); RC=3; }
+    fi
+fi
 if [[ $RC -eq 0 ]]; then
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" "$SHARED/$LOOK/verify.json")
     echo "FOUND \"$TARGET\" from $NODE (place $ATTEMPT) at map ${XYZ:-?}; frames and scores in $SHARED/$LOOK"

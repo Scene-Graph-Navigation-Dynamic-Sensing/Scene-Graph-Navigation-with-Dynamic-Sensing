@@ -9,8 +9,11 @@ name, the other classes of the scene graph and a list of common indoor things
 
 With the recorder's depth/ and camera.json next to frames/ (and the sim pose
 in frames.csv), it also writes to --out_json:
-  target_xyz   where the target is, in the scene graph's map frame (found only)
-  seen_nodes   the scene-graph nodes the camera saw (searched, when not found)
+  target_xyz     where the target is, in the scene graph's map frame (found only)
+  candidate_xyz  not found, but the target name alone matched (the crops did not
+                 look like the remembered instance): where to look again, from a
+                 better distance (scripts/sim_go_to.sh walks there and re-checks)
+  seen_nodes     the scene-graph nodes the camera saw (searched, when not found)
 --alignment is the map -> sim JSON of navigation/sim_alignment.py.
 
 Exit code: 0 target found, 3 target not found, 1 error.
@@ -106,7 +109,8 @@ def load_models(cfg: dict):
 
 def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str,
                        memory=None):
-    """(target probability per kept crop, their boxes, number of detections) for one RGB frame.
+    """(target probability per kept crop, their boxes, number of detections,
+    probabilities from the name alone) for one RGB frame.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
     look like a remembered target instance gets probability 0."""
     from semantic_decoding.novic.crop_utils import extract_crop
@@ -115,12 +119,13 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
     kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
     kept = [(c, b) for c, b in kept if c.size]
     if not kept:
-        return np.zeros(0, np.float32), [], len(dets)
+        return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
-    probs = target_probs(emb, class_text)
+    raw = target_probs(emb, class_text)
+    probs = raw
     if memory is not None:
-        probs = np.where(instance_match(emb, *memory), probs, 0.0).astype(np.float32)
-    return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets)
+        probs = np.where(instance_match(emb, *memory), raw, 0.0).astype(np.float32)
+    return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets), raw
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -183,16 +188,18 @@ def main() -> int:
         return 1
     class_text = models[1].embed_text(classes)
 
-    per_frame, report, hits = [], [], []
+    per_frame, report, hits, raw_frames, raw_hits = [], [], [], [], []
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        probs, boxes, n_det = frame_target_probs(rgb, class_text, *models, memory=memory)
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory)
         per_frame.append(probs)
+        raw_frames.append(raw)
         report.append({"frame": f.name, "detections": n_det,
                        "best_target_prob": float(probs.max()) if len(probs) else 0.0})
         if f.name in views:
             pose, depth = views[f.name]
             hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            raw_hits += [(pose, depth, b) for p, b in zip(raw, boxes) if p >= args.min_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
@@ -211,6 +218,10 @@ def main() -> int:
             p_sim = localize(hits, K)
             if p_sim is not None:
                 summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
+        elif memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
+            p_sim = localize(raw_hits, K)
+            if p_sim is not None:
+                summary["candidate_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
     print(json.dumps(summary, indent=2))
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(summary, indent=2))
