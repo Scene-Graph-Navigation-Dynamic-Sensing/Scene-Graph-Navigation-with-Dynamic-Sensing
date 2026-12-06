@@ -242,6 +242,23 @@ def localize(detections: list, K, mount=GO2_LEFT_CAMERA, max_range: float = 6.0)
     return np.median(np.array(pts), axis=0)
 
 
+def next_place(centroids: dict, searched: Iterable[str], robot_xy, skip_classes: Iterable[str] = (),
+               node_class: dict | None = None):
+    """The nearest node not yet searched (floor-plane distance from the robot),
+    or None. The fallback when the planner has no new place to offer:
+    systematic coverage of the remaining memory."""
+    searched, skip = set(searched), {c.lower() for c in skip_classes}
+    node_class = node_class or {}
+    best, best_d = None, np.inf
+    for k, c in centroids.items():
+        if k in searched or node_class.get(k, "").lower() in skip:
+            continue
+        d = float(np.hypot(c[0] - robot_xy[0], c[1] - robot_xy[1]))
+        if d < best_d:
+            best, best_d = k, d
+    return best
+
+
 def obstacle_points(views: list, K, stride: int = 8, min_range: float = 0.3, max_range: float = 2.5,
                     cell: float = 0.05, mount=GO2_LEFT_CAMERA) -> np.ndarray:
     """(N, 3) world points the depth camera hit, every stride-th pixel at

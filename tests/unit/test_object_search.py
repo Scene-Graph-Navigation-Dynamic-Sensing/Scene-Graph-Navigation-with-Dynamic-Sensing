@@ -53,7 +53,8 @@ def test_target_found_needs_min_frames():
 
 
 # ---- geometry of the look-around (task_planning/object_search.py) ----
-from task_planning.object_search import (camera_points_to_world, candidate_classes, localize, visible_nodes, world_points_to_camera)
+from task_planning.object_search import (camera_points_to_world, candidate_classes, localize,
+                                         visible_nodes, world_points_to_camera)
 
 K = (448.0, 448.0, 640.0, 360.0)
 POSE = (1.0, 2.0, np.pi / 2, 0.42)   # base at (1, 2), facing +y
@@ -111,6 +112,13 @@ def test_visible_nodes_uses_true_distance_and_counts_nodes_next_to_the_robot():
     under = (1.0, 2.3, 0.3)   # behind the camera, 0.3 m from the base
     depth = np.full((720, 1280), 9.0)
     assert visible_nodes({"edge": p, "under": under}, [(POSE, depth)], K, (1280, 720)) == {"under"}
+
+
+def test_next_place_is_the_nearest_unsearched_node():
+    from task_planning.object_search import next_place
+    c = {"a": (0.0, 1.0, 0.0), "b": (0.0, 3.0, 0.0), "w": (0.0, 0.5, 0.0)}
+    assert next_place(c, ["a"], (0.0, 0.0), skip_classes=["wall"], node_class={"w": "wall"}) == "b"
+    assert next_place(c, ["a", "b", "w"], (0.0, 0.0)) is None
 
 
 def test_obstacle_points_back_projects_the_depth():
