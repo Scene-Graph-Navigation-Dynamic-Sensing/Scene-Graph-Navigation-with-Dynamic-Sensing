@@ -52,11 +52,42 @@ def test_target_found_needs_min_frames():
     assert target_found(two, min_prob=0.5, min_frames=2)
 
 
-# ---- recognising the target (task_planning/object_search.py) ----
-from task_planning.object_search import candidate_classes
+# ---- geometry of the look-around (task_planning/object_search.py) ----
+from task_planning.object_search import (camera_points_to_world, candidate_classes, localize, visible_nodes, world_points_to_camera)
 
 K = (448.0, 448.0, 640.0, 360.0)
 POSE = (1.0, 2.0, np.pi / 2, 0.42)   # base at (1, 2), facing +y
+
+
+def test_camera_world_round_trip():
+    w = camera_points_to_world([100.0, 640.0, 1200.0], [50.0, 360.0, 700.0], [1.0, 2.0, 3.5], POSE, K)
+    u, v, d = world_points_to_camera(w, POSE, K)
+    assert np.allclose(u, [100, 640, 1200]) and np.allclose(v, [50, 360, 700]) and np.allclose(d, [1, 2, 3.5])
+
+
+def test_image_centre_is_straight_ahead():
+    p = camera_points_to_world(640.0, 360.0, 2.0, POSE, K)
+    # facing +y: 2 m ahead of the camera, which sits 0.35 m ahead and 0.06 m left of the base
+    assert np.allclose(p, [1.0 - 0.06, 2.0 + 0.35 + 2.0, 0.42 + 0.15])
+
+
+def test_visible_nodes_respects_range_frustum_and_occlusion():
+    ahead = camera_points_to_world(640.0, 360.0, 2.0, POSE, K)
+    far = camera_points_to_world(640.0, 360.0, 5.0, POSE, K)
+    behind = (1.0, 0.0, 0.5)
+    depth = np.full((720, 1280), 2.5)
+    nodes = {"ahead": ahead, "far": far, "behind": behind}
+    assert visible_nodes(nodes, [(POSE, depth)], K, (1280, 720)) == {"ahead"}
+    wall = np.full((720, 1280), 1.0)   # a surface 1 m ahead hides the node at 2 m
+    assert visible_nodes(nodes, [(POSE, wall)], K, (1280, 720)) == set()
+
+
+def test_localize_takes_the_median_point():
+    depth = np.full((720, 1280), 2.0)
+    box = (600, 320, 680, 400)
+    p = localize([(POSE, depth, box)] * 3, K)
+    assert np.allclose(p, camera_points_to_world(640.0, 360.0, 2.0, POSE, K))
+    assert localize([(POSE, np.zeros((720, 1280)), box)], K) is None
 
 
 def test_candidate_classes_puts_target_first_and_drops_its_variants():
@@ -74,6 +105,23 @@ def test_instance_match_uses_the_nearest_remembered_node():
     assert instance_match(np.zeros((0, 3)), nodes, is_target).size == 0
 
 
+def test_visible_nodes_uses_true_distance_and_counts_nodes_next_to_the_robot():
+    # 60 deg left of the heading, 3.2 m ahead along the axis: 6.4 m away, beyond range
+    p = camera_points_to_world(640.0 - 448.0 * np.tan(np.radians(50)), 360.0, 3.2, POSE, K)
+    under = (1.0, 2.3, 0.3)   # behind the camera, 0.3 m from the base
+    depth = np.full((720, 1280), 9.0)
+    assert visible_nodes({"edge": p, "under": under}, [(POSE, depth)], K, (1280, 720)) == {"under"}
+
+
+def test_obstacle_points_back_projects_the_depth():
+    from task_planning.object_search import obstacle_points
+    depth = np.zeros((720, 1280))
+    depth[360, 640] = 2.0            # one reading straight ahead, the rest empty
+    pts = obstacle_points([(POSE, depth)], K, stride=8)
+    assert pts.shape == (1, 3)
+    assert np.allclose(pts[0], camera_points_to_world(640.0, 360.0, 2.0, POSE, K))
+
+
 def test_extra_points_mark_cells_occupied():
     from types import SimpleNamespace
     from navigation.core.occupancy import build_occupancy_map
@@ -88,3 +136,37 @@ def test_extra_points_mark_cells_occupied():
     occ = build_occupancy_map(vm, 0.2, 1.4, 0.05, 100, occ_avoid=0, extra_points=np.vstack([basket, low]))
     assert occ.grid.sum() == 1 and occ.grid[20, 20]
 
+
+def test_tilted_pose_round_trip_and_floor_stays_flat():
+    from task_planning.object_search import base_rotation
+    tilted = (1.0, 2.0, 0.7, 0.42, np.radians(4), np.radians(-5))
+    w = camera_points_to_world([100.0, 900.0], [600.0, 700.0], [1.5, 2.2], tilted, K)
+    u, v, d = world_points_to_camera(w, tilted, K)
+    assert np.allclose(u, [100, 900]) and np.allclose(v, [600, 700]) and np.allclose(d, [1.5, 2.2])
+    R = base_rotation(tilted)
+    assert np.allclose(R @ R.T, np.eye(3))
+    # a floor point 2 m ahead, seen from the tilted robot, comes back at z = 0
+    floor = np.array([[1.0 + 2.0 * np.cos(0.7), 2.0 + 2.0 * np.sin(0.7), 0.0]])
+    u, v, d = world_points_to_camera(floor, tilted, K)
+    assert np.allclose(camera_points_to_world(u, v, d, tilted, K), floor)
+
+
+def test_obstacle_points_give_one_vote_per_frame_and_cell():
+    from task_planning.object_search import obstacle_points
+    depth = np.zeros((720, 1280))
+    depth[352:368, 632:648] = 2.0      # a 16x16 patch: 4 sampled pixels in one 5 cm cell
+    one = obstacle_points([(POSE, depth)], K, stride=8)
+    assert 1 <= len(one) < 4           # the patch's samples merge into its cell(s)
+    assert len(obstacle_points([(POSE, depth)] * 3, K, stride=8)) == 3 * len(one)   # one vote per frame
+
+
+def test_node_with_hidden_floor_around_it_is_not_seen():
+    # a chair 2 m ahead: its centroid (0.6 m up) shows, but a low table in front hides the floor
+    chair = camera_points_to_world(640.0, 360.0, 2.0, POSE, K)
+    chair[2] = 0.6
+    u, v, _ = world_points_to_camera(chair[None], POSE, K)
+    depth = np.full((720, 1280), 1.2)              # the table's front, 1.2 m ahead ...
+    depth[: int(v[0]) + 10] = 9.0                  # ... reaches up to just below the chair's centroid
+    assert visible_nodes({"chair": chair}, [(POSE, depth)], K, (1280, 720)) == set()
+    open_room = np.full((720, 1280), 9.0)
+    assert visible_nodes({"chair": chair}, [(POSE, open_room)], K, (1280, 720)) == {"chair"}

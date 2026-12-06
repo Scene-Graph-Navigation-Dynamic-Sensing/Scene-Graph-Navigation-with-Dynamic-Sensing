@@ -51,6 +51,9 @@ EXTRA_CLASSES = (
 # Left ZED camera of the sim Go2 in the robot base frame (x forward, y left,
 # z up), metres: isaac-go2-ros2 go2/go2_sensors.py add_zed_camera()
 # mount_translation (0.35, 0, 0.15) plus half the 0.12 m baseline.
+GO2_LEFT_CAMERA = (0.35, 0.06, 0.15)
+
+
 def mark_searched(room_json: dict, searched_ids: Iterable[str]) -> dict:
     """Returns a copy of room_json with every searched id marked. A
     searched receptacle gets "searched": true. A searched object entry
@@ -129,3 +132,134 @@ def candidate_classes(target: str, scene_classes: Iterable[str], extra: Iterable
             others.add(c)
     return [t] + sorted(others)
 
+
+def base_rotation(pose) -> np.ndarray:
+    """World-from-base rotation of pose = (x, y, yaw, z[, roll, pitch]):
+    Rz(yaw) Ry(pitch) Rx(roll). Roll and pitch default to 0. They matter: a
+    Go2 turning in place tilts a few degrees, which lifts the floor 2 m away
+    by ~0.2 m in a yaw-only projection."""
+    yaw = pose[2]
+    roll, pitch = (pose[4], pose[5]) if len(pose) >= 6 else (0.0, 0.0)
+    cy, sy, cp, sp, cr, sr = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch), np.cos(roll), np.sin(roll)
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                     [-sp, cp * sr, cp * cr]])
+
+
+def camera_points_to_world(u, v, depth, pose, K, mount=GO2_LEFT_CAMERA) -> np.ndarray:
+    """Pixels (u, v) with depth along the optical axis (m) -> world points.
+    pose = (x, y, yaw, z[, roll, pitch]) of the robot base in the world (sim)
+    frame. The camera looks along the base's x axis; K = (fx, fy, cx, cy)."""
+    u, v, d = (np.asarray(a, dtype=float) for a in (u, v, depth))
+    fx, fy, cx, cy = K
+    base = np.stack([d + mount[0], -(u - cx) * d / fx + mount[1], -(v - cy) * d / fy + mount[2]], axis=-1)
+    return base @ base_rotation(pose).T + np.array([pose[0], pose[1], pose[3]])
+
+
+def world_points_to_camera(points, pose, K, mount=GO2_LEFT_CAMERA):
+    """Inverse of camera_points_to_world: world points (N, 3) -> (u, v, depth)."""
+    p = np.atleast_2d(np.asarray(points, dtype=float))
+    fx, fy, cx, cy = K
+    base = (p - np.array([pose[0], pose[1], pose[3]])) @ base_rotation(pose)
+    fwd, left, up = base[:, 0] - mount[0], base[:, 1] - mount[1], base[:, 2] - mount[2]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u = cx - fx * left / fwd
+        v = cy - fy * up / fwd
+    return u, v, fwd
+
+
+def _visible(points, pose, depth, K, image_size, max_range, slack, margin) -> np.ndarray:
+    """Per world point: inside the image, 0.2 m or more ahead, at most
+    max_range m away, and not hidden (the depth there is not more than slack
+    shorter than the point's)."""
+    w, h = image_size
+    u, v, d = world_points_to_camera(points, pose, K)
+    rng = np.linalg.norm(points - np.array([pose[0], pose[1], pose[3]]), axis=1)
+    ok = (d > 0.2) & (rng < max_range) & (u >= margin) & (u < w - margin) & (v >= margin) & (v < h - margin)
+    out = np.zeros(len(points), dtype=bool)
+    for k in np.flatnonzero(ok):
+        ui, vi = int(u[k]), int(v[k])
+        patch = depth[max(vi - 3, 0):vi + 4, max(ui - 3, 0):ui + 4]
+        patch = patch[patch > 0]
+        out[k] = patch.size == 0 or np.median(patch) >= d[k] - slack
+    return out
+
+
+RING_DIRS = 8
+
+
+def visible_nodes(centroids: dict, views: list, K, image_size, max_range: float = 3.0,
+                  slack: float = 0.3, margin: int = 20, near: float = 1.2,
+                  ring_radius: float = 0.6, ring_height: float = 0.15, ring_min: int = 4) -> set:
+    """Ids of the nodes the camera saw, together with the floor around them.
+
+    centroids: id -> (x, y, z) in the world (sim) frame. views: list of
+    (pose, depth) with depth an (H, W) array in metres (0 = no reading).
+    A node is seen when (1) its centroid was visible in some view (see
+    _visible()) and (2) at least ring_min of RING_DIRS floor points around
+    it (ring_radius m out, ring_height m up: where a moved object would
+    stand) were visible in some view. Without (2), a chair whose top shows
+    over a table would count as searched while the floor next to it, where
+    the target may now be, was hidden. A node within near m (floor plane)
+    of the robot counts as seen too: the robot stood right at it."""
+    if not centroids:
+        return set()
+    ids = list(centroids)
+    pts = np.array([centroids[i] for i in ids], dtype=float)
+    a = np.arange(RING_DIRS) * 2 * np.pi / RING_DIRS
+    ring = np.concatenate([np.stack([p[0] + ring_radius * np.cos(a), p[1] + ring_radius * np.sin(a),
+                                     np.full(RING_DIRS, ring_height)], axis=1) for p in pts])
+    centre_seen = np.zeros(len(ids), dtype=bool)
+    ring_seen = np.zeros(len(ring), dtype=bool)
+    seen = set()
+    for pose, depth in views:
+        dist = np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
+        seen.update(ids[k] for k in np.flatnonzero(dist < near))
+        centre_seen |= _visible(pts, pose, depth, K, image_size, max_range, slack, margin)
+        ring_seen |= _visible(ring, pose, depth, K, image_size, max_range, slack, margin)
+    ring_count = ring_seen.reshape(len(ids), RING_DIRS).sum(axis=1)
+    seen.update(ids[k] for k in np.flatnonzero(centre_seen & (ring_count >= ring_min)))
+    return seen
+
+
+def localize(detections: list, K, mount=GO2_LEFT_CAMERA, max_range: float = 6.0):
+    """World position of the target from its detections, or None.
+
+    detections: list of (pose, depth, bbox) for the crops that won as the
+    target, bbox = (x1, y1, x2, y2) in pixels. Each gives the point under the
+    median depth of its box's centre half; the result is the median over
+    detections, so a few wrong boxes do not move it."""
+    pts = []
+    for pose, depth, (x1, y1, x2, y2) in detections:
+        cx_, cy_, hw, hh = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 4, (y2 - y1) / 4
+        patch = depth[int(max(cy_ - hh, 0)):int(cy_ + hh) + 1, int(max(cx_ - hw, 0)):int(cx_ + hw) + 1]
+        patch = patch[(patch > 0) & (patch < max_range)]
+        if patch.size == 0:
+            continue
+        pts.append(camera_points_to_world(cx_, cy_, float(np.median(patch)), pose, K, mount))
+    if not pts:
+        return None
+    return np.median(np.array(pts), axis=0)
+
+
+def obstacle_points(views: list, K, stride: int = 8, min_range: float = 0.3, max_range: float = 2.5,
+                    cell: float = 0.05, mount=GO2_LEFT_CAMERA) -> np.ndarray:
+    """(N, 3) world points the depth camera hit, every stride-th pixel at
+    min_range..max_range m, from views = [(pose, depth in m), ...]; nearer
+    than min_range is the robot's own body. Each frame gives at most one
+    point per cell-sized column and height band of 0.1 m, so a cell's count
+    is the number of frames that hit it: the planner's extra_threshold is a
+    vote of frames, not of pixels. The planner keeps the ones between its
+    height limits as obstacles (run_navigation.py --extra_obstacles)."""
+    out = []
+    for pose, depth in views:
+        v, u = np.mgrid[0:depth.shape[0]:stride, 0:depth.shape[1]:stride]
+        d = depth[v, u]
+        ok = (d > min_range) & (d < max_range)
+        if not ok.any():
+            continue
+        p = camera_points_to_world(u[ok], v[ok], d[ok], pose, K, mount)
+        key = np.stack([np.floor(p[:, 0] / cell), np.floor(p[:, 1] / cell), np.floor(p[:, 2] / 0.1)], axis=1)
+        _, first = np.unique(key, axis=0, return_index=True)
+        out.append(p[first])
+    return np.concatenate(out) if out else np.zeros((0, 3))
