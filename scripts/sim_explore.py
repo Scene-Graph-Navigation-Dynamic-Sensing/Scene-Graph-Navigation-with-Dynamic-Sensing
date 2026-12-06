@@ -232,6 +232,9 @@ def main() -> int:
                 walked_total += back.integrate(grid, args.keep_depth)[1]
             log["rounds"].append(entry)
             (out / "log.json").write_text(json.dumps(log, indent=1))
+    except SystemExit as e:          # robot_pose(): the Go2 fell (5)
+        rc = e.code
+        raise
     finally:
         if dataset is not None:
             docker("pkill -INT -f '[r]ecord_dataset.py'")
