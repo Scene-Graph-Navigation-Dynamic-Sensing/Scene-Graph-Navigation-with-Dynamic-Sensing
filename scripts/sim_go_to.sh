@@ -53,6 +53,10 @@ while [[ $# -gt 0 ]]; do
         *)             FOLLOWER_ARGS+=("$1"); shift;;
     esac
 done
+# Search mode plans through the gaps between furniture: pass waypoints at 0.2 m, not
+# the follower's 0.4 m, so the Go2 does not cut corners into a table (an explicit
+# --pass_tol given on the command line comes later and wins).
+[[ $SEARCH -gt 1 ]] && FOLLOWER_ARGS=(--pass_tol "${SEARCH_PASS_TOL:-0.2}" "${FOLLOWER_ARGS[@]}")
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CONTAINER=${ISAAC_CONTAINER:-isaac-go2-ros2}
@@ -81,7 +85,23 @@ python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$RE
 echo "map -> sim alignment: $ALIGN ($(python -c "import json; print(json.load(open('$ALIGN'))['replica_scene'] or 'sim-recorded scene')"))"
 
 # steps 2-4: plan from the robot's pose to GOAL_ARGS and walk there. Returns A*'s exit code.
+# In search mode a stalled Go2 (wedged on furniture) backs up SEARCH_BACKUP_M and
+# re-plans once from where it then stands.
 walk_to() {
+    local TRY
+    for TRY in 1 2; do
+        walk_once && return 0 || { local R=$?; [[ $R -eq 99 && $TRY -eq 1 ]] || return $((R == 99 ? 0 : R)); }
+        echo "follower stalled: backing up ${SEARCH_BACKUP_M:-0.5} m and re-planning"
+        local BK=backup_$(date +%Y%m%d_%H%M%S)
+        cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
+        docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT 60 \
+           /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$BK --drive_m -${SEARCH_BACKUP_M:-0.5}" \
+           > /dev/null 2>&1 || true
+        docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$BK"
+    done
+}
+
+walk_once() {
     echo "== 2/4 robot pose in sim"
     POSE=$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
       timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)
@@ -118,7 +138,7 @@ walk_to() {
     docker exec $TTY "$CONTAINER" bash -lc \
       "source /opt/ros/humble/setup.bash; /usr/bin/python3 -u /home/ubuntu/isaac-go2-ros2/waypoint_follower.py \
        --plan $C_SHARED/$(basename "$NP") --alignment $C_SHARED/$(basename "$ALIGN") ${FOLLOWER_ARGS[*]:-}" \
-      || { RC=$?; [[ $SEARCH -gt 1 ]] || exit $RC; echo "follower stopped early (exit $RC); looking from here"; }
+      || { RC=$?; [[ $SEARCH -gt 1 ]] || exit $RC; echo "follower stopped early (exit $RC); looking from here"; return 99; }
     return 0
 }
 
