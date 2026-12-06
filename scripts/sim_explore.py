@@ -126,12 +126,13 @@ class Recorder:
 
 def camera_ok() -> bool:
     rec = Recorder(f"camcheck_{datetime.now():%Y%m%d_%H%M%S}")
-    docker(ROS + f"timeout -s INT 6 /usr/bin/python3 -u {C_SHARED}/sim_camera_recorder.py --out {C_SHARED}/{rec.name}",
+    # 12 s: right after a sim restart the first frames take a few seconds to arrive
+    docker(ROS + f"timeout -s INT 12 /usr/bin/python3 -u {C_SHARED}/sim_camera_recorder.py --out {C_SHARED}/{rec.name}",
            timeout=40)
     frames = sorted((rec.dir / "frames").glob("*.jpg"))
     std = float(np.asarray(Image.open(frames[-1]).convert("L"), dtype=float).std()) if frames else 0.0
     docker(f"rm -rf {C_SHARED}/{rec.name}", user="root")
-    print(f"camera pixel std {std:.1f}")
+    print(f"camera: {len(frames)} frames, pixel std {std:.1f}")
     return std >= 8
 
 
