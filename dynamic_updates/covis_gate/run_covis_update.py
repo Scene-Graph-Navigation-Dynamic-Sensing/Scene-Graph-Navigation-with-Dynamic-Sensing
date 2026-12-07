@@ -132,6 +132,7 @@ DEFAULT_CFG = {
     "min_novelty": 0.4,
     "shape_distance_m": 0.05,
     "delta": 0.75,
+    "near_margin_m": 0.5,          # ... and a near one (covis_server near) only to a new object this close to its old box
     "delta_weak": 0.8,             # a weak (uncommitted, barely covered) memory object needs this to be matched as moved
     "group_moves": True,            # an unmatched object on a moved support may move with it (decide._group_moves)
     "group_move_distance_m": 0.3,   # ... if the new one sits on the support's match or this near its shifted place

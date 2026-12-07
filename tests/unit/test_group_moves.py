@@ -58,13 +58,13 @@ def test_a_different_object_on_the_moved_table_is_not_taken_for_the_cup():
     assert out["labels"]["cup_0"] == "deferred" and out["group_moved"] == []
 
 
-def _chair_scene(rng, new_k=0):
-    """chair_0 moved 1 m; its old place was judged "present" from a few voxels (not absent)."""
+def _chair_scene(rng, new_k=0, shift=1.0):
+    """chair_0 moved shift m; its old place was judged "present" from a few voxels (not absent)."""
     chair = rng.uniform([0, 0, 0], [0.6, 0.6, 0.9], (1500, 3))
     wall = rng.uniform([-1, 3, 0], [3, 3.05, 2], (2000, 3))
     memory = [_obj("chair_0", 0)]
     obs = [_obj("o_chair", new_k)]
-    obs_pts = [chair + np.array([0.0, -1.0, 0.0]) + rng.normal(0, 0.003, chair.shape)]
+    obs_pts = [chair + np.array([0.0, -shift, 0.0]) + rng.normal(0, 0.003, chair.shape)]
     return memory, [chair], ["present"], obs, obs_pts, ["floor_0"], cKDTree(np.vstack([chair, wall]))
 
 
@@ -90,3 +90,21 @@ def test_a_weak_chair_is_not_taken_for_a_different_object():
     out = _associate_weak(_chair_scene(np.random.default_rng(5), new_k=2), weak=[0])
     assert out["labels"] == {"chair_0": "present"}
     assert [r["decision"] for r in out["rows"]] == ["added"]
+
+
+def _associate_near(scene, near):
+    memory, mem_pts, labels, obs, obs_pts, obs_parent, remaining = scene
+    return D.associate(memory, mem_pts, labels, obs, obs_pts, obs_parent, "floor_0", [{}], 1, remaining,
+                       {**CFG, "delta_weak": 0.8, "near_margin_m": 0.5}, near=near)
+
+
+def test_a_present_chair_moved_beside_its_old_place_is_matched_as_moved():
+    out = _associate_near(_chair_scene(np.random.default_rng(6), shift=0.7), near=[0])   # centre 0.4 m off its old box
+    assert out["labels"] == {"chair_0": "moved"}
+
+
+def test_a_near_chair_is_not_matched_to_one_far_away():
+    memory, mem_pts, labels, obs, obs_pts, obs_parent, remaining = _chair_scene(np.random.default_rng(7))
+    far = [obs_pts[0] + np.array([0.0, -1.5, 0.0])]
+    out = _associate_near((memory, mem_pts, labels, obs, far, obs_parent, remaining), near=[0])
+    assert out["labels"] == {"chair_0": "present"} and [r["decision"] for r in out["rows"]] == ["added"]

@@ -163,7 +163,8 @@ class Server:
         t_up = time.perf_counter()
         weak = [n for n, c in enumerate(m.names) if eng.coverage[n] < self.ccfg["weak_max_coverage"]
                 and eng.committed.get(c, {}).get("label") != "present"]
-        assoc = man.associate(list(eng.labels), self.ccfg, weak=weak) if man.observed else None
+        near = [n for n in range(len(m.names)) if n not in weak and eng.coverage[n] < self.ccfg["near_max_coverage"]]
+        assoc = man.associate(list(eng.labels), self.ccfg, weak=weak, near=near) if man.observed else None
         final = UG.decisions(m, eng.labels, assoc)
         self.publisher.request(final, assoc)
         self.publisher.wait()

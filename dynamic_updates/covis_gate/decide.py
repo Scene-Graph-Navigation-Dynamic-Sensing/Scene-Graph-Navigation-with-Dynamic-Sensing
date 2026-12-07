@@ -54,7 +54,8 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
 
 
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
-              n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None) -> dict:
+              n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None,
+              near: list | None = None) -> dict:
     """obs_parent_obs[u]: id (in the new video's graph) of what new-video object u stands on / is in, or None.
     It becomes a memory id through the "explains" matches (the root, the floor, keeps its id).
     receptacles_of[i]: memory object i's receptacle counts.
@@ -62,6 +63,10 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     weak: memory objects not absent whose old place the evidence barely covers (not committed present). They may
     be matched as moved too, at s >= delta_weak: room_0's moved chair was "present" (P 0.92) from 11 % of its
     voxels, so its new place was added as a second chair.
+    near: memory objects judged present from less than half their voxels. Moved a short way, an object hides its
+    old place from the side the robot looks from, and its own voxels next to the old place read as "present"
+    (room_0's chair, 0.8 m: committed present from 30 % of its voxels). Such an object is matched as moved
+    (s >= delta_weak) only to a new object within near_margin_m of its old box.
     Returns rows per new-video object and the moved pairs."""
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial import cKDTree
@@ -105,7 +110,14 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     absent = [i for i, lab in enumerate(labels) if lab == "absent"]
     n_absent = len(absent)
     absent += [i for i in (weak or []) if labels[i] != "absent" and i not in explained_by]
+    n_weak = len(absent)
+    absent += [i for i in (near or []) if i not in absent and labels[i] != "absent" and i not in explained_by]
     unexplained = [r["index"] for r in rows if r["decision"] == "unexplained"]
+
+    def beside(i, u):
+        g = dcfg.get("near_margin_m", 0.5)
+        c = obs_pts[u].mean(0)
+        return bool(np.all(c[:2] >= mem_obj_pts[i][:, :2].min(0) - g) and np.all(c[:2] <= mem_obj_pts[i][:, :2].max(0) + g))
     moved, pair_scores = {}, []
     if absent and unexplained:
         s = np.zeros((len(absent), len(unexplained)))
@@ -114,7 +126,7 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
             for b, u in enumerate(unexplained):
                 cos = float(mem_emb[i] @ _embedding(obs_objects[u]))
                 shp = shape_overlap(mem_obj_pts[i], obs_pts[u], dcfg["shape_distance_m"])
-                s[a, b] = 0.3 * shp + 0.7 * cos
+                s[a, b] = 0.3 * shp + 0.7 * cos if a < n_weak or beside(i, u) else 0.0
                 prior = T.receptacle_prior(receptacles_of[i], obs_parent[u] or "none", n_receptacles, dcfg["beta"])
                 weighted[a, b] = s[a, b] * prior
                 pair_scores.append({"memory": memory_objects[i]["class_id"], "new": obs_objects[u]["class_id"],

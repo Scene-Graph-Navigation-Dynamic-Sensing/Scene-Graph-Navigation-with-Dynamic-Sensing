@@ -52,6 +52,8 @@ OBSERVE_DEFAULTS = {
     "part_margin_m": 0.05,             # an added object centred in a bigger added/moved one's box (+ this) is its part; < 0: off
     "weak_max_coverage": 0.3,          # an uncommitted memory object judged from less than this share of its voxels may be
                                        # matched as moved (decide.associate weak), at s >= delta_weak
+    "near_max_coverage": 0.5,          # a present memory object judged from less than this share may be matched as moved to a
+                                       # new object beside it (decide.associate near, near_margin_m)
     "rename_detections": True,         # rename window objects over a closed list (covis_server.rename_vocab): YOLOE's open
                                        # vocabulary named room_0's vase "armadillo", the moved chair "pillow"
     "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
@@ -65,6 +67,7 @@ OBSERVE_DEFAULTS = {
     "embed_growth": 1.5,
     "obs_merge_overlap": 0.3,
     "obs_same_place_m": 0.08,
+    "obs_same_box_margin_m": 0.05,     # same name and one centred in the other's box (+ this) is one object; < 0: off
     "min_support_share": 0.0,          # an addition needs this share of its voxels on persistent new geometry (novelty.support_share)
     "min_added_detections": 4,         # an addition must have been detected this often (the memory pipeline keeps objects seen 3
                                        # times). Not more than a window has frames: at 8 with detect_window 6, an object seen in
@@ -374,7 +377,12 @@ class ObservationManager:
         geo = max(ov_ab, ov_ba)
         close = float(np.linalg.norm(a.pts.mean(0) - b.pts.mean(0))) < self.cfg["obs_same_place_m"]
         same_name = a.raw.get("class_name") == b.raw.get("class_name")
-        return (geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= 0.55) or (same_name and close and cos >= 0.6)
+        # same name, one centred in the other's box: room_0's moved chair, seen from two sides 0.43 m apart, was added twice
+        g = self.cfg["obs_same_box_margin_m"]
+        inside = g >= 0 and any(np.all(p.mean(0) >= q.min(0) - g) and np.all(p.mean(0) <= q.max(0) + g)
+                                for p, q in ((a.pts, b.pts), (b.pts, a.pts)))
+        return ((geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= 0.55)
+                or (same_name and (close or inside) and cos >= 0.6))
 
     @staticmethod
     def _combine(a: Observed, b: Observed) -> Observed:
@@ -424,7 +432,8 @@ class ObservationManager:
                     break
 
     # ── §8.2 ──
-    def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None) -> dict:
+    def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None,
+                  near: list | None = None) -> dict:
         from scipy.spatial import cKDTree
 
         m = self.m
@@ -444,7 +453,7 @@ class ObservationManager:
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
-                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak)
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near)
         self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
