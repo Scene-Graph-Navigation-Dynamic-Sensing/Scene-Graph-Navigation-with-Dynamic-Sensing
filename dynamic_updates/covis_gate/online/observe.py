@@ -34,6 +34,7 @@ logger = logging.getLogger("covis_gate")
 
 OBSERVE_DEFAULTS = {
     "observe": True,
+    "novel_debug": False,              # log the new-geometry counts at every region check
     "novel_check_every": 4,            # evidence frames between region checks
     "novel_warmup_keyframes": 8,       # the localizer must have seen this many keyframes before new geometry is counted
     "novel_trigger_frames": 6,         # a region must have been seen by this many keyframes before the detector looks
@@ -112,6 +113,8 @@ class ObservationManager:
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="observe")   # loading results, region extraction
         self._lock = threading.Lock()
         self._region_future = None
+        self._region_done: list = []          # finished region checks, handed from the engine thread to step()
+        self._poses: dict = {}                # keyframe idx -> camera pose in the memory (evidence frames)
         self._loads: list = []
         lo = np.asarray(model.map.bounds.lower_bound, np.float64)
         hi = np.asarray(model.map.bounds.higher_bound, np.float64)
@@ -127,14 +130,30 @@ class ObservationManager:
         if self.engine.loc.n_keyframes < self.cfg["novel_warmup_keyframes"]:
             return                                   # the alignment is still settling: its errors would look like new geometry
         self._n_ev += 1
+        self._poses[kf.idx] = np.asarray(pose, np.float64)
         stride = max(1, self.cfg["novel_frame_stride"] // max(1, self.engine.cfg["evidence_frame_stride"]))
         if self._n_ev % stride == 0:
             self.novelty.update(kf.idx, depth, valid, pose, scale, self.K)
+        # collect a finished check here, not only in step(): when keyframes are pushed faster than the engine
+        # uses them (the search's server gets a whole recording at once), step() runs before the engine and
+        # the first check's future was never collected, so no later check ever started (room_0, 2026-12-07)
+        if self._region_future is not None and self._region_future[1].done():
+            with self._lock:
+                self._region_done.append(self._region_future)
+            self._region_future = None
         if self._n_ev % (self.cfg["novel_check_every"] * stride) == 0 and self._region_future is None:
             snap = self.novelty.snapshot()           # taken here, clustered on the helper thread
+            if self.cfg.get("novel_debug"):
+                sup = self.novelty.support
+                logger.info(f"[novelty] keyframe {kf.idx}: evidence frames {self._n_ev}, cells seen once {int((sup > 0).sum())}, "
+                            f"cells kept (>= {self.cfg['novel_min_frames']} frames) {len(snap[0])}")
             self._region_future = (kf.idx, self._pool.submit(self.novelty.regions_from, *snap))
 
     def _check_regions(self, now_idx: int, regions: list):
+        if regions:     # the biggest few, to see why a region did or did not trigger
+            top = sorted(regions, key=lambda r: -r["voxels"])[:3]
+            logger.info(f"[observe] {len(regions)} new-geometry regions at keyframe {now_idx}; biggest: "
+                        + "; ".join(f"{r['voxels']} vox / {r['frames_seeing']} kf at {np.round(r['centroid'], 2).tolist()}" for r in top))
         for r in regions:
             if r["frames_seeing"] < self.cfg["novel_trigger_frames"] or r["voxels"] < self.cfg["novel_trigger_voxels"]:
                 continue
@@ -142,7 +161,43 @@ class ObservationManager:
             if any(np.linalg.norm(c - d) < self.cfg["region_same_m"] for d in self.done_regions):
                 continue
             self.done_regions.append(c)
-            self._schedule(r["best_frame"], f"new geometry {r['voxels']} voxels at {r['centroid']}", now_idx)
+            self._schedule(self._view_of(r), f"new geometry {r['voxels']} voxels at {r['centroid']}", now_idx)
+
+    def _view_of(self, r: dict) -> int:
+        """The keyframe to centre a region's detection window on. The one that saw most of its cells is often
+        the nearest view, with the object cut off at the image edge (room_0: the moved vase at the bottom
+        left corner, missed by the detector); among the frames that saw at least half as much, the one
+        with the region nearest the image centre."""
+        seeing = r.get("seeing") or []
+        if not seeing:
+            return r["best_frame"]
+        top = max(k for _, k in seeing)
+        c = np.asarray(r["centroid"], np.float64)
+        h, w = self._rays.shape[:2]
+        best, best_d = r["best_frame"], np.inf
+        for i, k in seeing:
+            P = self._poses.get(i)
+            if P is None or k < 0.5 * top:
+                continue
+            x, y, z = P[:3, :3].T @ (c - P[:3, 3])
+            if z < 0.3:
+                continue
+            u, v = self.K[0, 0] * x / z + self.K[0, 2], self.K[1, 1] * y / z + self.K[1, 2]
+            d = np.hypot((u - w / 2) / w, (v - h / 2) / h)
+            if d < best_d:
+                best, best_d = i, d
+        return int(best)
+
+    def final_regions(self, now_idx: int):
+        """After the last keyframe: one region check over everything the video added since the last one."""
+        fut = self._region_future
+        if fut is not None:
+            fut[1].result()
+        self.step(now_idx)
+        try:
+            self._check_regions(now_idx, self.novelty.regions())
+        except Exception:  # noqa: BLE001
+            logger.exception("[observe] final region extraction failed")
 
     def on_events(self, events: list, now_idx: int):
         for e in events:
@@ -162,11 +217,16 @@ class ObservationManager:
 
     # ── per keyframe ──
     def step(self, now_idx: int, flush: bool = False):
-        if self._region_future is not None and self._region_future[1].done():
-            idx, fut = self._region_future
+        fut = self._region_future
+        if fut is not None and fut[1].done():
             self._region_future = None
+            with self._lock:
+                self._region_done.append(fut)
+        with self._lock:
+            done, self._region_done = self._region_done, []
+        for _, f in done:
             try:
-                self._check_regions(now_idx, fut.result())
+                self._check_regions(now_idx, f.result())
             except Exception:  # noqa: BLE001
                 logger.exception("[observe] region extraction failed")
         half = self.cfg["detect_window"] // 2

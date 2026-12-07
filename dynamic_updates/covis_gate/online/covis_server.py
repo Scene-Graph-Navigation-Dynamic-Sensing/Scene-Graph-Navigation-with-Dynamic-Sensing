@@ -116,6 +116,7 @@ class Server:
             logger.info(f"[flush frame {e['frame']:4d}] {e['object']}: {e['previous']} -> {e['label']} (P {e['P']}, coverage {e['coverage']})")
             man.on_events([e], self.last_idx)
         finish_s = time.perf_counter() - t_fin
+        man.final_regions(self.last_idx)
         for i in range(m.n_obj):
             if eng.labels[i] == "deferred" and eng.best_frame[i] >= 0:
                 man._schedule(int(eng.best_frame[i]), f"deferred {m.names[i]}", self.last_idx)
@@ -192,6 +193,11 @@ def main():
     args.dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(args.dir / "server.log")])
+    import signal
+
+    # kill (sim_go_to.sh's exit trap) must still close the detector's worker processes: they outlived a
+    # killed server once and held 5 GB of a GPU
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     srv = Server(args)
     (args.dir / "ready.json").write_text(json.dumps({"startup_s": srv.startup_s}))
     done = set()
