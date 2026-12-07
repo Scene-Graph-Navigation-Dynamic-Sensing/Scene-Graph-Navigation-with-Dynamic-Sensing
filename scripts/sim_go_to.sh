@@ -213,7 +213,7 @@ if [[ -n $DYNAMIC ]]; then
         # its own GPU (SEARCH_SERVER_GPU, default the run's): with the verifier's models on one 16 GB card it ran out of memory
         SRV_GPU=${SEARCH_SERVER_GPU:-${CUDA_VISIBLE_DEVICES:-0}}
         CUDA_VISIBLE_DEVICES=$SRV_GPU python dynamic_updates/covis_gate/online/covis_server.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" \
-            --memory "$(basename "$SG0" .pkl)" --memory_data "$SCENE" --dir "$SRV" --set ${SEARCH_SERVER_SET:-novel_trigger_frames=3 novel_trigger_voxels=60 detect_max_windows=8} \
+            --memory "$(basename "$SG0" .pkl)" --memory_data "$SCENE" --dir "$SRV" --set ${SEARCH_SERVER_SET:-novel_trigger_frames=3 novel_trigger_voxels=60 detect_max_windows=8 detect_min_name_score=0.05} \
             > "$SRV/stdout.log" 2>&1 &
         SRV_PID=$!
         echo "change detection server starting (pid $SRV_PID, log $SRV/server.log)"
@@ -376,7 +376,7 @@ print('   target', u['target'], ':', u['memory_instances'], '| moved_to', u['mov
 # as <scene>_latest.pkl (the next run starts from it)
 write_back() {
     # on top of the last memory update ($SG: the room's other changes kept), else the memory the run started from
-    [[ $SG != "$SG0" ]] && python scripts/memory_write_back.py "$SG" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2" \
+    [[ $SG != "$SG0" ]] && python scripts/memory_write_back.py "$SG" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2" "$SG0" \
         || python scripts/memory_write_back.py "$SG0" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2"
 }
 
@@ -576,10 +576,13 @@ if [[ $RC -eq 0 ]]; then
         echo "== walking to the \"$TARGET\" itself"
         GOAL_ARGS=(--goal_xyz $XYZ)
         walk_to || echo "could not plan to the found target (exit $?); the robot stays at $NODE"
-        [[ -z $DYNAMIC ]] || write_back "" "$XYZ"
     fi
-    # the room's other changes seen on the way into the memory too
-    [[ -z $DYNAMIC ]] || memory_update
+    if [[ -n $DYNAMIC ]]; then
+        # the room's other changes seen on the way into the memory first (its own update number), then the
+        # target onto that memory
+        ATTEMPT=$((ATTEMPT + 1)); memory_update
+        [[ -z $XYZ ]] || write_back "" "$XYZ"
+    fi
     exit 0
 fi
 [[ $RC -eq 3 ]] || { echo "verify_target.py failed (exit $RC)"; exit $RC; }

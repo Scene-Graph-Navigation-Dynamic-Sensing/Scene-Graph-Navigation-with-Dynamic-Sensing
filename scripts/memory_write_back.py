@@ -2,13 +2,16 @@
 """
 memory_write_back.py — Put a found object at its new place in a scene-graph memory.
 ==================================================================================
-    python scripts/memory_write_back.py SRC DST TARGET NODE "X Y Z"
+    python scripts/memory_write_back.py SRC DST TARGET NODE "X Y Z" [ORIGINAL]
 
 SRC: the memory to update (the last change-detection output of the search, or
 the memory it started from); DST: where the updated memory goes
 (outputs/scene_graphs/<scene>_latest.pkl, the next search starts from it).
 TARGET: the class searched for; NODE: its node id, or "" for the nearest node of
-that class. X Y Z: where the search saw it (map frame = memory frame).
+that class. X Y Z: where the search saw it (map frame = memory frame). ORIGINAL:
+the memory the search started from; when given, the node kept is one it had (the
+change detection may already have added the found object as a new node: that
+duplicate, within 0.5 m of X Y Z, is dropped).
 
 Not only the node's centroid moves: its voxels (and their colours) are shifted
 to the new place, it is re-parented onto the floor (the sim's object mover puts
@@ -35,6 +38,7 @@ from scene_graph.builder.relation_updates import shift_objects  # noqa: E402
 
 def main() -> int:
     src, dst, target, node, xyz = sys.argv[1:6]
+    original = sys.argv[6] if len(sys.argv) > 6 else None
     xyz = np.array([float(v) for v in xyz.split()], dtype=float)
     d = pickle.load(open(src, "rb"))
     sg = d["scene_graph"]
@@ -43,7 +47,21 @@ def main() -> int:
     if not cands:
         print(f"no {target} node in {src}; memory not updated")
         return 1
-    k = node if node in cands else min(cands, key=lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2]))
+    near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
+    known = cands
+    if original:
+        o = pickle.load(open(original, "rb"))["scene_graph"].object_nodes
+        known = [c for c in cands if c in o] or cands
+    k = node if node in cands else min(known, key=near)
+    dropped = [c for c in cands if c != k and c not in known and near(c) < 0.5]
+    for c in dropped:       # the change detection's new node for the same object
+        n = nodes[c]
+        if n.parent is not None:
+            n.parent.children.pop(c, None)
+        nodes.pop(c, None)
+        d["node_centroids"].pop(c, None)
+        (d.get("node_embeddings") or {}).pop(c, None)
+        d["instance_objects"] = [x for x in d["instance_objects"] if x["class_id"] != c]
     old = np.asarray(d["node_centroids"][k], dtype=float)
 
     # voxels: shifted by (new place - their centroid), so the object keeps its shape
@@ -72,7 +90,7 @@ def main() -> int:
     if not note and old_notes.exists():     # a change-detection output does not carry the history: from the last save
         note.extend(json.loads(old_notes.read_text()))
     note.append({"node": k, "from": [round(float(v), 3) for v in old], "to": [round(float(v), 3) for v in xyz],
-                 "voxels_moved": bool(shifted), "parent": root.node_id,
+                 "voxels_moved": bool(shifted), "parent": root.node_id, "duplicates_dropped": dropped,
                  "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
     pickle.dump(d, open(dst, "wb"))
     json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
