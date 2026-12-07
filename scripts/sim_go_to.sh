@@ -421,8 +421,10 @@ print(n)
 EOF
 )
     local ALLF=$ALL/frames
-    echo "   checking $N exploration frames for the \"$TARGET\""
-    python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$N" \
+    # every frame took 26 min for 763 (dyn5, 2026-12-07); SEARCH_EXPLORE_FRAMES evenly spread ones see the room as well
+    local NCHK=$(( N < ${SEARCH_EXPLORE_FRAMES:-160} ? N : ${SEARCH_EXPLORE_FRAMES:-160} ))
+    echo "   checking $NCHK of $N exploration frames for the \"$TARGET\""
+    python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$NCHK" \
         --alignment "$ALIGN" --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" \
           "$SHARED/$DYN_RUN/explore_verify.json" 2>/dev/null || true)
