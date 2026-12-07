@@ -153,7 +153,8 @@ class Server:
             "objects": {c: {"label": eng.labels[n], "P": round(float(P[n]), 4), "P_min_over_time": round(float(pmin[n]), 4),
                             "coverage": round(float(eng.coverage[n]), 3),
                             "committed": eng.committed.get(c, {}).get("label"),
-                            "committed_at_frame": eng.committed.get(c, {}).get("frame")}
+                            "committed_at_frame": eng.committed.get(c, {}).get("frame"),
+                            "judged_voxels": int(m.judged[n])}
                         for n, c in enumerate(m.names)},
             "final": {"labels": final, "removed": [c for c, l in final.items() if l == "removed"],
                       "moved": {c: assoc["rows"][u]["centroid"] for c, u in (assoc["moved"] if assoc else {}).items()},
@@ -161,6 +162,9 @@ class Server:
                       "saved": saved["saved"]},
             "update": {"jobs_wait_s": round(jobs_wait_s, 2), "graph_wait_s": round(time.perf_counter() - t_up, 2),
                        "after_last_keyframe_s": round(time.perf_counter() - t_fin, 2)},
+            # what each detected object was taken for: explains <memory id> / moved / added / tentative / ignored /
+            # in the memory map already, with the scores behind it
+            "associations": [{k: v for k, v in r.items() if k != "index"} for r in assoc["rows"]] if assoc else [],
             "observed_objects": [{"uid": o.uid, "name": o.raw.get("class_name"), "detections": o.n_det,
                                   "centroid": np.round(o.pts.mean(0), 3).tolist()} for o in man.observed],
             "settings": self.ccfg,
