@@ -213,7 +213,9 @@ if [[ -n $DYNAMIC ]]; then
         # its own GPU (SEARCH_SERVER_GPU, default the run's): with the verifier's models on one 16 GB card it ran out of memory
         # SEARCH_DETECT_GPU: the GPU of its detection windows (YOLOE-26x + CLIP did not fit beside the server)
         SRV_GPU=${SEARCH_SERVER_GPU:-${CUDA_VISIBLE_DEVICES:-0}}
-        CUDA_VISIBLE_DEVICES=$SRV_GPU python dynamic_updates/covis_gate/online/covis_server.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" \
+        # SEARCH_SERVER_CONFIG: the server's own config (its detection windows' detector and naming), default SEARCH_CONFIG
+        CUDA_VISIBLE_DEVICES=$SRV_GPU python dynamic_updates/covis_gate/online/covis_server.py \
+            --config "${SEARCH_SERVER_CONFIG:-${SEARCH_CONFIG:-configs/pipeline.yaml}}" \
             --memory "$(basename "$SG0" .pkl)" --memory_data "$SCENE" --dir "$SRV" --set ${SEARCH_SERVER_SET:-novel_trigger_frames=3 novel_trigger_voxels=60 detect_max_windows=8 detect_min_name_score=0.05} \
             ${SEARCH_DETECT_GPU:+detect_gpu=$SEARCH_DETECT_GPU} > "$SRV/stdout.log" 2>&1 &
         SRV_PID=$!
