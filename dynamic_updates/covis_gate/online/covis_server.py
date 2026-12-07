@@ -37,6 +37,19 @@ from run_covis_live import REPO_ROOT, load_keyframes  # noqa: E402  (also sets s
 logger = logging.getLogger("covis_gate")
 
 
+def rename_vocab(memory: str) -> list:
+    """Names a detection window's objects are renamed to: the memory's own classes plus common household things."""
+    from task_planning.object_search import EXTRA_CLASSES
+
+    names = set(EXTRA_CLASSES) | {"stool", "vase", "ottoman", "bed", "side table", "coffee table", "plant pot"}
+    path = REPO_ROOT / "outputs" / "scene_graphs" / f"{memory}.json"
+    if path.exists():
+        nodes = json.loads(path.read_text())
+        nodes = nodes if isinstance(nodes, list) else nodes.get("nodes", [])
+        names |= {n["node_class"] for n in nodes if isinstance(n, dict) and n.get("node_class")}
+    return sorted(names - {"floor", "wall", "ceiling", "person"})
+
+
 class Server:
     def __init__(self, args):
         from scripts.run_static_scene_graph import load_config
@@ -73,6 +86,8 @@ class Server:
         job_root = Path(ccfg["job_dir"])
         job_root.mkdir(parents=True, exist_ok=True)
         wcfg = warm_detect.run_config(cfg, job_root / "viz")
+        if ccfg["rename_detections"]:
+            wcfg["rename_vocab"] = rename_vocab(args.memory)
         if ccfg["detect_min_name_score"] >= 0:
             wcfg["label_mapper"]["min_name_score"] = ccfg["detect_min_name_score"]
         # the workers are spawned here: they see detect_gpu as their only GPU (cuda:0); this process keeps its own
@@ -146,7 +161,9 @@ class Server:
                 break
         jobs_wait_s = time.perf_counter() - t_wait
         t_up = time.perf_counter()
-        assoc = man.associate(list(eng.labels), self.ccfg) if man.observed else None
+        weak = [n for n, c in enumerate(m.names) if eng.coverage[n] < self.ccfg["weak_max_coverage"]
+                and eng.committed.get(c, {}).get("label") != "present"]
+        assoc = man.associate(list(eng.labels), self.ccfg, weak=weak) if man.observed else None
         final = UG.decisions(m, eng.labels, assoc)
         self.publisher.request(final, assoc)
         self.publisher.wait()

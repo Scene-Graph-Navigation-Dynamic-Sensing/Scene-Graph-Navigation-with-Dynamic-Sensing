@@ -168,6 +168,7 @@ class WarmPipeline:
             objects, _ = fusion.finalize(obj_min_detections=fcfg["obj_min_detections"])
         objects, scene_graph, node_embeddings = RS.build_graph_from_objects(
             cfg, objects, view_dataset, self.novic, self.everyday_names, timer=timer, namer=self.namer)
+        self._rename(objects)
         for obj in objects:
             obj.pop("mask", None)
         RS.save_scene_graph(scene_graphs_dir, scene_name, scene_graph, objects, node_embeddings,
@@ -175,6 +176,27 @@ class WarmPipeline:
         timer.save(dataset_dir / "stage_timings.json")
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
                 "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()}}
+
+    def _rename(self, objects: list):
+        """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is
+        nearest to. A window sees an object in a few frames, and YOLOE's open vocabulary named room_0's vase
+        "armadillo" / "ferret", the moved chair "pillow"; the memory's own names plus common household things
+        keep a new object nameable by the planner. The first name is kept in "window_name"."""
+        vocab = self.cfg.get("rename_vocab")
+        if not vocab or not objects:
+            return
+        if getattr(self, "_vocab", None) != vocab:
+            text = np.asarray(self.novic.embed_text(list(vocab)), dtype=np.float32)
+            self._vocab, self._text = vocab, text / np.linalg.norm(text, axis=1, keepdims=True)
+        for obj in objects:
+            emb = obj.get("semantic_embedding", obj.get("clip_ft"))
+            if emb is None:
+                continue
+            emb = emb.detach().cpu().numpy() if hasattr(emb, "detach") else np.asarray(emb)
+            emb = emb.astype(np.float32).ravel()
+            name = self._vocab[int(np.argmax(self._text @ (emb / max(float(np.linalg.norm(emb)), 1e-8))))]
+            obj["window_name"] = obj.get("class_name")
+            obj["class_name"] = name
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)

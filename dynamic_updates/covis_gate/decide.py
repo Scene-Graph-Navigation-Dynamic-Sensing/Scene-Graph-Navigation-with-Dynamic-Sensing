@@ -54,11 +54,14 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
 
 
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
-              n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None) -> dict:
+              n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None) -> dict:
     """obs_parent_obs[u]: id (in the new video's graph) of what new-video object u stands on / is in, or None.
     It becomes a memory id through the "explains" matches (the root, the floor, keeps its id).
     receptacles_of[i]: memory object i's receptacle counts.
     mem_parent ({memory id: its support's memory id}) turns on the group moves.
+    weak: memory objects not absent whose old place the evidence barely covers (not committed present). They may
+    be matched as moved too, at s >= delta_weak: room_0's moved chair was "present" (P 0.92) from 11 % of its
+    voxels, so its new place was added as a second chair.
     Returns rows per new-video object and the moved pairs."""
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial import cKDTree
@@ -100,6 +103,8 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
             if labels[i] == "absent":
                 labels[i] = "present"
     absent = [i for i, lab in enumerate(labels) if lab == "absent"]
+    n_absent = len(absent)
+    absent += [i for i in (weak or []) if labels[i] != "absent" and i not in explained_by]
     unexplained = [r["index"] for r in rows if r["decision"] == "unexplained"]
     moved, pair_scores = {}, []
     if absent and unexplained:
@@ -117,7 +122,7 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
                                     "receptacle_prior": round(prior, 3), "new_parent": obs_parent[u]})
         ra, cb = linear_sum_assignment(-weighted)
         for a, b in zip(ra, cb):
-            if s[a, b] >= dcfg["delta"]:
+            if s[a, b] >= (dcfg["delta"] if a < n_absent else dcfg.get("delta_weak", dcfg["delta"])):
                 moved[absent[a]] = unexplained[b]
     group_moved = _group_moves(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, rows,
                                moved, mem_emb, mem_parent, dcfg) if mem_parent else []

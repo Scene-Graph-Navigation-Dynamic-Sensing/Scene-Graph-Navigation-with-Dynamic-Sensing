@@ -56,3 +56,37 @@ def test_without_the_group_step_the_cup_is_duplicated():
 def test_a_different_object_on_the_moved_table_is_not_taken_for_the_cup():
     out = _associate(_scene(np.random.default_rng(2), cup_k=2), {"cup_0": "table_0", "table_0": "floor_0"})
     assert out["labels"]["cup_0"] == "deferred" and out["group_moved"] == []
+
+
+def _chair_scene(rng, new_k=0):
+    """chair_0 moved 1 m; its old place was judged "present" from a few voxels (not absent)."""
+    chair = rng.uniform([0, 0, 0], [0.6, 0.6, 0.9], (1500, 3))
+    wall = rng.uniform([-1, 3, 0], [3, 3.05, 2], (2000, 3))
+    memory = [_obj("chair_0", 0)]
+    obs = [_obj("o_chair", new_k)]
+    obs_pts = [chair + np.array([0.0, -1.0, 0.0]) + rng.normal(0, 0.003, chair.shape)]
+    return memory, [chair], ["present"], obs, obs_pts, ["floor_0"], cKDTree(np.vstack([chair, wall]))
+
+
+def _associate_weak(scene, weak):
+    memory, mem_pts, labels, obs, obs_pts, obs_parent, remaining = scene
+    return D.associate(memory, mem_pts, labels, obs, obs_pts, obs_parent, "floor_0", [{}], 1, remaining,
+                       {**CFG, "delta_weak": 0.8}, weak=weak)
+
+
+def test_a_barely_covered_present_chair_is_matched_as_moved():
+    out = _associate_weak(_chair_scene(np.random.default_rng(3)), weak=[0])
+    assert out["labels"] == {"chair_0": "moved"}
+    assert not any(r["decision"] == "added" for r in out["rows"])
+
+
+def test_without_weak_the_moved_chair_is_a_second_chair():
+    out = _associate_weak(_chair_scene(np.random.default_rng(4)), weak=None)
+    assert out["labels"] == {"chair_0": "present"}
+    assert [r["decision"] for r in out["rows"]] == ["added"]
+
+
+def test_a_weak_chair_is_not_taken_for_a_different_object():
+    out = _associate_weak(_chair_scene(np.random.default_rng(5), new_k=2), weak=[0])
+    assert out["labels"] == {"chair_0": "present"}
+    assert [r["decision"] for r in out["rows"]] == ["added"]

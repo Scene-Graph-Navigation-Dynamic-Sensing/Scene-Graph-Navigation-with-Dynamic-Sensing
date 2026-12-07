@@ -49,6 +49,11 @@ OBSERVE_DEFAULTS = {
     "novel_voxel_m": 0.02,
     "novel_points_per_frame": 4000,
     "novel_frame_stride": 4,           # keyframes per novelty update (batch: every 4th)
+    "part_margin_m": 0.05,             # an added object centred in a bigger added/moved one's box (+ this) is its part; < 0: off
+    "weak_max_coverage": 0.3,          # an uncommitted memory object judged from less than this share of its voxels may be
+                                       # matched as moved (decide.associate weak), at s >= delta_weak
+    "rename_detections": True,         # rename window objects over a closed list (covis_server.rename_vocab): YOLOE's open
+                                       # vocabulary named room_0's vase "armadillo", the moved chair "pillow"
     "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
                                        # ~11.5 GB of a 16 GB card on room_0, and YOLOE-26x + CLIP (~4.5 GB) did not fit beside it
     "observe_workers": 1,              # detection worker processes (each ~4 GB of GPU memory). 2 helps only with GPU to spare:
@@ -398,8 +403,28 @@ class ObservationManager:
                     k.parent_obs = merged.uid
             self.log.append({"event": "merged", "kept": merged.uid, "dropped": dropped, "detections": merged.n_det})
 
+    def _parts(self, rows: list, observed: list):
+        """An added object whose centre lies in a bigger added or moved object's box (grown by part_margin_m) is a
+        part of it, not an object: room_0's moved chair came as "chair" and its seat cushion "pillow", both added.
+        A vase on an added table sits above the table's box, so it stays an object."""
+        g = self.cfg["part_margin_m"]
+        if g < 0:
+            return
+        big = [(r, observed[r["index"]].pts) for r in rows if r["decision"] in ("added", "moved")]
+        for r in rows:
+            if r["decision"] != "added":
+                continue
+            c = observed[r["index"]].pts.mean(0)
+            n = len(observed[r["index"]].pts)
+            for o, pts in big:
+                if o is r or len(pts) <= n:
+                    continue
+                if np.all(c >= pts.min(0) - g) and np.all(c <= pts.max(0) + g):
+                    r["decision"] = f"part of {o['object']}"
+                    break
+
     # ── §8.2 ──
-    def associate(self, labels: list, dcfg: dict, observed: list | None = None) -> dict:
+    def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None) -> dict:
         from scipy.spatial import cKDTree
 
         m = self.m
@@ -419,7 +444,8 @@ class ObservationManager:
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
-                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None)
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak)
+        self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
                 r["decision"] = f"ignored: only {len(observed[r['index']].grid_idx)} voxels"
