@@ -357,6 +357,11 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             beam search per track end, inside the fusion lock, took 204 s of a
             240-frame run; one batch at the end gives the same names.
             `events` are commit-log entries that get the name when it is known.
+
+            decode_fn may also be a track namer (an object with names_tracks = True and
+            name_tracks(list of track-id lists) -> TagResults, e.g. perception/detection/yoloe_clean_detector.py
+            YOLOETrackNamer): the object is then named from the detector's labels of every track that fed it,
+            not from its embedding.
             """
             if defer:
                 for tid in ended_track_ids:
@@ -369,7 +374,8 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
                     self.track_name_log.append(log_entry)
                     embedding = np.asarray(obj["clip_ft"].detach().cpu() if torch.is_tensor(obj["clip_ft"])
                                            else obj["clip_ft"], dtype=np.float32).ravel().copy()
-                    self._unnamed.append((embedding, [record, log_entry], list(events or [])))
+                    tids = sorted(set(int(t) for t in (obj.get("track_ids") or [])) | {int(tid)})
+                    self._unnamed.append((embedding, [record, log_entry], list(events or []), tids))
                 return
 
             tracks_by_object: dict[int, list[int]] = {}
@@ -379,7 +385,12 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             obj_indexes = list(tracks_by_object)
             embeddings = np.stack([np.asarray(objects[i]["clip_ft"], dtype=np.float32).ravel()
                                    for i in obj_indexes])
-            for obj_idx, result in zip(obj_indexes, decode_fn(embeddings)):
+            if getattr(decode_fn, "names_tracks", False):
+                results = decode_fn.name_tracks([sorted(set(int(t) for t in (objects[i].get("track_ids") or []))
+                                                        | set(tracks_by_object[i])) for i in obj_indexes])
+            else:
+                results = decode_fn(embeddings)
+            for obj_idx, result in zip(obj_indexes, results):
                 obj = objects[obj_idx]
                 for tid in tracks_by_object[obj_idx]:
                     record = {
@@ -399,17 +410,21 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
                 if not self._unnamed or self._decode_fn is None:
                     return
                 pending, self._unnamed = self._unnamed, []
-            embeddings = np.stack([p[0] for p in pending])
-            results = []
-            for a in range(0, len(embeddings), batch_size):
-                results += list(self._decode_fn(embeddings[a:a + batch_size]))
+            if getattr(self._decode_fn, "names_tracks", False):
+                results = list(self._decode_fn.name_tracks([p[3] for p in pending]))
+            else:
+                embeddings = np.stack([p[0] for p in pending])
+                results = []
+                for a in range(0, len(embeddings), batch_size):
+                    results += list(self._decode_fn(embeddings[a:a + batch_size]))
             with self._lock:
-                for (_, records, events), result in zip(pending, results):
+                for (_, records, events, _tids), result in zip(pending, results):
                     for record in records:
                         record.update(label=result.label, score=float(result.score), top_k=result.top_k)
                     for event in events:
                         event["name"] = result.label
-            logger.info(f"Named {len(pending)} track ends with NOVIC in one batch.")
+            logger.info(f"Named {len(pending)} track ends in one batch"
+                        f"{' from YOLOE labels' if getattr(self._decode_fn, 'names_tracks', False) else ' with NOVIC'}.")
 
         def merge_obj_to_obj(self, obj1, obj2, run_dbscan=True):
             # 'novelty' is a float DoVSG's merge cannot combine; it is

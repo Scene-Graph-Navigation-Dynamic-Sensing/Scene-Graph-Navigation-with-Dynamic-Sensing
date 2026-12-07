@@ -335,7 +335,8 @@ def load_everyday_names(cfg: dict) -> list[str] | None:
 
 
 def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NOVICDecoder, everyday_names,
-                             timer: "StageTimer | None" = None, verbose: bool = True, relations: bool = True):
+                             timer: "StageTimer | None" = None, verbose: bool = True, relations: bool = True,
+                             namer=None):
     """Stages 6b-9 on fused objects: clean-up, naming, relations. Used for the
     final scene graph and, on snapshots of the fusion state, for every live
     update while fusion is still running. Returns (objects, graph, node_embeddings)."""
@@ -385,7 +386,7 @@ def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NO
                                 everyday_name_weight=label_cfg.get("everyday_name_weight", 0.2),
                                 low_score_action=label_cfg.get("low_score_action", "drop"),
                                 support_surfaces=support_surfaces,
-                                manual_labels=label_cfg.get("manual_labels"))
+                                manual_labels=label_cfg.get("manual_labels"), namer=namer)
         snm = label_cfg.get("same_name_merge") or {}
         if snm.get("enabled"):
             from object_fusion.postprocess import merge_same_name_neighbours
@@ -713,6 +714,9 @@ def main():
     if det_cfg.get("backend") == "panoptic":           # perception/detection/panoptic_detector.py
         from perception.detection.panoptic_detector import from_config as panoptic_from_config
         detector = panoptic_from_config(det_cfg)
+    elif det_cfg.get("backend") == "yoloe_clean":      # perception/detection/yoloe_clean_detector.py
+        from perception.detection.yoloe_clean_detector import from_config as yoloe_clean_from_config
+        detector = yoloe_clean_from_config(det_cfg)
     elif det_cfg.get("use_tracking", True):
         detector = TrackedYOLOEDetector(tracker=det_cfg.get("tracker", "botsort.yaml"),
                                         mask_box_filter=det_cfg.get("mask_box_filter"),
@@ -723,22 +727,39 @@ def main():
         detector = YOLOESegDetector(**detector_kwargs)
 
     sem_cfg = cfg["semantic_decoding"]
-    novic_decoder = NOVICDecoder(
-        novic_dir=sem_cfg["novic_dir"],
-        checkpoint_path=sem_cfg["novic_checkpoint"],
-        gencfg=sem_cfg["gencfg"],
-        guide_targets=sem_cfg["guide_targets"],
-        device=sem_cfg["device"],
-        embedding_batch_size=sem_cfg.get("embedding_batch_size", 8),
-    )
+    # semantic_decoding.naming:
+    #   "yoloe"  objects are named from the YOLOE labels of the tracks that fed them (needs detection.backend
+    #            yoloe_clean), so only CLIP is loaded, on its own (semantic_decoding/clip_embedder.py: NOVIC's
+    #            checkpoint embedder without its decoder; identical embeddings): crops for fusion, text for name
+    #            similarity.
+    #   "novic"  NOVIC (CLIP + decoder) embeds the crops and decodes each object's averaged embedding into a noun.
+    # `novic_decoder` below is whichever of the two was loaded; both have embed_crops / embed_text / close.
+    naming = sem_cfg.get("naming", "novic")
+    if naming not in ("yoloe", "novic"):
+        raise SystemExit(f"semantic_decoding.naming must be 'yoloe' or 'novic', got {naming!r}")
+    namer = None
+    if naming == "yoloe":
+        if not hasattr(detector, "evidence"):
+            raise SystemExit("semantic_decoding.naming 'yoloe' needs detection.backend 'yoloe_clean'")
+        from perception.detection.yoloe_clean_detector import YOLOETrackNamer
+        from semantic_decoding.clip_embedder import CLIPEmbedder
+        namer = YOLOETrackNamer(detector.evidence, detector.names, detector.vocab_text,
+                                (sem_cfg.get("yoloe_naming") or {}).get("strategy", "quality_vote"))
+
+        def make_embedder(device):
+            return CLIPEmbedder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
+                                device=device, embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
+    else:
+        def make_embedder(device):
+            return NOVICDecoder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
+                                gencfg=sem_cfg["gencfg"], guide_targets=sem_cfg["guide_targets"], device=device,
+                                embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
+    novic_decoder = make_embedder(sem_cfg["device"])
+    decode_fn = namer or novic_decoder.decode_embeddings
 
     # more GPUs embed crops alongside the first (object_fusion/streaming.py)
-    extra_embedders = [
-        (lambda device=device: NOVICDecoder(
-            novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"], gencfg=sem_cfg["gencfg"],
-            guide_targets=sem_cfg["guide_targets"], device=device,
-            embedding_batch_size=sem_cfg.get("embedding_batch_size", 8)))
-        for device in sem_cfg.get("extra_embedding_devices") or []]
+    extra_embedders = [(lambda device=device: make_embedder(device))
+                       for device in sem_cfg.get("extra_embedding_devices") or []]
 
     InstanceFusion = build_instance_fusion_class(ext["scene_graph_generation_root"])
     fusion = InstanceFusion(
@@ -793,7 +814,7 @@ def main():
         def prepare():
             vd = voxel_map()
             fusion.start_new_scan(vd)
-            fusion.start_stream(vd, decode_fn=novic_decoder.decode_embeddings, track_end_frames=track_end_frames,
+            fusion.start_stream(vd, decode_fn=decode_fn, track_end_frames=track_end_frames,
                                 min_merge_overlap=fusion_cfg.get("min_merge_overlap", 0.3))
             if session_monitor is not None:
                 session_monitor.start(fusion, vd)
@@ -803,7 +824,7 @@ def main():
             vd = voxel_map()
             with quiet_loggers():
                 live_objects, live_graph, _ = build_graph_from_objects(cfg, snapshot, vd, novic_decoder,
-                                                                       everyday_names, verbose=False)
+                                                                       everyday_names, verbose=False, namer=namer)
             write_live_graph(live_path, live_graph, live_objects, vd, info)
             logger.info(f"[live scene graph #{info['update']}] after {info['frames_fused']}/{num_frames} frames, "
                         f"{info['commits']} tracks ({time.time() - t:.1f}s):\n" + tree_lines(live_graph))
@@ -851,7 +872,7 @@ def main():
                 view_dataset=view_dataset,
                 per_frame_detection_lists=per_frame_detection_lists,
                 obj_min_detections=fusion_cfg["obj_min_detections"],
-                decode_fn=novic_decoder.decode_embeddings,
+                decode_fn=decode_fn,
                 match_level=match_level,
                 track_end_frames=track_end_frames,
             )
@@ -860,7 +881,7 @@ def main():
         track_stats = {k: v for k, v in detector.stats.as_dict().items() if not k.startswith("embedding")}
         logger.info(f"Tracker: {json.dumps(track_stats)}")
     logger.info(f"Fused {len(objects)} persistent 3D instances; "
-                f"{len(fusion.track_name_log)} track-end NOVIC decodes.")
+                f"{len(fusion.track_name_log)} track-end {'YOLOE-label' if namer else 'NOVIC'} names.")
     if getattr(fusion, "_overlap_index_hits", 0) or getattr(fusion, "_overlap_index_misses", 0):
         hits, misses = fusion._overlap_index_hits, fusion._overlap_index_misses
         logger.info(f"Overlap index cache: {hits} hits, {misses} rebuilds "
@@ -868,7 +889,7 @@ def main():
 
     # ─── Stages 6b-9: clean-up, naming, relations ───
     objects, scene_graph, node_embeddings = build_graph_from_objects(
-        cfg, objects, view_dataset, novic_decoder, everyday_names, timer=timer)
+        cfg, objects, view_dataset, novic_decoder, everyday_names, timer=timer, namer=namer)
 
     # Track-end decodes of the instances that survived naming, keyed to the
     # final node id; tracks of dropped instances are left out.
