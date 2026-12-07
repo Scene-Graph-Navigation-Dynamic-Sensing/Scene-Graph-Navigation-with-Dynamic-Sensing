@@ -95,21 +95,26 @@ def target_probs(crop_embeddings: np.ndarray, class_text_embeddings: np.ndarray,
     return np.where(wins, probs[:, target_index], 0.0).astype(np.float32)
 
 
-def instance_match(crop_embeddings: np.ndarray, node_embeddings: np.ndarray, is_target: np.ndarray,
-                   min_margin: float = 0.03) -> np.ndarray:
-    """Per crop: does it look like one of the target's remembered instances?
-    Its best cosine to a target node (node_embeddings (M, F), is_target (M,)
-    bool) must beat its best cosine to any other node by min_margin. In
-    Replica room_0 the real vase wins by 0.05-0.10 and a flower pot, nearest
-    to the vase too, by under 0.01."""
+def instance_margin(crop_embeddings: np.ndarray, node_embeddings: np.ndarray, is_target: np.ndarray) -> np.ndarray:
+    """Per crop: its best cosine to a target node (node_embeddings (M, F),
+    is_target (M,) bool) minus its best cosine to any other node."""
     crops = np.asarray(crop_embeddings, dtype=np.float32)
     is_target = np.asarray(is_target, dtype=bool)
     if crops.size == 0:
-        return np.zeros(0, dtype=bool)
+        return np.zeros(0, dtype=np.float32)
     sims = _unit(crops) @ _unit(node_embeddings).T
     best_target = sims[:, is_target].max(axis=1) if is_target.any() else np.full(len(crops), -np.inf)
     best_other = sims[:, ~is_target].max(axis=1) if (~is_target).any() else np.full(len(crops), -np.inf)
-    return best_target - best_other >= min_margin
+    return best_target - best_other
+
+
+def instance_match(crop_embeddings: np.ndarray, node_embeddings: np.ndarray, is_target: np.ndarray,
+                   min_margin: float = 0.03) -> np.ndarray:
+    """Per crop: does it look like one of the target's remembered instances?
+    Its best cosine to a target node must beat its best cosine to any other
+    node by min_margin (instance_margin). In Replica room_0 the real vase wins
+    by 0.05-0.10 and a flower pot, nearest to the vase too, by under 0.01."""
+    return instance_margin(crop_embeddings, node_embeddings, is_target) >= min_margin
 
 
 def target_found(per_frame_probs: list[np.ndarray], min_prob: float = 0.5, min_frames: int = 2) -> bool:

@@ -39,7 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, instance_match, localize, localize_clusters, obstacle_points,
+from task_planning.object_search import (candidate_classes, instance_margin, localize, localize_clusters, obstacle_points,
                                          target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
@@ -108,11 +108,15 @@ def load_models(cfg: dict):
 
 
 def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str,
-                       memory=None):
+                       memory=None, strong_margin: float | None = None, min_prob: float = 0.5):
     """(target probability per kept crop, their boxes, number of detections,
     probabilities from the name alone) for one RGB frame.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
-    look like a remembered target instance gets probability 0."""
+    look like a remembered target instance gets probability 0, and one that
+    looks like it by at least strong_margin counts as the target (at least
+    min_prob) whatever its name scores: room_0's vase, seen from 1 m on the
+    floor, was named "candle" (0.65) while it matched the remembered vase by
+    +0.04..+0.08, and every crop named "vase" that was not it by -0.09 or less."""
     from semantic_decoding.novic.crop_utils import extract_crop
 
     dets = detector.detect(rgb)
@@ -124,7 +128,11 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
     raw = target_probs(emb, class_text)
     probs = raw
     if memory is not None:
-        probs = np.where(instance_match(emb, *memory), raw, 0.0).astype(np.float32)
+        margin = instance_margin(emb, *memory)
+        probs = np.where(margin >= 0.03, raw, 0.0)
+        if strong_margin is not None and strong_margin >= 0:
+            probs = np.where(margin >= strong_margin, np.maximum(probs, min_prob), probs)
+        probs = probs.astype(np.float32)
     return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets), raw
 
 
@@ -145,6 +153,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
+    p.add_argument("--strong_margin", type=float, default=0.05,
+                   help="A crop matching a remembered target instance by this much counts as the target whatever "
+                        "its name scores (negative: off)")
     p.add_argument("--out_json", default=None, help="Write the per-frame scores here")
     p.add_argument("--obstacles_out", default=None,
                    help="Write the depth points seen (map frame, .npy) here, for run_navigation.py --extra_obstacles")
@@ -194,7 +205,8 @@ def main() -> int:
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory)
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory,
+                                                      strong_margin=args.strong_margin, min_prob=args.min_prob)
         per_frame.append(probs)
         raw_frames.append(raw)
         report.append({"frame": f.name, "detections": n_det,

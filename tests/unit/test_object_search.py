@@ -106,6 +106,15 @@ def test_instance_match_uses_the_nearest_remembered_node():
     assert instance_match(np.zeros((0, 3)), nodes, is_target).size == 0
 
 
+def test_instance_margin_is_target_minus_best_other():
+    from task_planning.object_search import instance_margin
+    nodes = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    is_target = np.array([True, False])
+    m = instance_margin(np.array([[1.0, 0.0, 0.0], [0.6, 0.8, 0.0]]), nodes, is_target)
+    assert np.allclose(m, [1.0, -0.2])
+    assert instance_margin(np.zeros((0, 3)), nodes, is_target).size == 0
+
+
 def test_visible_nodes_uses_true_distance_and_counts_nodes_next_to_the_robot():
     # 60 deg left of the heading, 3.2 m ahead along the axis: 6.4 m away, beyond range
     p = camera_points_to_world(640.0 - 448.0 * np.tan(np.radians(50)), 360.0, 3.2, POSE, K)
