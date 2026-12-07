@@ -35,6 +35,9 @@ logger = logging.getLogger("covis_gate")
 OBSERVE_DEFAULTS = {
     "observe": True,
     "novel_debug": False,              # log the new-geometry counts at every region check
+    "detect_min_name_score": -1.0,     # >= 0: the detector windows' label_mapper.min_name_score (the memory's stays);
+                                       # a moved object seen from a few frames is often named with low confidence
+                                       # (room_0: the vase 0.07, the plant 0.11, both dropped at 0.15)
     "novel_check_every": 4,            # evidence frames between region checks
     "novel_warmup_keyframes": 8,       # the localizer must have seen this many keyframes before new geometry is counted
     "novel_trigger_frames": 6,         # a region must have been seen by this many keyframes before the detector looks

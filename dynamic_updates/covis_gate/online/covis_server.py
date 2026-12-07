@@ -70,7 +70,10 @@ class Server:
         t = time.time()
         job_root = Path(ccfg["job_dir"])
         job_root.mkdir(parents=True, exist_ok=True)
-        self.worker = selective.WorkerPool(ccfg["observe_workers"], warm_detect.run_config(cfg, job_root / "viz"), job_root,
+        wcfg = warm_detect.run_config(cfg, job_root / "viz")
+        if ccfg["detect_min_name_score"] >= 0:
+            wcfg["label_mapper"]["min_name_score"] = ccfg["detect_min_name_score"]
+        self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
                                            {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"], "fast_voxel_map": True})
         self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
         self.engine = OnlineCovis(self.model, ccfg, self.K)
