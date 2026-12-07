@@ -117,7 +117,7 @@ def tag_instances(objects, novic_decoder: NOVICDecoder, merge_similarity_thresho
                   min_name_score: float = 0.15, low_score_action: str = "drop",
                   support_surfaces=(), synonym_similarity: float = 0.8,
                   everyday_names=None, everyday_name_weight: float = 0.2, manual_labels=None,
-                  fallback_min_share: float = 0.25):
+                  fallback_min_share: float = 0.25, namer=None):
     """Sets on each instance of `objects` (a DoVSG MapObjectList):
         - class_name: label_mapper-canonicalized NOVIC label, or "unknown"
         - class_id: f"{class_name}_{n}" per-class running id
@@ -150,6 +150,11 @@ def tag_instances(objects, novic_decoder: NOVICDecoder, merge_similarity_thresho
     has ({"brand": "laptop"}: NOVIC reads a laptop lid's logo). Matching
     instances take that name and are kept whatever their score. Returns the
     instances that remain.
+
+    `namer` (semantic_decoding.naming "yoloe": perception/detection/yoloe_clean_detector.py YOLOETrackNamer)
+    names every instance from the detector's own labels over all the tracks that fed it, instead of NOVIC
+    decoding its embedding; NOVIC is then used only for text similarity (confidence pooling, near-duplicate
+    merge). Its score is the winning label's share of the votes.
     """
     if low_score_action not in (UNKNOWN_LABEL, "drop"):
         raise ValueError(f"low_score_action must be 'unknown' or 'drop', got {low_score_action!r}")
@@ -157,12 +162,19 @@ def tag_instances(objects, novic_decoder: NOVICDecoder, merge_similarity_thresho
         return objects
 
     embeddings = np.stack([np.asarray(obj["clip_ft"], dtype=np.float32).ravel() for obj in objects])
-    current = [current_track_name(obj) for obj in objects]
-    need_decode = [i for i, record in enumerate(current) if record is None]
-    decoded = (dict(zip(need_decode, novic_decoder.decode_embeddings(embeddings[need_decode])))
-               if need_decode else {})
-    logger.info(f"Named {len(objects) - len(need_decode)}/{len(objects)} instances from their track-end "
-                f"decode, {len(need_decode)} decoded from their final averaged embedding.")
+    if namer is not None:
+        # every instance from all of its tracks' labels: always current, so track-end records are not reused
+        current = [None] * len(objects)
+        need_decode = list(range(len(objects)))
+        decoded = dict(enumerate(namer.name_objects(objects)))
+        logger.info(f"Named {len(objects)} instances from the detector's labels of their tracks.")
+    else:
+        current = [current_track_name(obj) for obj in objects]
+        need_decode = [i for i, record in enumerate(current) if record is None]
+        decoded = (dict(zip(need_decode, novic_decoder.decode_embeddings(embeddings[need_decode])))
+                   if need_decode else {})
+        logger.info(f"Named {len(objects) - len(need_decode)}/{len(objects)} instances from their track-end "
+                    f"decode, {len(need_decode)} decoded from their final averaged embedding.")
 
     novic_labels, scores, top_ks = [], [], []
     for i in range(len(objects)):
@@ -272,6 +284,7 @@ def tag_instances(objects, novic_decoder: NOVICDecoder, merge_similarity_thresho
         obj["semantic_embedding"] = embeddings[i]
         obj["named_by"] = ("support_surface" if i in surfaces else "manual" if i in manual
                            else "track_end_fallback" if i in fallback
+                           else "detector_labels" if namer is not None
                            else "final_decode" if i in decoded else "track_end")
 
         logger.debug(f"Instance {obj['class_id']}: '{raw_label}' -> '{final_label}' "
