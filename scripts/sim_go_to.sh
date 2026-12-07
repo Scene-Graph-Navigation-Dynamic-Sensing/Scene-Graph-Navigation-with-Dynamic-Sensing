@@ -99,7 +99,7 @@ SG0=$SG                          # the memory this run started from (written bac
 SCENE_DIR=data/processed/$SCENE
 if [[ -n $DYNAMIC ]]; then
     [[ $SEARCH -gt 1 && -n $NAV2 ]] || { echo "--dynamic needs --search N (N > 1) and --nav2"; exit 1; }
-    KEEP_DEPTH=1; RECS=(); DYN_GOAL=""; DYN_RUN=dyn_$(date +%Y%m%d_%H%M%S)
+    KEEP_DEPTH=1; RECS=(); PENDING=(); ING_PIDS=(); NSENT=0; DYN_GOAL=""; DYN_RUN=dyn_$(date +%Y%m%d_%H%M%S)
 fi
 ROOM=$(basename "$SG" .pkl)      # run_task_planning / run_navigation name their outputs after the pkl
 ROOM0=$ROOM
@@ -181,7 +181,7 @@ walk_once() {
             $GP "${NAV2_GOAL_TIMEOUT:-240}" || RC=$?
         if [[ -n $WREC ]]; then
             docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$WREC" || true
-            sleep 2; RECS+=("$SHARED/$WREC")
+            sleep 2; RECS+=("$SHARED/$WREC"); send_recordings "$SHARED/$WREC"
         fi
         echo "   nav2 walk: exit $RC in $(python -c "import time,sys; print(f'{time.time()-float(sys.argv[1]):.1f}')" "$T0") s"
         [[ $RC -eq 0 ]] && return 0
@@ -203,6 +203,20 @@ if [[ -n $NAV2 ]]; then
     echo "== Nav2: map from the scene graph, starting the servers"
     python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" "${NAV2_GRID:-}" || { echo "Nav2 did not come up"; exit 1; }
     trap 'python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
+fi
+if [[ -n $DYNAMIC ]]; then
+    # change detection kept loaded for the whole search (~50 s startup, overlapping the first walk);
+    # SEARCH_NO_SERVER=1: a fresh run_covis_live.py per place on every recording so far
+    SRV=$SHARED/$DYN_RUN/covis; mkdir -p "$SRV"
+    if [[ -z ${SEARCH_NO_SERVER:-} ]]; then
+        # its own GPU (SEARCH_SERVER_GPU, default the run's): with the verifier's models on one 16 GB card it ran out of memory
+        SRV_GPU=${SEARCH_SERVER_GPU:-${CUDA_VISIBLE_DEVICES:-0}}
+        CUDA_VISIBLE_DEVICES=$SRV_GPU python dynamic_updates/covis_gate/online/covis_server.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" \
+            --memory "$SCENE" --dir "$SRV" > "$SRV/stdout.log" 2>&1 &
+        SRV_PID=$!
+        echo "change detection server starting (pid $SRV_PID, log $SRV/server.log)"
+        trap 'touch "$SRV/stop"; sleep 3; kill $SRV_PID 2> /dev/null || true; python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
+    fi
 fi
 
 # A*: NAV_OCC_THRESHOLD map points per 5 cm cell make it occupied (the config's 100 drops stools, low
@@ -237,9 +251,32 @@ look_and_verify() {
     mkdir -p "$SHARED/$LOOK"
     cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
     if [[ $SPIN == 0 ]]; then LOOK_ARGS="--depth"; LOOK_T=${SEARCH_LOOK_S:-10}; else LOOK_ARGS="--depth --spin_deg $SPIN"; LOOK_T=${SEARCH_LOOK_MAX_S:-120}; fi
-    echo "   looking ($([[ $SPIN == 0 ]] && echo "$LOOK_T s, standing" || echo "turn $SPIN deg"))"
-    docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT $LOOK_T \
-       /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK $LOOK_ARGS" > "$SHARED/$LOOK/recorder.log" 2>&1 || true
+    if [[ $SPIN != 0 && -n $NAV2 && ${SEARCH_NAV2_LOOK:-1} != 0 ]]; then
+        # Nav2 turns the robot to SPIN/90 headings at the same x, y: it holds the position and checks
+        # the footprint (a free spin drifted ~0.9 m into the coffee table and wedged the Go2)
+        echo "   looking (turn $SPIN deg, Nav2 headings)"
+        docker exec -d "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT 600 \
+           /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK --depth > $C_SHARED/$LOOK/recorder.log 2>&1"
+        sleep 3
+        python - "$SPIN" <<'EOF' || true
+import math, sys
+from scripts.sim_explore import Nav2, robot_pose
+x, y, _, yaw = robot_pose()
+n = max(1, math.ceil(float(sys.argv[1]) / 90))
+for k in range(1, n + 1):
+    a = yaw + k * math.radians(float(sys.argv[1])) / n
+    rc = Nav2.go(None, x, y, math.atan2(math.sin(a), math.cos(a)), 90)
+    if rc:
+        print(f"   heading {k}/{n}: Nav2 exit {rc}")
+EOF
+        sleep 2
+        docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$LOOK" || true
+        sleep 2
+    else
+        echo "   looking ($([[ $SPIN == 0 ]] && echo "$LOOK_T s, standing" || echo "turn $SPIN deg"))"
+        docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; timeout -s INT $LOOK_T \
+           /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK $LOOK_ARGS" > "$SHARED/$LOOK/recorder.log" 2>&1 || true
+    fi
     set +e
     # the memory the run started from: it holds the target instance's embedding (an update may have removed it)
     python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG0" \
@@ -247,24 +284,58 @@ look_and_verify() {
     VRC=$?
     set -e
     [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
-    [[ -z $DYNAMIC ]] || RECS+=("$SHARED/$LOOK")
+    [[ -z $DYNAMIC ]] || { RECS+=("$SHARED/$LOOK"); PENDING+=("$SHARED/$LOOK"); }
     # depth is ~1 MB a frame and the root disk is small: keep it only when asked (files are the container's)
     [[ -n ${KEEP_DEPTH:-} ]] || docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$LOOK/depth" || true
+}
+
+# --dynamic: recordings with depth are ~1 MB a frame and the root disk is small (a search filled it):
+# once the change detection has them (data/raw copy), move them to SEARCH_ARCHIVE (default: next to the raw data)
+archive_recordings() {
+    local A=${SEARCH_ARCHIVE:-${SEARCH_RAW_ROOT:-$REPO/data/raw}/../search_recordings} D
+    mkdir -p "$A"
+    for D in "$@"; do
+        [[ -d $D ]] || continue
+        cp -r "$D" "$A/" && docker exec -u root "$CONTAINER" rm -rf "$C_SHARED/$(basename "$D")" || true
+    done
+}
+
+# --dynamic: a walk's recording goes to the change detection server right away (pose_only and the
+# engine run while the robot looks around); ordered: each waits for the one before
+send_recordings() {
+    [[ -n ${SRV_PID:-} ]] || return 0
+    NSENT=$((NSENT + 1))
+    local PREV=""; [[ ${#ING_PIDS[@]} -eq 0 ]] || PREV=${ING_PIDS[-1]}
+    ( [[ -z $PREV ]] || while kill -0 "$PREV" 2> /dev/null; do sleep 1; done
+      CUDA_VISIBLE_DEVICES=$SRV_GPU python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" --server "$SRV" \
+        --target "${TARGET:-none}" --recordings "$@" --name "${SCENE}_${DYN_RUN}_s$NSENT" --ingest_only \
+        --out_json "$SHARED/$DYN_RUN/send_$NSENT.json" > /dev/null 2>&1 ) &
+    ING_PIDS+=($!)
 }
 
 # --dynamic: change detection on everything recorded so far, against the memory; plan on the
 # result from now on, and when it saw the target somewhere new, make that the next place
 memory_update() {
-    local NAME=${SCENE}_${DYN_RUN}_$ATTEMPT UJ T0
+    local NAME=${SCENE}_${DYN_RUN}_$ATTEMPT UJ T0 P URC
     UJ=$SHARED/$DYN_RUN/update_$ATTEMPT.json; mkdir -p "$SHARED/$DYN_RUN"
-    echo "== memory update: change detection on ${#RECS[@]} recordings"
     T0=$(date +%s)
     set +e
-    python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" \
-        --target "$TARGET" --recordings "${RECS[@]}" --name "$NAME" --out_json "$UJ" | tail -1
-    local URC=${PIPESTATUS[0]}
+    if [[ -n ${SRV_PID:-} ]]; then
+        echo "== memory update: change detection server, ${#PENDING[@]} new recordings (+ walks sent earlier)"
+        for P in ${ING_PIDS[@]+"${ING_PIDS[@]}"}; do wait "$P"; done; ING_PIDS=()
+        CUDA_VISIBLE_DEVICES=$SRV_GPU python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" --server "$SRV" \
+            --target "$TARGET" --recordings ${PENDING[@]+"${PENDING[@]}"} --name "$NAME" --out_json "$UJ" | tail -1
+        URC=${PIPESTATUS[0]}; PENDING=()
+    else
+        echo "== memory update: change detection on ${#RECS[@]} recordings"
+        python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" \
+            --target "$TARGET" --recordings "${RECS[@]}" --name "$NAME" --out_json "$UJ" | tail -1
+        URC=${PIPESTATUS[0]}
+    fi
     set -e
     echo "   memory update: exit $URC in $(( $(date +%s) - T0 )) s"
+    # (the server keeps what it was sent; without it every update needs all recordings again)
+    [[ $URC -ne 0 || -z ${SRV_PID:-} ]] || { archive_recordings "${RECS[@]}"; RECS=(); }
     [[ $URC -eq 0 ]] || return 0
     SG=outputs/scene_graphs/$NAME.pkl; ROOM=$NAME
     DYN_GOAL=$(python - "$UJ" "${REJECTED[@]:-}" <<'EOF'

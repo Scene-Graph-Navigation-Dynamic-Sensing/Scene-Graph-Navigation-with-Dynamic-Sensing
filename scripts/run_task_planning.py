@@ -103,11 +103,13 @@ def main() -> None:
     t0 = time.time()
     try:
         task_plan = run(client)
-    except Exception as e:  # noqa: BLE001 -- only quota errors are retried below
-        quota = any(k in str(e) for k in ("429", "RESOURCE_EXHAUSTED", "quota"))
+    except Exception as e:  # noqa: BLE001 -- only quota and network errors are retried below
+        # quota used up, or Gemini unreachable (a DNS failure on the server stopped a search once)
+        quota = any(k in str(e) for k in ("429", "RESOURCE_EXHAUSTED", "quota")) or any(
+            "ConnectError" in type(x).__name__ or "Timeout" in type(x).__name__ for x in (e, e.__cause__, e.__context__) if x)
         if client is ollama or not quota or ollama.is_stub:
             raise
-        logger.warning("Gemini quota exhausted (%s) -- retrying with Ollama %s.", str(e)[:120], ollama.model)
+        logger.warning("Gemini failed (%s) -- retrying with Ollama %s.", str(e)[:120], ollama.model)
         client = ollama
         task_plan = run(client)
     logger.info("Task planning took %.1f s (%s)", time.time() - t0, getattr(client, "model", "?"))

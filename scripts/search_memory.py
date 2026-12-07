@@ -21,6 +21,11 @@ Steps:
 
 The memory itself is not touched; the next place is planned on <name>.pkl.
 Exit 0 with update.json written, 1 on a failed step.
+
+With --server DIR (a running dynamic_updates/covis_gate/online/covis_server.py), step 3 goes to the
+server instead of a new process: only these recordings are sent, the server keeps everything earlier
+in the search. --ingest_only sends them without deciding (no update.json; used right after a walk,
+so they are processed while the robot looks around). --recordings may then be empty: decide only.
 """
 from __future__ import annotations
 
@@ -68,12 +73,30 @@ def target_changes(summary: dict, scene: dict, target: str) -> dict:
     }
 
 
+def ask_server(server: Path, req: dict, wait_s: float = 900) -> dict | None:
+    """Write a request for covis_server.py; wait for its answer unless wait_s is 0."""
+    name = f"req_{time.time_ns()}.json"
+    tmp = server / (name + ".tmp")
+    tmp.write_text(json.dumps(req))
+    tmp.rename(server / name)
+    if not wait_s:
+        return None
+    res, end = server / name.replace("req_", "res_", 1), time.time() + wait_s
+    while not res.exists():
+        if time.time() > end:
+            return {"ok": False, "error": f"no answer from the server in {wait_s:.0f} s"}
+        time.sleep(0.5)
+    return json.loads(res.read_text())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
     ap.add_argument("--memory", required=True, help="scene name of the memory (outputs/scene_graphs/<memory>.pkl)")
     ap.add_argument("--target", required=True, help="class looked for, e.g. vase")
-    ap.add_argument("--recordings", nargs="+", required=True, type=Path)
+    ap.add_argument("--recordings", nargs="*", default=[], type=Path)
+    ap.add_argument("--server", type=Path, help="request folder of a running covis_server.py")
+    ap.add_argument("--ingest_only", action="store_true", help="with --server: send, do not decide")
     ap.add_argument("--name", required=True, help="scene name of the update")
     ap.add_argument("--out_json", required=True, type=Path)
     ap.add_argument("--raw_root", default=os.environ.get("SEARCH_RAW_ROOT", str(REPO / "data" / "raw")))
@@ -83,24 +106,37 @@ def main() -> int:
     log = args.out_json.with_suffix(".log")
     log.parent.mkdir(parents=True, exist_ok=True)
     recs = [r for r in args.recordings if (r / "frames.csv").exists() and (r / "depth").is_dir()]
-    if not recs:
+    if not recs and not (args.server and not args.ingest_only):
         print("no recordings with depth")
         return 1
-    raw = Path(args.raw_root) / args.name
-    n, kept = build_dataset(recs, raw, min_move=0.05, min_turn=5.0, source="search recordings")
-    timing = {"dataset_s": round(time.time() - t0, 1), "frames": kept}
+    timing = {"frames": 0}
+    if recs:
+        raw = Path(args.raw_root) / args.name
+        n, kept = build_dataset(recs, raw, min_move=0.05, min_turn=5.0, source="search recordings")
+        timing.update(dataset_s=round(time.time() - t0, 1), frames=kept)
+
+        t = time.time()
+        if run([sys.executable, "scripts/run_static_scene_graph.py", "--config", args.config, "--scene_name", args.name,
+                "--source", str(raw), "--pose_only"], log):
+            print(f"pose_only failed; see {log}")
+            return 1
+        timing["pose_only_s"] = round(time.time() - t, 1)
 
     t = time.time()
-    if run([sys.executable, "scripts/run_static_scene_graph.py", "--config", args.config, "--scene_name", args.name,
-            "--source", str(raw), "--pose_only"], log):
-        print(f"pose_only failed; see {log}")
-        return 1
-    timing["pose_only_s"] = round(time.time() - t, 1)
-
-    t = time.time()
-    if run([sys.executable, "dynamic_updates/covis_gate/online/run_covis_live.py", "--config", args.config,
-            "--memory", args.memory, "--dataset_dir", f"data/processed/{args.name}", "--scene_name", args.name,
-            "--rate", "0"], log):
+    if args.server:
+        req = {"dataset_dir": f"data/processed/{args.name}" if recs else None}
+        if args.ingest_only:
+            ask_server(args.server, req, wait_s=0)
+            print(json.dumps({"sent": args.name, "timing": timing}))
+            return 0
+        ans = ask_server(args.server, {**req, "name": args.name})
+        if not ans.get("ok"):
+            print(f"change detection server: {ans.get('error')}")
+            return 1
+        timing["server"] = {k: ans.get(k) for k in ("push", "after_last_keyframe_s", "seconds")}
+    elif run([sys.executable, "dynamic_updates/covis_gate/online/run_covis_live.py", "--config", args.config,
+              "--memory", args.memory, "--dataset_dir", f"data/processed/{args.name}", "--scene_name", args.name,
+              "--rate", "0"], log):
         print(f"change detection failed; see {log}")
         return 1
     timing["change_detection_s"] = round(time.time() - t, 1)
