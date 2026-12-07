@@ -161,6 +161,7 @@ class Nav2:
         self.dir = SHARED / self.name
         self.dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "scripts" / "nav2_goal.py", SHARED / "nav2_goal.py")
+        shutil.copy(REPO / "scripts" / "nav2_escape_drive.py", SHARED / "nav2_escape_drive.py")
         import yaml
         cfg = yaml.safe_load(open(REPO / "ros2" / "scene_graph_nav" / "config" / "nav2_go2.yaml"))
         # gentler turns: the Go2 rolls when the turn rate jumps (it fell turning in place)
@@ -172,6 +173,16 @@ class Nav2:
         fp["max_angular_accel"] = 8.0
         vs = cfg["velocity_smoother"]["ros__parameters"]
         vs["max_accel"][2], vs["max_decel"][2] = 1.0, -1.0
+        # less corner cutting: RPP steers at a point lookahead_dist along the path, and with 0.6 m it cut
+        # the corner of the ottoman and stopped 0.14 m from it, where the planner cannot start (room_0)
+        fp["lookahead_dist"], fp["min_lookahead_dist"], fp["max_lookahead_dist"] = 0.4, 0.3, 0.6
+        # a slower cost fall-off keeps the planned path in the middle of the gaps
+        cfg["global_costmap"]["global_costmap"]["ros__parameters"]["inflation_layer"]["cost_scaling_factor"] = 3.0
+        # recoveries for a slow sim (~0.22x real time): the Go2 does not step below ~0.2 m/s (0.15 m/s backwards
+        # moved it 1 cm in 12 s, 0.3 m/s 0.57 m), so the default back-up at 0.05 m/s never moved it, and
+        # spin / back-up ran out of their 10 s; back-up first (it stood against furniture it faced)
+        (self.dir / "bt.xml").write_text(BT_XML)
+        cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = f"{C_SHARED}/{self.name}/bt.xml"
         # the map has unknown cells: plan only through known free space
         cfg["global_costmap"]["global_costmap"]["ros__parameters"]["track_unknown_space"] = True
         cfg["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"] = False
@@ -197,6 +208,7 @@ class Nav2:
 
     def start(self, map_yaml: str) -> bool:
         docker(NAV2_KILL)
+        os.environ["NAV2_MAP_YAML"] = map_yaml.replace(C_SHARED, str(SHARED), 1)   # for escape()
         log = self.dir / "nav2.log"
         # a clean PATH, as in evaluation/nav2/start_nav2.sh: the login shell puts conda's python first,
         # which has no numpy, and depth_to_cloud.py (#!/usr/bin/env python3) then dies at start, so
@@ -218,15 +230,92 @@ class Nav2:
         return False
 
     def load_map(self, map_yaml: str) -> int:
+        os.environ["NAV2_MAP_YAML"] = map_yaml.replace(C_SHARED, str(SHARED), 1)
         return docker(ROS + f"source {NAV2_WS}; timeout 30 ros2 service call /map_server/load_map "
                       f"nav2_msgs/srv/LoadMap \"{{map_url: '{map_yaml}'}}\"", timeout=60)
 
     def go(self, x: float, y: float, yaw: float, timeout: float = 240) -> int:
+        escape(os.environ.get("NAV2_MAP_YAML"))
         return docker(ROS + f"source {NAV2_WS}; /usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
                       f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60)
 
     def stop(self) -> None:
         docker(NAV2_KILL)
+
+
+def escape(map_yaml: str | None, too_close: float = 0.25, want: float = 0.32) -> bool:
+    """When the robot stands closer than too_close m to an obstacle of the Nav2 map, walk it straight
+    (no turn) to the nearest free cell with want m clearance. Nav2 cannot plan from a cell inside the
+    robot's inscribed radius (0.19 m) and its spin / back-up recoveries did not free the Go2 there."""
+    if not map_yaml or not Path(map_yaml).exists():
+        return False
+    from scipy import ndimage
+
+    from navigation.nav2_goal_pose import load_nav2_map
+    free, res, origin = load_nav2_map(map_yaml)
+    meta = dict(line.split(":", 1) for line in Path(map_yaml).read_text().splitlines() if ":" in line)
+    raw = (Path(map_yaml).parent / meta["image"].strip()).read_bytes().split(b"\n", 3)
+    w, h = (int(v) for v in raw[1].split())
+    occ = np.frombuffer(raw[3][: w * h], np.uint8).reshape(h, w)[::-1] < 50
+    clear = ndimage.distance_transform_edt(~occ) * res
+    x, y, _, _ = robot_pose()
+    r, c = int((y - origin[1]) / res), int((x - origin[0]) / res)
+    if not (0 <= r < h and 0 <= c < w) or clear[r, c] >= too_close:
+        return False
+    n = int(1.0 / res)
+    r0, c0 = max(r - n, 0), max(c - n, 0)
+    sub = free[r0:r + n + 1, c0:c + n + 1] & (clear[r0:r + n + 1, c0:c + n + 1] >= want)
+    rr, cc = np.nonzero(sub)
+    best = None
+    for i in np.argsort(np.hypot(rr + r0 - r, cc + c0 - c)):
+        tr, tc = rr[i] + r0, cc[i] + c0
+        k = max(abs(tr - r), abs(tc - c)) + 1        # the straight line there must not get any closer
+        line = clear[np.linspace(r, tr, k).round().astype(int), np.linspace(c, tc, k).round().astype(int)]
+        if line.min() >= clear[r, c] - 0.02:
+            best = (origin[0] + (tc + 0.5) * res, origin[1] + (tr + 0.5) * res)
+            break
+    if best is None:
+        print(f"   escape: {clear[r, c]:.2f} m from an obstacle and no straight way out")
+        return False
+    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {best[0]:.3f} {best[1]:.3f} 60", timeout=90)
+    nx, ny, _, _ = robot_pose()
+    print(f"   escape: {clear[r, c]:.2f} m from an obstacle at ({x:.2f}, {y:.2f}); walked to ({nx:.2f}, {ny:.2f}) "
+          f"(target {best[0]:.2f}, {best[1]:.2f}, exit {rc})")
+    return rc == 0
+
+
+# navigate_to_pose_w_replanning_and_recovery.xml of Nav2 Humble with time and speed for a slow sim
+BT_XML = """<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence name="ClearingActions">
+            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </Sequence>
+          <BackUp backup_dist="0.30" backup_speed="0.3" time_allowance="30"/>
+          <Spin spin_dist="1.57" time_allowance="30"/>
+          <Wait wait_duration="5"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>
+"""
 
 
 def write_plan(path: Path, robot, plan) -> None:

@@ -139,6 +139,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="map -> sim JSON (navigation/sim_alignment.py); default: map frame = sim frame")
     p.add_argument("--max_frames", type=int, default=16, help="Frames used, spread evenly over the directory")
     p.add_argument("--min_prob", type=float, default=0.5)
+    p.add_argument("--weak_prob", type=float, default=0.3,
+                   help="not found, but a frame scored the target this high: its place is still written as "
+                        "candidate_xyz, to look again from closer (a vase 3 m away scored 0.47 in room_0)")
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
@@ -188,7 +191,7 @@ def main() -> int:
         return 1
     class_text = models[1].embed_text(classes)
 
-    per_frame, report, hits, raw_frames, raw_hits = [], [], [], [], []
+    per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
         probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory)
@@ -200,6 +203,7 @@ def main() -> int:
             pose, depth = views[f.name]
             hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
             raw_hits += [(pose, depth, b) for p, b in zip(raw, boxes) if p >= args.min_prob]
+            weak_hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
@@ -222,6 +226,12 @@ def main() -> int:
             p_sim = localize(raw_hits, K)
             if p_sim is not None:
                 summary["candidate_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
+                summary["candidate_why"] = "name match, instance mismatch"
+        if not found and "candidate_xyz" not in summary and weak_hits:
+            p_sim = localize(weak_hits, K)
+            if p_sim is not None:
+                summary["candidate_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
+                summary["candidate_why"] = f"weak: {len(weak_hits)} detection(s) >= {args.weak_prob}"
     print(json.dumps(summary, indent=2))
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(summary, indent=2))

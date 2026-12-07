@@ -202,6 +202,7 @@ if [[ -n $NAV2 ]]; then
     NAV2_RUN=task_${ROOM}_$(date +%Y%m%d_%H%M%S)
     echo "== Nav2: map from the scene graph, starting the servers"
     python scripts/nav2_task_start.py "$NAV2_RUN" "$SG" "$SCENE_DIR" "$REPLICA" "${NAV2_GRID:-}" || { echo "Nav2 did not come up"; exit 1; }
+    export NAV2_MAP_YAML=$SHARED/${NAV2_RUN}_nav2/map.yaml   # Nav2.go walks the robot out first when it stands too close to something
     trap 'python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
 fi
 if [[ -n $DYNAMIC ]]; then
@@ -280,6 +281,7 @@ EOF
     set +e
     # the memory the run started from: it holds the target instance's embedding (an update may have removed it)
     python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG0" \
+        --max_frames "$([[ $SPIN == 0 ]] && echo 16 || echo "${SEARCH_LOOK_FRAMES:-32}")" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" > /dev/null
     VRC=$?
     set -e
@@ -530,7 +532,7 @@ import sys, numpy as np
 c = np.array(sys.argv[1:4], dtype=float)
 r = [np.array(x.split(','), dtype=float) for x in sys.argv[4:] if x]
 sys.exit(0 if any(np.linalg.norm(c[:2] - x[:2]) < 0.5 for x in r) else 1)" $CAND "${REJECTED[@]:-}"; then
-        echo "   name-only match at map $CAND: looking again from ${SEARCH_CONFIRM_DIST:-1.5} m"
+        echo "   possible \"$TARGET\" at map $CAND ($(python -c "import json,sys; print(json.load(open(sys.argv[1])).get('candidate_why', 'name match'))" "$SEEN_JSON")): looking again from ${SEARCH_CONFIRM_DIST:-1.5} m"
         GOAL_ARGS=(--goal_xyz $CAND)
         STOP_ARGS=(--stop_distance "${SEARCH_CONFIRM_DIST:-1.5}")
         RC2=0; walk_to || RC2=$?
