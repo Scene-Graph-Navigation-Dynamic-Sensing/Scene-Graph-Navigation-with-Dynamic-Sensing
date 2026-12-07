@@ -59,7 +59,9 @@ OBSERVE_DEFAULTS = {
     "obs_merge_overlap": 0.3,
     "obs_same_place_m": 0.08,
     "min_support_share": 0.0,          # an addition needs this share of its voxels on persistent new geometry (novelty.support_share)
-    "min_added_detections": 8,         # an addition must have been detected this often (the memory pipeline keeps objects seen 3 times)
+    "min_added_detections": 4,         # an addition must have been detected this often (the memory pipeline keeps objects seen 3
+                                       # times). Not more than a window has frames: at 8 with detect_window 6, an object seen in
+                                       # one window (room_0: the moved stool, 6 detections) was always left "tentative"
     "job_dir": "/dev/shm/covis_live",
 }
 
