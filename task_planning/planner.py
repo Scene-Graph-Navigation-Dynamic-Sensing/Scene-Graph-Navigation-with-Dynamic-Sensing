@@ -67,13 +67,17 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
 
 
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
-           temperature: float | None = None) -> tuple[str, str, str]:
+           temperature: float | None = None, allowed: dict | None = None) -> tuple[str, str, str]:
     """Asks Gemini which object or receptacle of `room_json` the command
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
     if not tools:   # else the model may answer with a get_clip_similarity call it cannot make
         user_prompt += "\n(get_clip_similarity is not available here: decide from the JSON alone.)"
+    if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise
+        user_prompt += ("\nThe target was NOT found at the places already searched: treat it as missing (rule 3). "
+                        "Answer with exactly one of these ids (id: class), the most likely place left:\n"
+                        + ", ".join(f"{k}: {c}" for k, c in sorted(allowed.items())))
     response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools, temperature=temperature)
     thought, target_id = parse_response(response, valid_ids)
     return thought, target_id, response
@@ -107,6 +111,9 @@ def plan(
         room_json = mark_searched(room_json, searched)
     # a node the robot cannot walk to (no stored centroid, e.g. floor_0) is no answer either
     valid_ids = {k for k in scene_graph.object_nodes if k not in set(searched) and node_centroids.get(k) is not None}
+    if searched:    # looking for a missing object: walls, windows, doors are no place to search
+        structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"}
+        valid_ids = {k for k in valid_ids if scene_graph.object_nodes[k].node_class.lower() not in structural} or valid_ids
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
@@ -127,7 +134,9 @@ def plan(
     asked = command
     for attempt in (1, 2):
         try:
-            thought, receptacle_id, response = ground(room_json, asked, gemini_client, valid_ids, tools=tools)
+            thought, receptacle_id, response = ground(
+                room_json, asked, gemini_client, valid_ids, tools=tools,
+                allowed={k: scene_graph.object_nodes[k].node_class for k in valid_ids} if searched else None)
             break
         except ValueError as e:
             bad = re.search(r"receptacle_id '([^']+)'", str(e))
