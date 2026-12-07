@@ -242,6 +242,22 @@ def localize(detections: list, K, mount=GO2_LEFT_CAMERA, max_range: float = 6.0)
     return np.median(np.array(pts), axis=0)
 
 
+def localize_clusters(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_CAMERA, max_range: float = 6.0):
+    """Like localize(), but the detections may be of different objects (a look-alike and the
+    target): their points grouped greedily within radius m on the floor plane. Returns
+    [(median point, detections in the group), ...], biggest group first."""
+    pts = [p for p in (localize([d], K, mount, max_range) for d in detections) if p is not None]
+    groups: list[list] = []
+    for p in pts:
+        for g in groups:
+            if np.hypot(*(np.median(g, axis=0)[:2] - p[:2])) < radius:
+                g.append(p)
+                break
+        else:
+            groups.append([p])
+    return sorted(((np.median(np.array(g), axis=0), len(g)) for g in groups), key=lambda t: -t[1])
+
+
 def next_place(centroids: dict, searched: Iterable[str], robot_xy, skip_classes: Iterable[str] = (),
                node_class: dict | None = None):
     """The nearest node not yet searched (floor-plane distance from the robot),

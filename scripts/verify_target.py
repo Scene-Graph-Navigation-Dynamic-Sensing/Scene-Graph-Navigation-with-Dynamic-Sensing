@@ -39,7 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, instance_match, localize, obstacle_points,
+from task_planning.object_search import (candidate_classes, instance_match, localize, localize_clusters, obstacle_points,
                                          target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
@@ -222,16 +222,25 @@ def main() -> int:
             p_sim = localize(hits, K)
             if p_sim is not None:
                 summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
-        elif memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
-            p_sim = localize(raw_hits, K)
-            if p_sim is not None:
-                summary["candidate_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
-                summary["candidate_why"] = "name match, instance mismatch"
-        if not found and "candidate_xyz" not in summary and weak_hits:
-            p_sim = localize(weak_hits, K)
-            if p_sim is not None:
-                summary["candidate_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
-                summary["candidate_why"] = f"weak: {len(weak_hits)} detection(s) >= {args.weak_prob}"
+        if not found:
+            # every place the target may be, best first: name matches that failed the instance check
+            # (min_frames frames), then weak detections; the search tries the first not yet rejected
+            # (in room_0 a rejected look-alike hid the real vase when only one was kept)
+            cands = []
+            if memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
+                cands += [(p, n, "name match, instance mismatch") for p, n in localize_clusters(raw_hits, K)]
+            cands += [(p, n, f"weak: {n} detection(s) >= {args.weak_prob}") for p, n in localize_clusters(weak_hits, K)]
+            seen = []
+            summary["candidates"] = []
+            for p_sim, n, why in cands:
+                if any(np.hypot(*(p_sim[:2] - q[:2])) < 0.5 for q in seen):
+                    continue
+                seen.append(p_sim)
+                summary["candidates"].append({"xyz": [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]],
+                                              "detections": n, "why": why})
+            if summary["candidates"]:
+                summary["candidate_xyz"] = summary["candidates"][0]["xyz"]
+                summary["candidate_why"] = summary["candidates"][0]["why"]
     print(json.dumps(summary, indent=2))
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(summary, indent=2))
