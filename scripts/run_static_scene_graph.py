@@ -326,6 +326,64 @@ def run_perception_and_semantic_decoding(cfg: dict, view_dataset, detector, novi
     return per_frame_detection_lists, frame_records
 
 
+def build_detector(det_cfg: dict):
+    """The detector of detection.backend. Also used by the change detection's detection windows
+    (dynamic_updates/covis_gate/warm_detect.py), so both see objects the same way."""
+    detector_kwargs = dict(
+        weights_path=det_cfg["weights"],
+        conf_thresh=det_cfg["conf_thresh"],
+        iou_thresh=det_cfg["iou_thresh"],
+        img_size=det_cfg["img_size"],
+        device=det_cfg["device"],
+        fix_channel_order=det_cfg.get("fix_channel_order", True),
+    )
+    if det_cfg.get("backend") == "panoptic":           # perception/detection/panoptic_detector.py
+        from perception.detection.panoptic_detector import from_config as panoptic_from_config
+        return panoptic_from_config(det_cfg)
+    if det_cfg.get("backend") == "yoloe_clean":        # perception/detection/yoloe_clean_detector.py
+        from perception.detection.yoloe_clean_detector import from_config as yoloe_clean_from_config
+        return yoloe_clean_from_config(det_cfg)
+    if det_cfg.get("use_tracking", True):
+        return TrackedYOLOEDetector(tracker=det_cfg.get("tracker", "botsort.yaml"),
+                                    mask_box_filter=det_cfg.get("mask_box_filter"),
+                                    tighten_box_to_mask=det_cfg.get("tighten_box_to_mask", False),
+                                    validation=det_cfg.get("validation"),
+                                    **detector_kwargs)
+    return YOLOESegDetector(**detector_kwargs)
+
+
+def build_naming(sem_cfg: dict, detector):
+    """(make_embedder(device), namer) for semantic_decoding.naming:
+      "yoloe"  objects are named from the YOLOE labels of the tracks that fed them (needs detection.backend
+               yoloe_clean), so only CLIP is loaded, on its own (semantic_decoding/clip_embedder.py: NOVIC's
+               checkpoint embedder without its decoder; identical embeddings): crops for fusion, text for name
+               similarity. namer is a YOLOETrackNamer over the detector's track evidence.
+      "novic"  NOVIC (CLIP + decoder) embeds the crops and decodes each object's averaged embedding into a noun;
+               namer is None.
+    Both embedders have embed_crops / embed_text / close."""
+    naming = sem_cfg.get("naming", "novic")
+    if naming not in ("yoloe", "novic"):
+        raise SystemExit(f"semantic_decoding.naming must be 'yoloe' or 'novic', got {naming!r}")
+    if naming == "yoloe":
+        if not hasattr(detector, "evidence"):
+            raise SystemExit("semantic_decoding.naming 'yoloe' needs detection.backend 'yoloe_clean'")
+        from perception.detection.yoloe_clean_detector import YOLOETrackNamer
+        from semantic_decoding.clip_embedder import CLIPEmbedder
+        namer = YOLOETrackNamer(detector.evidence, detector.names, detector.vocab_text,
+                                (sem_cfg.get("yoloe_naming") or {}).get("strategy", "quality_vote"))
+
+        def make_embedder(device):
+            return CLIPEmbedder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
+                                device=device, embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
+        return make_embedder, namer
+
+    def make_embedder(device):
+        return NOVICDecoder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
+                            gencfg=sem_cfg["gencfg"], guide_targets=sem_cfg["guide_targets"], device=device,
+                            embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
+    return make_embedder, None
+
+
 def load_everyday_names(cfg: dict) -> list[str] | None:
     path = cfg["label_mapper"].get("everyday_names_file")
     if not path:
@@ -702,58 +760,9 @@ def main():
             return voxel_box["vd"]
 
     # ─── Models: detection (+ tracking), NOVIC, fusion ───
-    det_cfg = cfg["detection"]
-    detector_kwargs = dict(
-        weights_path=det_cfg["weights"],
-        conf_thresh=det_cfg["conf_thresh"],
-        iou_thresh=det_cfg["iou_thresh"],
-        img_size=det_cfg["img_size"],
-        device=det_cfg["device"],
-        fix_channel_order=det_cfg.get("fix_channel_order", True),
-    )
-    if det_cfg.get("backend") == "panoptic":           # perception/detection/panoptic_detector.py
-        from perception.detection.panoptic_detector import from_config as panoptic_from_config
-        detector = panoptic_from_config(det_cfg)
-    elif det_cfg.get("backend") == "yoloe_clean":      # perception/detection/yoloe_clean_detector.py
-        from perception.detection.yoloe_clean_detector import from_config as yoloe_clean_from_config
-        detector = yoloe_clean_from_config(det_cfg)
-    elif det_cfg.get("use_tracking", True):
-        detector = TrackedYOLOEDetector(tracker=det_cfg.get("tracker", "botsort.yaml"),
-                                        mask_box_filter=det_cfg.get("mask_box_filter"),
-                                        tighten_box_to_mask=det_cfg.get("tighten_box_to_mask", False),
-                                        validation=det_cfg.get("validation"),
-                                        **detector_kwargs)
-    else:
-        detector = YOLOESegDetector(**detector_kwargs)
-
+    detector = build_detector(cfg["detection"])
     sem_cfg = cfg["semantic_decoding"]
-    # semantic_decoding.naming:
-    #   "yoloe"  objects are named from the YOLOE labels of the tracks that fed them (needs detection.backend
-    #            yoloe_clean), so only CLIP is loaded, on its own (semantic_decoding/clip_embedder.py: NOVIC's
-    #            checkpoint embedder without its decoder; identical embeddings): crops for fusion, text for name
-    #            similarity.
-    #   "novic"  NOVIC (CLIP + decoder) embeds the crops and decodes each object's averaged embedding into a noun.
-    # `novic_decoder` below is whichever of the two was loaded; both have embed_crops / embed_text / close.
-    naming = sem_cfg.get("naming", "novic")
-    if naming not in ("yoloe", "novic"):
-        raise SystemExit(f"semantic_decoding.naming must be 'yoloe' or 'novic', got {naming!r}")
-    namer = None
-    if naming == "yoloe":
-        if not hasattr(detector, "evidence"):
-            raise SystemExit("semantic_decoding.naming 'yoloe' needs detection.backend 'yoloe_clean'")
-        from perception.detection.yoloe_clean_detector import YOLOETrackNamer
-        from semantic_decoding.clip_embedder import CLIPEmbedder
-        namer = YOLOETrackNamer(detector.evidence, detector.names, detector.vocab_text,
-                                (sem_cfg.get("yoloe_naming") or {}).get("strategy", "quality_vote"))
-
-        def make_embedder(device):
-            return CLIPEmbedder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
-                                device=device, embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
-    else:
-        def make_embedder(device):
-            return NOVICDecoder(novic_dir=sem_cfg["novic_dir"], checkpoint_path=sem_cfg["novic_checkpoint"],
-                                gencfg=sem_cfg["gencfg"], guide_targets=sem_cfg["guide_targets"], device=device,
-                                embedding_batch_size=sem_cfg.get("embedding_batch_size", 8))
+    make_embedder, namer = build_naming(sem_cfg, detector)
     novic_decoder = make_embedder(sem_cfg["device"])
     decode_fn = namer or novic_decoder.decode_embeddings
 
