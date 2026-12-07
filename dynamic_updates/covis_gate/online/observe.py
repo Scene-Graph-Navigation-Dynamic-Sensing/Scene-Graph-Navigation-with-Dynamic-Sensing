@@ -49,6 +49,8 @@ OBSERVE_DEFAULTS = {
     "novel_voxel_m": 0.02,
     "novel_points_per_frame": 4000,
     "novel_frame_stride": 4,           # keyframes per novelty update (batch: every 4th)
+    "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
+                                       # ~11.5 GB of a 16 GB card on room_0, and YOLOE-26x + CLIP (~4.5 GB) did not fit beside it
     "observe_workers": 1,              # detection worker processes (each ~4 GB of GPU memory). 2 helps only with GPU to spare:
                                        # on a GPU another job kept at 100 % (2026-10-23) two workers made a window 2x slower
     "detect_window": 6,

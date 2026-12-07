@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -51,7 +52,8 @@ class Server:
             k, v = kv.split("=", 1)
             if k not in ccfg:
                 sys.exit(f"unknown setting {k}")
-            ccfg[k] = (v.lower() in ("1", "true", "yes", "on")) if isinstance(ccfg[k], bool) else type(ccfg[k])(v)
+            ccfg[k] = ((v.lower() in ("1", "true", "yes", "on")) if isinstance(ccfg[k], bool)
+                       else v if ccfg[k] is None else type(ccfg[k])(v))
         if not ccfg["observe"]:
             sys.exit("the server needs the detector (covis_update.observe)")
         self.ccfg = ccfg
@@ -73,8 +75,19 @@ class Server:
         wcfg = warm_detect.run_config(cfg, job_root / "viz")
         if ccfg["detect_min_name_score"] >= 0:
             wcfg["label_mapper"]["min_name_score"] = ccfg["detect_min_name_score"]
-        self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
-                                           {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"], "fast_voxel_map": True})
+        # the workers are spawned here: they see detect_gpu as their only GPU (cuda:0); this process keeps its own
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if ccfg.get("detect_gpu") is not None:
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(ccfg["detect_gpu"])
+        try:
+            self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
+                                               {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"],
+                                                "fast_voxel_map": True})
+        finally:
+            if visible is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = visible
         self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
         self.engine = OnlineCovis(self.model, ccfg, self.K)
         # source_dir None: the rgb of a window is written from the keyframe (names repeat across requests)
