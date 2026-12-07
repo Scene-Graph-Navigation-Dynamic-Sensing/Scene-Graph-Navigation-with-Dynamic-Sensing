@@ -87,7 +87,9 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
                "centroid": np.round(pts.mean(0), 3).tolist(), "novelty": round(novelty, 3),
                "best_memory": memory_objects[j]["class_id"], "cosine": round(float(cos[j]), 3),
                "geometric": round(float(geo[j]), 3), "score": round(float(score[j]), 3)}
-        if score_geo[j] >= dcfg["match_threshold"]:
+        # or: touching it (geo >= min_geometric) and looking just like it. room_0's stool, re-detected 0.26 m off
+        # (geo 0.21, cosine 0.885, score 0.68), was added as a second stool
+        if score_geo[j] >= dcfg["match_threshold"] or (score_geo[j] >= 0 and cos[j] >= dcfg.get("explain_cosine", 2.0)):
             row["decision"] = "explains"
             row["memory_id"] = memory_objects[j]["class_id"]
             explained_by.setdefault(j, []).append(u)

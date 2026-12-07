@@ -131,6 +131,7 @@ DEFAULT_CFG = {
     "novelty_distance_m": 0.05,
     "min_novelty": 0.4,
     "shape_distance_m": 0.05,
+    "explain_cosine": 0.85,        # a new object touching a memory object (geo >= min_geometric) this alike explains it
     "delta": 0.75,
     "near_margin_m": 0.5,          # ... and a near one (covis_server near) only to a new object this close to its old box
     "delta_weak": 0.8,             # a weak (uncommitted, barely covered) memory object needs this to be matched as moved

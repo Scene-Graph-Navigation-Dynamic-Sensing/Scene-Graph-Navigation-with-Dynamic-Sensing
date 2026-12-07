@@ -164,7 +164,14 @@ class Server:
         weak = [n for n, c in enumerate(m.names) if eng.coverage[n] < self.ccfg["weak_max_coverage"]
                 and eng.committed.get(c, {}).get("label") != "present"]
         near = [n for n in range(len(m.names)) if n not in weak and eng.coverage[n] < self.ccfg["near_max_coverage"]]
-        assoc = man.associate(list(eng.labels), self.ccfg, weak=weak, near=near) if man.observed else None
+        labels = list(eng.labels)
+        # a removal needs P well under the absent line: room_0's sofa_4 (static) flipped absent / present four
+        # times and ended "absent" at P 0.15; the objects really gone ended at P 0.0003
+        for n, c in enumerate(m.names):
+            if labels[n] == "absent" and eng.sol["P"][n] > self.ccfg["remove_max_p"]:
+                labels[n] = "deferred"
+        eng.labels[:] = labels
+        assoc = man.associate(labels, self.ccfg, weak=weak, near=near) if man.observed else None
         final = UG.decisions(m, eng.labels, assoc)
         self.publisher.request(final, assoc)
         self.publisher.wait()
@@ -196,6 +203,8 @@ class Server:
             # what each detected object was taken for: explains <memory id> / moved / added / tentative / ignored /
             # in the memory map already, with the scores behind it
             "associations": [{k: v for k, v in r.items() if k != "index"} for r in assoc["rows"]] if assoc else [],
+            # memory object x new object scores of the moved matching (decide.associate), best first
+            "pair_scores": sorted(assoc["pair_scores"], key=lambda r: -r["s"])[:40] if assoc else [],
             "observed_objects": [{"uid": o.uid, "name": o.raw.get("class_name"), "detections": o.n_det,
                                   "centroid": np.round(o.pts.mean(0), 3).tolist()} for o in man.observed],
             "settings": self.ccfg,

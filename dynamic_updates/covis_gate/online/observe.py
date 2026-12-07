@@ -52,6 +52,7 @@ OBSERVE_DEFAULTS = {
     "part_margin_m": 0.05,             # an added object centred in a bigger added/moved one's box (+ this) is its part; < 0: off
     "weak_max_coverage": 0.3,          # an uncommitted memory object judged from less than this share of its voxels may be
                                        # matched as moved (decide.associate weak), at s >= delta_weak
+    "remove_max_p": 0.05,              # the final removal needs P below this (the absent line is 0.2)
     "near_max_coverage": 0.5,          # a present memory object judged from less than this share may be matched as moved to a
                                        # new object beside it (decide.associate near, near_margin_m)
     "rename_detections": True,         # rename window objects over a closed list (covis_server.rename_vocab): YOLOE's open
