@@ -137,7 +137,7 @@ class WarmPipeline:
             with lock:
                 if "vd" not in box:
                     t = time.time()
-                    box["vd"] = RS.restore_view_dataset(job.result())
+                    box["vd"] = RS.restore_view_dataset(job.result(), colours=False)   # colours after streaming
                     box["restore_s"] = round(time.time() - t, 2)
             return box["vd"]
 
@@ -167,6 +167,11 @@ class WarmPipeline:
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):
             stream.run()
         view_dataset = voxel_map()
+        t = time.time()
+        from object_fusion.view_dataset import restore_colours
+
+        restore_colours(view_dataset)
+        box["colours_s"] = round(time.time() - t, 2)
         with timer.stage("6_instance_fusion_finalize"):
             objects, _ = fusion.finalize(obj_min_detections=fcfg["obj_min_detections"])
         import os
@@ -191,7 +196,8 @@ class WarmPipeline:
         timer.save(dataset_dir / "stage_timings.json")
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
                 "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()},
-                "voxel_map_s": {"job_done_at": box.get("job_s"), "restore": box.get("restore_s")}}
+                "voxel_map_s": {"job_done_at": box.get("job_s"), "restore": box.get("restore_s"),
+                                "colours": box.get("colours_s")}}
 
     def _rename(self, objects: list):
         """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is

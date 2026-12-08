@@ -170,9 +170,20 @@ def load_view_dataset_for_transfer(workers: int = 1, **kwargs):
     return vd
 
 
-def restore_view_dataset(vd):
-    keys, values = vd.__dict__.pop("_packed_colours")
-    vd.indexes_colors_mapping_dict = dict(zip(keys.tolist(), values))
+def restore_view_dataset(vd, colours: bool = True):
+    """Undo load_view_dataset_for_transfer(). colours=False keeps the colour map packed (indexes_colors_mapping_dict
+    stays empty) until restore_colours(): streaming fusion does not read it, and building the 1 M-entry dict while
+    the detection and embedding threads run took 7.9 s for the GIL instead of 0.4 s (covis window, 30 frames)."""
+    if colours:
+        restore_colours(vd)
+    return vd
+
+
+def restore_colours(vd):
+    packed = vd.__dict__.pop("_packed_colours", None)
+    if packed is not None:
+        keys, values = packed
+        vd.indexes_colors_mapping_dict = dict(zip(keys.tolist(), values))
     return vd
 
 
