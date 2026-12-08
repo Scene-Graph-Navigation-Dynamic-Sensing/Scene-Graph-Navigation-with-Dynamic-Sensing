@@ -59,6 +59,8 @@ OBSERVE_DEFAULTS = {
                                        # vocabulary named room_0's vase "armadillo", the moved chair "pillow"
     "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
                                        # ~11.5 GB of a 16 GB card on room_0, and YOLOE-26x + CLIP (~4.5 GB) did not fit beside it
+    "embed_gpu": None,                 # GPU (physical index) for the workers' CLIP crop embedder; None: detect_gpu. On one
+                                       # GPU, CLIP's batches slowed YOLOE from 112 to 395 ms a frame (dyn6 replay, 2026-12-09)
     "observe_workers": 1,              # detection worker processes (each ~4 GB of GPU memory). 2 helps only with GPU to spare:
                                        # on a GPU another job kept at 100 % (2026-10-23) two workers made a window 2x slower
     "detect_window": 6,

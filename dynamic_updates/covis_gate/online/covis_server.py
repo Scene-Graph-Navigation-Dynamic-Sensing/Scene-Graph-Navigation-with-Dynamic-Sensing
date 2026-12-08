@@ -97,6 +97,10 @@ class Server:
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         if ccfg.get("detect_gpu") is not None:
             os.environ["CUDA_VISIBLE_DEVICES"] = str(ccfg["detect_gpu"])
+            if ccfg.get("embed_gpu") is not None and ccfg["embed_gpu"] != ccfg["detect_gpu"]:
+                # the workers see both: YOLOE on cuda:0 (detect_gpu), CLIP on cuda:1 (embed_gpu)
+                os.environ["CUDA_VISIBLE_DEVICES"] = f"{ccfg['detect_gpu']},{ccfg['embed_gpu']}"
+                wcfg["semantic_decoding"]["device"] = "cuda:1"
         try:
             self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
                                                {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"],

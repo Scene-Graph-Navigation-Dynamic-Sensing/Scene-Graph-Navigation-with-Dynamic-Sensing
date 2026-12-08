@@ -176,7 +176,8 @@ def _init_selective(cfg: dict, log_path: str, policy: dict):
             import torch
 
             pipe.detector.track = _on_stream(pipe.detector.track, torch.cuda.Stream())
-            pipe.novic.embed_crops = _on_stream(pipe.novic.embed_crops, torch.cuda.Stream())
+            pipe.novic.embed_crops = _on_stream(pipe.novic.embed_crops,
+                                                torch.cuda.Stream(device=torch.device(getattr(pipe.novic, "device", "cuda"))))
 
 
 def _on_stream(fn, stream):
