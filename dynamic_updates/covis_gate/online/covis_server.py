@@ -115,6 +115,7 @@ class Server:
         self.publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory)
         self.next_idx, self.last_idx, self.batches = 0, 0, 0
         self.n_timings = 0
+        self.n_log = 0             # detection-job log entries reported by earlier places
 
     def push(self, dataset_dir: Path) -> dict:
         t = time.perf_counter()
@@ -173,9 +174,19 @@ class Server:
         eng.labels[:] = labels
         assoc = man.associate(labels, self.ccfg, weak=weak, near=near) if man.observed else None
         final = UG.decisions(m, eng.labels, assoc)
+        t_assoc = time.perf_counter()
+        n_hist = len(self.publisher.history)
+        busy = self.publisher.running is not None        # a build from an earlier request still running
         self.publisher.request(final, assoc)
         self.publisher.wait()
+        t_built = time.perf_counter()
         saved = self.publisher.save(name, m.sg_dir)
+        t_saved = time.perf_counter()
+        builds = self.publisher.history[n_hist:]
+        graph_timing = {"associate_s": round(t_assoc - t_up, 2), "build_wait_s": round(t_built - t_assoc, 2),
+                        "earlier_build_running": busy, "builds": builds,
+                        "save_s": round(t_saved - t_built, 2), "save_split_s": saved.get("seconds")}
+        logger.info(f"[graph {name}] {graph_timing}")
         man.windows_used = 0                       # the next place gets its own detection windows
         timings = eng.timings[self.n_timings:]
         self.n_timings = len(eng.timings)
@@ -199,6 +210,9 @@ class Server:
                       "added": [o["class_id"] for o in saved["added"]], "deferred": [c for c, l in final.items() if l == "deferred"],
                       "saved": saved["saved"]},
             "update": {"jobs_wait_s": round(jobs_wait_s, 2), "graph_wait_s": round(time.perf_counter() - t_up, 2),
+                       "graph": graph_timing,
+                       # detection jobs of this place; "t" = seconds since the server started, last keyframe at t_last_keyframe
+                       "t_last_keyframe": round(t_fin - eng.t_start, 2), "jobs": man.log[self.n_log:],
                        "after_last_keyframe_s": round(time.perf_counter() - t_fin, 2)},
             # what each detected object was taken for: explains <memory id> / moved / added / tentative / ignored /
             # in the memory map already, with the scores behind it
@@ -212,6 +226,7 @@ class Server:
         out = REPO_ROOT / "outputs" / "covis_live" / name
         out.mkdir(parents=True, exist_ok=True)
         (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        self.n_log = len(man.log)
         for c, l in final.items():
             if l != "present":
                 logger.info(f"[final {name}] {c}: {l}")

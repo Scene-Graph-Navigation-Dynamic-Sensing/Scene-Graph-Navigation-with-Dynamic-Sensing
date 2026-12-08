@@ -61,7 +61,9 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
     for o, r in zip(added, added_rows):
         r["added_as"] = o["class_id"]
     new_objects += added
+    t_map = time.perf_counter()
     vd = targeted.ChangedMap(model.map, gone_idx, new_colours)
+    t_graph = time.perf_counter()
     if removed or moved or added or seen_again(model.scene["scene_graph"], final):  # a stale object seen again is placed again
         graph, orphans = update_scene_graph(model.scene["scene_graph"], removed + list(moved), new_objects, vd, cfg,
                                             status=final)
@@ -69,21 +71,27 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
         graph, orphans = copy.deepcopy(model.scene["scene_graph"]), []
     return {"graph": graph, "objects": new_objects, "vd": vd, "removed": removed, "moved": moved, "added": added,
             "orphans": orphans, "deferred": [c for c, l in final.items() if l == "deferred"],
-            "seconds": round(time.perf_counter() - t, 2)}
+            "seconds": round(time.perf_counter() - t, 2),
+            "seconds_split": {"objects": round(t_map - t, 2), "map": round(t_graph - t_map, 2),
+                              "graph": round(time.perf_counter() - t_graph, 2)}}
 
 
 def save_built(built: dict, scene_name: str, sg_dir) -> dict:
     """Write the updated scene graph (pkl + json); returns what learning needs from it."""
     from scene_graph.storage.serializer import save_scene_graph, scene_graph_to_relations
 
+    t = time.perf_counter()
     graph = built["graph"]
     new_parent = {r["child"]: r["parent"] for r in scene_graph_to_relations(graph) if r["relation"] in ("on", "inside")}
     objects = built["objects"]
     for o in objects:
         o.pop("mask", None)
     emb = {o["class_id"]: np.asarray(o["semantic_embedding"], np.float32) for o in objects if "semantic_embedding" in o}
+    t_write = time.perf_counter()
     pkl, js = save_scene_graph(sg_dir, scene_name, graph, objects, emb, view_dataset=built["vd"])
+    t_end = time.perf_counter()
     return {"new_parent": new_parent, "saved": [str(pkl), str(js)],
+            "seconds": {"prepare": round(t_write - t, 2), "write": round(t_end - t_write, 2)},
             "inferred_removed": list(getattr(graph, "inferred_removed", ())),
             "added": [{"class_id": o["class_id"], "class_name": o["class_name"], "voxels": len(o["indexes"]),
                        "novic_label": o.get("novic_label")} for o in built["added"]],
@@ -194,7 +202,7 @@ def _graph_build(final: dict, rows: list, moved: dict, observed: list) -> dict:
     _G["built"] = built
     return {"removed": built["removed"], "moved": {c: r["centroid"] for c, r in built["moved"].items()},
             "added": [o["class_id"] for o in built["added"]], "deferred": built["deferred"], "seconds": built["seconds"],
-            "orphans": built["orphans"]}
+            "seconds_split": built["seconds_split"], "orphans": built["orphans"]}
 
 
 def _graph_save(scene_name: str, sg_dir: str) -> dict:
@@ -241,7 +249,7 @@ class GraphWorker:
             try:
                 res = fut.result()
                 self.built_signature = sig
-                self.history.append({**{k: res[k] for k in ("removed", "moved", "added", "seconds")},
+                self.history.append({**{k: res[k] for k in ("removed", "moved", "added", "seconds", "seconds_split")},
                                      "latency_s": round(time.perf_counter() - t_sub, 2),
                                      "t_since_start": round(time.perf_counter() - self.t0, 2)})
             except Exception:  # noqa: BLE001 -- a preview that failed must not stop the session
