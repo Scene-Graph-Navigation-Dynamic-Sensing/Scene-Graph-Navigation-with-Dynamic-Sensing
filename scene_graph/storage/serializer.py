@@ -189,17 +189,13 @@ def save_scene_graph(
     voxel_map = build_voxel_map_snapshot(view_dataset) if view_dataset is not None else None
 
     pkl_path = out_dir / f"{scene_name}.pkl"
-    with open(pkl_path, "wb") as f:
-        pickle.dump(
-            {
-                "scene_graph": scene_graph,
-                "instance_objects": instance_objects,
-                "node_embeddings": node_embeddings,
-                "node_centroids": node_centroids,
-                "voxel_map": voxel_map,
-            },
-            f,
-        )
+    write_scene_payload(pkl_path, {
+        "scene_graph": scene_graph,
+        "instance_objects": instance_objects,
+        "node_embeddings": node_embeddings,
+        "node_centroids": node_centroids,
+        "voxel_map": voxel_map,
+    })
 
     tree = scene_graph_to_tree(scene_graph, node_embeddings, node_centroids, node_naming_info(instance_objects))
     json_path = out_dir / f"{scene_name}.json"
@@ -209,9 +205,43 @@ def save_scene_graph(
     return pkl_path, json_path
 
 
+def pack_voxel_map(voxel_map: dict | None) -> dict | None:
+    """The voxel map as it is pickled: the voxel -> colour dict as two arrays. A room has millions of voxels, each
+    colour its own small numpy array: pickled as a dict that was 312 MB and 34 s to write, 13 s to read (room_0,
+    6.6 M voxels); as two arrays it is a fraction of the size and well under a second."""
+    if voxel_map is None or "indexes_colors_mapping_dict" not in voxel_map:
+        return voxel_map
+    d = voxel_map["indexes_colors_mapping_dict"]
+    packed = {k: v for k, v in voxel_map.items() if k != "indexes_colors_mapping_dict"}
+    packed["voxel_indexes"] = np.fromiter(d.keys(), dtype=np.int64, count=len(d))
+    packed["voxel_colors"] = (np.asarray(list(d.values()), dtype=np.float32).reshape(-1, 3) if d
+                              else np.zeros((0, 3), np.float32))
+    return packed
+
+
+def unpack_voxel_map(voxel_map: dict | None) -> dict | None:
+    """Inverse of pack_voxel_map: the voxel -> colour dict back (a colour is a row of the colour array, as the
+    fusion stores it). A pickle written before packing is returned as it is."""
+    if voxel_map is None or "voxel_indexes" not in voxel_map:
+        return voxel_map
+    out = {k: v for k, v in voxel_map.items() if k not in ("voxel_indexes", "voxel_colors")}
+    out["indexes_colors_mapping_dict"] = dict(zip(voxel_map["voxel_indexes"].tolist(), voxel_map["voxel_colors"]))
+    return out
+
+
+def write_scene_payload(pkl_path: Path, payload: dict) -> None:
+    """Pickle a scene-graph payload (as load_scene_graph returns it), with the voxel map packed."""
+    payload = dict(payload)
+    payload["voxel_map"] = pack_voxel_map(payload.get("voxel_map"))
+    with open(pkl_path, "wb") as f:
+        pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+
+
 def load_scene_graph(pkl_path: Path) -> dict:
     with open(pkl_path, "rb") as f:
         payload = pickle.load(f)
+    if payload.get("voxel_map") is not None:
+        payload["voxel_map"] = unpack_voxel_map(payload["voxel_map"])
     # Pickles saved before navigation/ was added have no "voxel_map" key --
     # tolerate that instead of a KeyError so existing callers (task_planning)
     # that never touch it are unaffected; navigation/planner.py surfaces a

@@ -23,7 +23,6 @@ calls this when the target was found away from its remembered place.
 from __future__ import annotations
 
 import json
-import pickle
 import sys
 import time
 from pathlib import Path
@@ -34,13 +33,14 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from navigation.voxel_map import PersistedVoxelMap  # noqa: E402
 from scene_graph.builder.relation_updates import shift_objects  # noqa: E402
+from scene_graph.storage.serializer import load_scene_graph, write_scene_payload  # noqa: E402
 
 
 def main() -> int:
     src, dst, target, node, xyz = sys.argv[1:6]
     original = sys.argv[6] if len(sys.argv) > 6 else None
     xyz = np.array([float(v) for v in xyz.split()], dtype=float)
-    d = pickle.load(open(src, "rb"))
+    d = load_scene_graph(Path(src))
     sg = d["scene_graph"]
     nodes = sg.object_nodes
     cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
@@ -50,7 +50,7 @@ def main() -> int:
     near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
     known = cands
     if original:
-        o = pickle.load(open(original, "rb"))["scene_graph"].object_nodes
+        o = load_scene_graph(Path(original))["scene_graph"].object_nodes
         known = [c for c in cands if c in o] or cands
     k = node if node in cands else min(known, key=near)
     dropped = [c for c in cands if c != k and c not in known and near(c) < 0.5]
@@ -92,7 +92,7 @@ def main() -> int:
     note.append({"node": k, "from": [round(float(v), 3) for v in old], "to": [round(float(v), 3) for v in xyz],
                  "voxels_moved": bool(shifted), "parent": root.node_id, "duplicates_dropped": dropped,
                  "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
-    pickle.dump(d, open(dst, "wb"))
+    write_scene_payload(Path(dst), d)
     json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
     print(f"memory from {Path(src).name}: {k} moved {note[-1]['from']} -> {note[-1]['to']} (voxels {'moved' if shifted else 'not moved'}, "
           f"on {root.node_id}); saved {dst}")

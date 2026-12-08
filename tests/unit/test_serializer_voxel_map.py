@@ -39,3 +39,36 @@ def test_load_scene_graph_roundtrips_voxel_map(tmp_path):
 
     data = load_scene_graph(pkl_path)
     assert data["voxel_map"] == voxel_map
+
+
+def test_packed_voxel_map_roundtrips(tmp_path):
+    import numpy as np
+
+    from scene_graph.storage.serializer import write_scene_payload
+
+    colours = {3: np.array([0.1, 0.2, 0.3], np.float32), 9: np.array([1.0, 0.5, 0.0], np.float32)}
+    voxel_map = {"resolution": 0.05, "bounds": (0, 1, 0, 1, 0, 1), "indexes_colors_mapping_dict": colours}
+    pkl_path = tmp_path / "packed.pkl"
+    write_scene_payload(pkl_path, {"scene_graph": None, "instance_objects": [], "node_embeddings": {},
+                                   "node_centroids": {}, "voxel_map": voxel_map})
+
+    with open(pkl_path, "rb") as f:
+        raw = pickle.load(f)
+    assert "indexes_colors_mapping_dict" not in raw["voxel_map"]          # stored as two arrays
+    assert raw["voxel_map"]["voxel_indexes"].tolist() == [3, 9]
+
+    vm = load_scene_graph(pkl_path)["voxel_map"]
+    assert vm["resolution"] == 0.05 and vm["bounds"] == (0, 1, 0, 1, 0, 1)
+    assert sorted(vm["indexes_colors_mapping_dict"]) == [3, 9]
+    for k, c in colours.items():
+        assert np.allclose(vm["indexes_colors_mapping_dict"][k], c)
+
+
+def test_packed_empty_voxel_map(tmp_path):
+    from scene_graph.storage.serializer import write_scene_payload
+
+    pkl_path = tmp_path / "empty.pkl"
+    write_scene_payload(pkl_path, {"scene_graph": None, "instance_objects": [], "node_embeddings": {},
+                                   "node_centroids": {}, "voxel_map": {"resolution": 0.05, "bounds": (0, 1, 0, 1, 0, 1),
+                                                                       "indexes_colors_mapping_dict": {}}})
+    assert load_scene_graph(pkl_path)["voxel_map"]["indexes_colors_mapping_dict"] == {}
