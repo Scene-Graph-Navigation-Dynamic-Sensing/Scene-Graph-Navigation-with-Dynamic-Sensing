@@ -33,6 +33,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +57,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--recorder_dir", default=None,
                    help="Fallback start_xyz source: uses the last captured frame's pose "
                         "if --start_xyz isn't given (see navigation/start_position.py)")
+    p.add_argument("--occ_threshold", type=int, default=None,
+                   help="Override navigation.occ_threshold (map points per cell for 'occupied')")
+    p.add_argument("--occ_avoid_radius", type=float, default=None,
+                   help="Override navigation.occ_avoid_radius (m of inflation around occupied cells)")
+    p.add_argument("--extra_obstacles", nargs="*", default=[],
+                   help=".npy files of (N, 3) obstacle points in the map frame, seen after mapping "
+                        "(scripts/verify_target.py --obstacles_out)")
     p.add_argument("--config", default="configs/pipeline.yaml")
     p.add_argument("--output_dir", default=None, help="Default: outputs/navigation_plans/")
     p.add_argument("--no_visualize", action="store_true", help="Skip writing navigation_vis.jpg")
@@ -71,6 +79,14 @@ def main() -> int:
         config_path = REPO_ROOT / config_path
     cfg = yaml.safe_load(config_path.read_text())
     nav_cfg = cfg.get("navigation", {})
+    if args.occ_threshold is not None:
+        nav_cfg["occ_threshold"] = args.occ_threshold
+    if args.occ_avoid_radius is not None:
+        nav_cfg["occ_avoid_radius"] = args.occ_avoid_radius
+    extra = [np.load(f) for f in args.extra_obstacles if Path(f).exists()]
+    extra = np.concatenate(extra) if extra else None
+    if extra is not None:
+        logger.info(f"{len(extra)} extra obstacle points from {len(args.extra_obstacles)} file(s)")
 
     room = None
     receptacle_id = None
@@ -105,6 +121,7 @@ def main() -> int:
             receptacle_id=receptacle_id,
             visualize=not args.no_visualize,
             output_dir=out_dir,
+            extra_points=extra,
         )
     except VoxelMapNotPersistedError as exc:
         logger.error(str(exc))

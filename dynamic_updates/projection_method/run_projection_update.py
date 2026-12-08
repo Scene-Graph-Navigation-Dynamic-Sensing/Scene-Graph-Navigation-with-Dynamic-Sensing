@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import logging
 import multiprocessing
@@ -316,8 +317,11 @@ def memory_stable_voxels(memory_dir: Path, mem_pts: np.ndarray, mem_cols: np.nda
     they confirm are the ones a new video can be judged against. Cached in
     <memory_dir>/projection_self_test.npz (keyed by the map size and settings)."""
     keys = ("abs_tol_m", "rel_tol", "colour_thresh", "min_votes", "stable_confirm_share")
-    tag = json.dumps({"voxels": len(mem_pts), **{k: ucfg[k] for k in keys}}, sort_keys=True)
-    cache = memory_dir / "projection_self_test.npz"
+    # keyed by the points too: a written-back memory (scripts/memory_write_back.py) has the same frames and
+    # voxel count but an object's voxels elsewhere, and its own cache file next to the first memory's
+    tag = json.dumps({"voxels": len(mem_pts), "sum": round(float(np.asarray(mem_pts, np.float64).sum()), 2),
+                      **{k: ucfg[k] for k in keys}}, sort_keys=True)
+    cache = memory_dir / f"projection_self_test_{hashlib.md5(tag.encode()).hexdigest()[:10]}.npz"
     if cache.exists():
         c = np.load(cache)
         if str(c["tag"]) == tag:

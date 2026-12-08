@@ -103,6 +103,7 @@ class NovelGeometry:
             seen = [(idx, int(torch.isin(cells, ids).sum())) for idx, cells in frames]
             best = max(seen, key=lambda s: s[1])
             out.append({"voxels": int(m.sum()), "centroid": np.round(pts[m].mean(0), 3).tolist(), "best_frame": best[0],
-                        "frames_seeing": int(sum(1 for _, k in seen if k > 0)), "cells": flat[m]})
+                        "frames_seeing": int(sum(1 for _, k in seen if k > 0)), "cells": flat[m],
+                        "seeing": [(i, k) for i, k in seen if k > 0]})
         out.sort(key=lambda r: -r["voxels"])
         return out

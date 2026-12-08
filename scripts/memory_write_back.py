@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+memory_write_back.py — Put a found object at its new place in a scene-graph memory.
+==================================================================================
+    python scripts/memory_write_back.py SRC DST TARGET NODE "X Y Z" [ORIGINAL]
+
+SRC: the memory to update (the last change-detection output of the search, or
+the memory it started from); DST: where the updated memory goes
+(outputs/scene_graphs/<scene>_latest.pkl, the next search starts from it).
+TARGET: the class searched for; NODE: its node id, or "" for the nearest node of
+that class. X Y Z: where the search saw it (map frame = memory frame). ORIGINAL:
+the memory the search started from; when given, the node kept is one it had (the
+change detection may already have added the found object as a new node: that
+duplicate, within 0.5 m of X Y Z, is dropped).
+
+Not only the node's centroid moves: its voxels (and their colours) are shifted
+to the new place, it is re-parented onto the floor (the sim's object mover puts
+objects on the floor only) and its next-to edges are dropped. So the change
+detection, which works on the voxels, compares the next video against where the
+object now is, not where it was first mapped. scripts/sim_go_to.sh --dynamic
+calls this when the target was found away from its remembered place.
+"""
+from __future__ import annotations
+
+import json
+import pickle
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from navigation.voxel_map import PersistedVoxelMap  # noqa: E402
+from scene_graph.builder.relation_updates import shift_objects  # noqa: E402
+
+
+def main() -> int:
+    src, dst, target, node, xyz = sys.argv[1:6]
+    original = sys.argv[6] if len(sys.argv) > 6 else None
+    xyz = np.array([float(v) for v in xyz.split()], dtype=float)
+    d = pickle.load(open(src, "rb"))
+    sg = d["scene_graph"]
+    nodes = sg.object_nodes
+    cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
+    if not cands:
+        print(f"no {target} node in {src}; memory not updated")
+        return 1
+    near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
+    known = cands
+    if original:
+        o = pickle.load(open(original, "rb"))["scene_graph"].object_nodes
+        known = [c for c in cands if c in o] or cands
+    k = node if node in cands else min(known, key=near)
+    dropped = [c for c in cands if c != k and c not in known and near(c) < 0.5]
+    for c in dropped:       # the change detection's new node for the same object
+        n = nodes[c]
+        if n.parent is not None:
+            n.parent.children.pop(c, None)
+        nodes.pop(c, None)
+        d["node_centroids"].pop(c, None)
+        (d.get("node_embeddings") or {}).pop(c, None)
+        d["instance_objects"] = [x for x in d["instance_objects"] if x["class_id"] != c]
+    old = np.asarray(d["node_centroids"][k], dtype=float)
+
+    # voxels: shifted by (new place - their centroid), so the object keeps its shape
+    vmap = PersistedVoxelMap.from_dict(d["voxel_map"])          # shares the colour dict with d: edited in place
+    obj = next((o for o in d["instance_objects"] if o["class_id"] == k), None)
+    shifted = []
+    if obj is not None and len(obj["indexes"]):
+        res = float(vmap.resolution)
+        centre = (vmap.index_to_point(np.asarray(obj["indexes"], dtype=np.int64)) + res / 2).mean(0)
+        shifted = shift_objects(d["instance_objects"], {k: k}, {k: xyz - centre}, vmap)
+        d["voxel_map"]["indexes_colors_mapping_dict"] = vmap.indexes_colors_mapping_dict
+
+    # tree: onto the floor (root); next-to edges no longer hold
+    n, root = nodes[k], sg.root
+    if n.parent is not None and n.parent is not root:
+        n.parent.children.pop(k, None)
+        root.children[k] = n
+        n.parent = root
+        n.parent_relation = "on" if n.parent_relation not in ("on",) else n.parent_relation
+    if getattr(sg, "next_to", None):
+        sg.next_to = [e for e in sg.next_to if k not in (e.get("a"), e.get("b"))]
+
+    d["node_centroids"][k] = [float(v) for v in xyz]     # plain floats: the task plan is written as JSON
+    note = d.setdefault("memory_updates", [])
+    old_notes = Path(dst.replace(".pkl", "_updates.json"))
+    if not note and old_notes.exists():     # a change-detection output does not carry the history: from the last save
+        note.extend(json.loads(old_notes.read_text()))
+    note.append({"node": k, "from": [round(float(v), 3) for v in old], "to": [round(float(v), 3) for v in xyz],
+                 "voxels_moved": bool(shifted), "parent": root.node_id, "duplicates_dropped": dropped,
+                 "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
+    pickle.dump(d, open(dst, "wb"))
+    json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
+    print(f"memory from {Path(src).name}: {k} moved {note[-1]['from']} -> {note[-1]['to']} (voxels {'moved' if shifted else 'not moved'}, "
+          f"on {root.node_id}); saved {dst}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

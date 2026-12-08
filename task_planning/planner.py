@@ -14,6 +14,7 @@ from pathlib import Path
 from scene_graph.storage.serializer import load_scene_graph
 from task_planning.clip_tool import make_clip_similarity_tool
 from task_planning.gemini_client import GeminiClient
+from task_planning.object_search import mark_searched
 from task_planning.prompts import SYSTEM_PROMPT, USER_TEMPLATE
 from task_planning.scene_memory import build_room_json
 
@@ -66,13 +67,17 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
 
 
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
-           temperature: float | None = None) -> tuple[str, str, str]:
+           temperature: float | None = None, allowed: dict | None = None) -> tuple[str, str, str]:
     """Asks Gemini which object or receptacle of `room_json` the command
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
     if not tools:   # else the model may answer with a get_clip_similarity call it cannot make
         user_prompt += "\n(get_clip_similarity is not available here: decide from the JSON alone.)"
+    if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise
+        user_prompt += ("\nThe target was NOT found at the places already searched: treat it as missing (rule 3). "
+                        "Answer with exactly one of these ids (id: class), the most likely place left:\n"
+                        + ", ".join(f"{k}: {c}" for k, c in sorted(allowed.items())))
     response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools, temperature=temperature)
     thought, target_id = parse_response(response, valid_ids)
     return thought, target_id, response
@@ -84,6 +89,7 @@ def plan(
     gemini_client: GeminiClient,
     semantic_decoding_cfg: dict | None = None,
     with_relations: bool = True,
+    searched: tuple[str, ...] = (),
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section (same NOVIC checkpoint used elsewhere) -- only used to lazily
@@ -91,6 +97,9 @@ def plan(
     tool (see task_planning/clip_tool.py); a query that never needs visual
     disambiguation never loads it. Pass None to disable the tool entirely.
     with_relations=False gives Gemini the names-only room JSON (the baseline).
+    searched: ids the robot already visited without finding the target
+    (task_planning/object_search.py). They are marked in the room JSON and
+    are not accepted as the answer.
     """
     data = load_scene_graph(scene_graph_path)
     scene_graph = data["scene_graph"]
@@ -98,6 +107,15 @@ def plan(
     node_embeddings = data.get("node_embeddings", {})
 
     room_json = build_room_json(scene_graph, with_relations=with_relations)
+    if searched:
+        room_json = mark_searched(room_json, searched)
+    # a node the robot cannot walk to (no stored centroid, e.g. floor_0) is no answer either
+    valid_ids = {k for k in scene_graph.object_nodes if k not in set(searched) and node_centroids.get(k) is not None}
+    if searched:    # looking for a missing object: walls, windows, doors are no place to search
+        structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"}
+        valid_ids = {k for k in valid_ids if scene_graph.object_nodes[k].node_class.lower() not in structural} or valid_ids
+    if not valid_ids:
+        raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
     tools = None
     if semantic_decoding_cfg is not None:
@@ -111,8 +129,23 @@ def plan(
             )
         tools = [make_clip_similarity_tool(node_embeddings, _build_novic_decoder)]
 
-    thought, receptacle_id, response = ground(room_json, command, gemini_client, scene_graph.object_nodes.keys(),
-                                              tools=tools)
+    # the model tends to name the target's old receptacle again after it was searched, or the floor:
+    # one retry that says so, rather than failing the whole plan
+    asked = command
+    for attempt in (1, 2):
+        try:
+            thought, receptacle_id, response = ground(
+                room_json, asked, gemini_client, valid_ids, tools=tools,
+                allowed={k: scene_graph.object_nodes[k].node_class for k in valid_ids} if searched else None)
+            break
+        except ValueError as e:
+            bad = re.search(r"receptacle_id '([^']+)'", str(e))
+            if attempt == 2 or not bad:
+                raise
+            why = "was already searched" if bad.group(1) in set(searched) else "is not a place the robot can go to"
+            logger.warning(f"{bad.group(1)!r} {why}; asking again")
+            asked = (f"{command}\n(Do not answer {bad.group(1)}: it {why}. Answer the id of another receptacle "
+                     f"that is not marked searched.)")
 
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:

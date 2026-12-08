@@ -73,10 +73,21 @@ pose:
   weights: "droid.pth"           # resolved against external.droid_slam_checkpoint
 
 # ─── Detection + Segmentation (perception/detection) — no class list ───
-# backend "panoptic" (default, perception/detection/panoptic_detector.py): Mask2Former Swin-L ADE20K panoptic
+# DEFAULT (2026-12-07): backend "yoloe_clean" (perception/detection/yoloe_clean_detector.py): YOLOE-26x-seg-pf alone,
+# then its own clean-up: drop detections YOLOE labels as a place / surface (yoloe_clean.nonobject_file), drop those
+# a thing/stuff probe on the YOLOE embedding calls stuff (yoloe_clean.probe), and panoptic resolution (each pixel
+# to one mask, small masks first; a mask keeping < keep_frac of itself is dropped), then BoT-SORT. On Replica
+# room_0 (results/yoloe_only/room_0/report.md, variant pano_probe) it gave 96.0% frame precision and 52/72 objects
+# found vs 92.1% / 50/72 for Mask2Former, at 113 ms/frame vs 284 ms (998 ms with CLIP;
+# results/yoloe_only/speed_room_0.md). CLIP (DFN5B ViT-H-14) still embeds every crop for fusion; with
+# semantic_decoding.naming "yoloe" objects are named from YOLOE's own labels and CLIP is loaded without NOVIC's decoder.
+# The probe here is trained on all 8 Replica scenes (scripts/train_yoloe_stuff_probe.py); evaluating a Replica
+# scene needs a probe that never saw it (configs/replica_variants/yoloe_clean_heldout_room_0.yaml). Retrain it with
+# non-Replica footage before relying on it for the robot's videos.
+# backend "panoptic" (previous default, perception/detection/panoptic_detector.py): Mask2Former Swin-L ADE20K panoptic
 # segments are the masks, so no two detections overlap (no group boxes, no table-plus-laptop nesting) and
 # wall / floor / ceiling arrive as stuff and are dropped.
-# DEFAULT (2026-11-27): Mask2Former ONLY (panoptic.yoloe_union.enabled: false). On the 8 Replica scenes, 2 runs
+# Previous default (2026-11-27): Mask2Former ONLY (panoptic.yoloe_union.enabled: false). On the 8 Replica scenes, 2 runs
 # (results/option2_panoptic, report: evaluation/reports/mask2former_frontend/) it gave the highest object precision
 # (86.2% vs 73.5% with the YOLOE union and 59.8% for YOLOE alone), the fewest non-object nodes (16.5 vs 42.5 / 98.5)
 # and duplicates (10 vs 30.5 / 44.5), the best naming and embedding scores, and was the fastest (61 min for 8
@@ -86,7 +97,13 @@ pose:
 # default: F1 0.647, recall 57.9%), e.g. with --override configs/replica_variants/panoptic_yoloe_union.yaml.
 # backend "yoloe_seg_pf": prompt-free YOLOE alone (weights / conf_thresh / img_size / mask_box_filter below).
 detection:
-  backend: "panoptic"
+  backend: "yoloe_clean"
+  yoloe_clean:
+    nonobject_file: "configs/vocab/yoloe_pf_scene_tags.txt"
+    probe: {enabled: true, path: "configs/stuff_probe/yoloe_all_replica.npz"}   # threshold: from the .npz
+    panoptic: {enabled: true, order: "small", keep_frac: 0.5}
+    # text_weights: the text-prompt YOLOE (default: weights with -seg-pf -> -seg) used once to recover the
+    # embedding projection, cached in data/cache/<weights>.textproj.npz
   panoptic:
     model: "facebook/mask2former-swin-large-ade-panoptic"
     threshold: 0.5
@@ -106,10 +123,10 @@ detection:
     border_stuff: {enabled: true, min_borders: 2, min_area_frac: 0.15}
     label_stuff: {enabled: true}
     group_test: {enabled: true, min_children: 2, child_coverage: 0.6, fragment_min_frac: 0.15, containment: 0.85}
-  weights: "/home/ravindu/SceneGraphNav/models/checkpoints/yoloe-26s-seg-pf.pt"
-  conf_thresh: 0.25
+  weights: "/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg-pf.pt"
+  conf_thresh: 0.10
   iou_thresh: 0.5
-  img_size: 640
+  img_size: 1024
   device: "cuda"
   # BoT-SORT gives each detection a persistent track id (dtd_pipeline's scheme).
   # The image encoder then runs once per track instead of once per detection,
@@ -151,6 +168,15 @@ semantic_decoding:
   # Set to null to use crop_padding_px instead.
   crop_padding_frac: 0.15
   device: "cuda"
+  # How objects are named. "yoloe" (default, needs detection.backend yoloe_clean): from YOLOE's per-frame labels of
+  # every track that fed the object, voted with yoloe_naming.strategy (object_fusion/yoloe_label_aggregator.py;
+  # quality_vote = confidence x view quality, best on room_0: 47-54% of objects acceptable vs 36.4% for NOVIC,
+  # no name list on either side); only CLIP is loaded, on its own (semantic_decoding/clip_embedder.py: the
+  # embedder of the NOVIC checkpoint below, without its decoder, giving identical embeddings).
+  # "novic": NOVIC (CLIP + decoder) decodes the object's averaged CLIP embedding into a noun.
+  naming: "yoloe"
+  yoloe_naming:
+    strategy: "quality_vote"
 
 # ─── Label Mapper (semantic_decoding/label_mapper) ───
 label_mapper:
@@ -160,10 +186,12 @@ label_mapper:
   # guesses <= 0.11
   min_name_score: 0.15
   synonym_similarity: 0.8
-  # A NOVIC label not in this list (e.g. "billfold", "office furniture") is replaced
+  # A label not in this list (e.g. "billfold", "office furniture") is replaced
   # by the listed name that best matches the object's image, nudged towards
-  # NOVIC's own word by everyday_name_weight. null keeps NOVIC's labels as-is.
-  everyday_names_file: "configs/vocab/indoor_objects.txt"
+  # the label by everyday_name_weight. null (default since 2026-12-07) keeps labels as they are: the list holds
+  # 53 of Replica's 101 classes, so it made naming partly closed-set (room_0: 36.4% -> 51.5% acceptable for
+  # NOVIC); configs/vocab/indoor_objects.txt turns it back on.
+  everyday_names_file: null
   everyday_name_weight: 0.2
   low_score_action: "drop"          # "drop" removes the instance; "unknown" keeps it unnamed with its top-k guesses
 
