@@ -342,6 +342,7 @@ class ObservationManager:
         job.loaded = True
         self.log.append({"event": "done", "job": job.id, "s": round(job.t_done - job.t_submit, 2),
                          "objects": [o.uid for o in job.observed], "stages_s": job.result.get("stages_s"),
+                         "voxel_map_s": job.result.get("voxel_map_s"),
                          "t": round(time.perf_counter() - self.engine.t_start, 2)})
         logger.info(f"[observe] job {job.id} done in {job.t_done - job.t_submit:.1f}s: "
                     f"{[o.raw['class_id'] for o in job.observed]}")
