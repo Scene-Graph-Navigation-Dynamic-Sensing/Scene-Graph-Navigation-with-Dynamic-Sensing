@@ -435,8 +435,6 @@ class ObservationManager:
     # ── §8.2 ──
     def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None,
                   near: list | None = None) -> dict:
-        from scipy.spatial import cKDTree
-
         m = self.m
         tt = [time.perf_counter()]
         if observed is None:
@@ -444,9 +442,11 @@ class ObservationManager:
                 observed = list(self.observed)
         self.observed_used = observed
         absent_rows = np.isin(m.owner, [n for n in range(m.n_obj) if labels[n] == "absent"])
-        remaining_tree = cKDTree(m.pts[~absent_rows])
+        remaining_tree = D.ExcludingTree(m.tree, absent_rows)      # the memory's tree, absent objects left out
         tt.append(time.perf_counter())
-        mem_obj_pts = [m.pts[m.owner == n] for n in range(m.n_obj)]
+        if getattr(self, "_mem_obj_pts", None) is None:            # the memory does not change while the server runs
+            self._mem_obj_pts = [m.pts[m.owner == n] for n in range(m.n_obj)]
+        mem_obj_pts = self._mem_obj_pts
         tt.append(time.perf_counter())
         objs = []
         for o in observed:

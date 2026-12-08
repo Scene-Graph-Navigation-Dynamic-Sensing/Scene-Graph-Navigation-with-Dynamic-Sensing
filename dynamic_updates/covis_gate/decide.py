@@ -53,6 +53,38 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
     return float(np.isfinite(d).mean())
 
 
+class ExcludingTree:
+    """Nearest-neighbour queries over a KD-tree's points minus some of them (`excluded`, a boolean mask), without
+    building a new tree: a tree over a room's millions of memory voxels took 3.8 s to build (room_0, 6.6 M) at every
+    update. Only query(pts, k=1, distance_upper_bound) is offered, with cKDTree's meaning (inf where no kept point is
+    within the bound)."""
+
+    def __init__(self, tree, excluded: np.ndarray, k: int = 16):
+        self.tree, self.excluded, self.k = tree, np.asarray(excluded, bool), k
+
+    def query(self, pts, k: int = 1, distance_upper_bound: float = np.inf):
+        assert k == 1, "ExcludingTree answers k=1 only"
+        pts = np.asarray(pts, np.float64)
+        if not self.excluded.any():
+            return self.tree.query(pts, k=1, distance_upper_bound=distance_upper_bound)
+        n = self.tree.n
+        kk = min(self.k, n)
+        d, i = self.tree.query(pts, k=kk, distance_upper_bound=distance_upper_bound)
+        d, i = d.reshape(len(pts), kk), i.reshape(len(pts), kk)
+        found = np.isfinite(d)
+        keep = found & ~self.excluded[np.minimum(i, n - 1)]
+        best = np.where(keep, d, np.inf).min(axis=1)
+        idx = np.where(keep.any(1), i[np.arange(len(pts)), np.argmax(keep, axis=1)], n)
+        # all kk neighbours found and excluded: a kept point may lie further but still within the bound
+        for r in np.flatnonzero(found.all(1) & ~keep.any(1)):
+            cand = np.asarray(self.tree.query_ball_point(pts[r], distance_upper_bound), np.int64)
+            cand = cand[~self.excluded[cand]]
+            if cand.size:
+                dd = np.linalg.norm(self.tree.data[cand] - pts[r], axis=1)
+                best[r], idx[r] = dd.min(), cand[int(np.argmin(dd))]
+        return best, idx
+
+
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
               n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None,
               near: list | None = None) -> dict:
