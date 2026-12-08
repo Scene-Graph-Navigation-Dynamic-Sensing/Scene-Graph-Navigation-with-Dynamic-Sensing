@@ -175,12 +175,37 @@ def restore_view_dataset(vd, colours: bool = True):
     stays empty) until restore_colours(): streaming fusion does not read it, and building the 1 M-entry dict while
     the detection and embedding threads run took 7.9 s for the GIL instead of 0.4 s (covis window, 30 frames)."""
     if colours:
-        restore_colours(vd)
+        return restore_colours(vd)
+    import types
+
+    import numpy as np
+
+    keys, values = vd._packed_colours
+    if len(keys) > 1 and np.any(keys[1:] < keys[:-1]):
+        order = np.argsort(keys, kind="stable")
+        vd._packed_colours = keys, values = keys[order], values[order]
+
+    def index_to_pcd(self, indexes):
+        """DoVSG ViewDataset.index_to_pcd() with the colours looked up in the packed arrays (the same rows)."""
+        import open3d as o3d
+
+        idx = np.asarray(indexes, dtype=np.int64).ravel()
+        pos = np.minimum(np.searchsorted(keys, idx), max(len(keys) - 1, 0))
+        if len(idx) and (len(keys) == 0 or np.any(keys[pos] != idx)):
+            raise KeyError(int(idx[keys[pos] != idx][0]) if len(keys) else int(idx[0]))
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(self.index_to_point(indexes))
+        pcd.colors = o3d.utility.Vector3dVector(np.asarray(values[pos], dtype=np.float32).reshape(-1, 3))
+        return pcd
+
+    vd.index_to_pcd = types.MethodType(index_to_pcd, vd)      # instance attribute: the class method is untouched
     return vd
 
 
 def restore_colours(vd):
+    """Build indexes_colors_mapping_dict from the packed colours (restore_view_dataset(colours=False))."""
     packed = vd.__dict__.pop("_packed_colours", None)
+    vd.__dict__.pop("index_to_pcd", None)
     if packed is not None:
         keys, values = packed
         vd.indexes_colors_mapping_dict = dict(zip(keys.tolist(), values))
