@@ -72,3 +72,19 @@ def test_packed_empty_voxel_map(tmp_path):
                                    "node_centroids": {}, "voxel_map": {"resolution": 0.05, "bounds": (0, 1, 0, 1, 0, 1),
                                                                        "indexes_colors_mapping_dict": {}}})
     assert load_scene_graph(pkl_path)["voxel_map"]["indexes_colors_mapping_dict"] == {}
+
+
+def test_object_indexes_roundtrip_as_lists(tmp_path):
+    import numpy as np
+
+    from scene_graph.storage.serializer import write_scene_payload
+
+    objs = [{"class_id": "cup_0", "indexes": [np.int64(5), np.int64(7)]}, {"class_id": "floor_0"}]
+    pkl_path = tmp_path / "objs.pkl"
+    write_scene_payload(pkl_path, {"scene_graph": None, "instance_objects": objs, "node_embeddings": {},
+                                   "node_centroids": {}, "voxel_map": None})
+    with open(pkl_path, "rb") as f:
+        assert isinstance(pickle.load(f)["instance_objects"][0]["indexes"], np.ndarray)     # stored as an array
+    data = load_scene_graph(pkl_path)
+    assert data["instance_objects"][0]["indexes"] == [5, 7] and "indexes_as_arrays" not in data
+    assert objs[0]["indexes"] == [5, 7] and isinstance(objs[0]["indexes"], list)            # caller's list untouched

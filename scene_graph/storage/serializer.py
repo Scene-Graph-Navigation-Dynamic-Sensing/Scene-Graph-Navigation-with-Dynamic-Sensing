@@ -230,9 +230,16 @@ def unpack_voxel_map(voxel_map: dict | None) -> dict | None:
 
 
 def write_scene_payload(pkl_path: Path, payload: dict) -> None:
-    """Pickle a scene-graph payload (as load_scene_graph returns it), with the voxel map packed."""
+    """Pickle a scene-graph payload (as load_scene_graph returns it), with the voxel map packed and each object's
+    voxel `indexes` as one int64 array: as a list of numpy integers they took 4.3 s to pickle (room_0, 27 objects,
+    25 MB); load_scene_graph gives the lists back."""
     payload = dict(payload)
     payload["voxel_map"] = pack_voxel_map(payload.get("voxel_map"))
+    if payload.get("instance_objects") is not None:
+        payload["instance_objects"] = [
+            {**o, "indexes": np.asarray(o["indexes"], dtype=np.int64)} if isinstance(o, dict) and "indexes" in o else o
+            for o in payload["instance_objects"]]
+        payload["indexes_as_arrays"] = True
     with open(pkl_path, "wb") as f:
         pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
 
@@ -242,6 +249,10 @@ def load_scene_graph(pkl_path: Path) -> dict:
         payload = pickle.load(f)
     if payload.get("voxel_map") is not None:
         payload["voxel_map"] = unpack_voxel_map(payload["voxel_map"])
+    if payload.pop("indexes_as_arrays", False):
+        for o in payload.get("instance_objects") or []:
+            if isinstance(o, dict) and isinstance(o.get("indexes"), np.ndarray):
+                o["indexes"] = o["indexes"].tolist()
     # Pickles saved before navigation/ was added have no "voxel_map" key --
     # tolerate that instead of a KeyError so existing callers (task_planning)
     # that never touch it are unaffected; navigation/planner.py surfaces a
