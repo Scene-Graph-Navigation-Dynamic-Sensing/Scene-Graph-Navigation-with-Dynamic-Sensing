@@ -1,18 +1,42 @@
 name: ros2
 
-on: push
+# Builds and tests the ROS 2 packages only when they (or this file) change.
+on:
+  push:
+    paths:
+      - "ros2/**"
+      - ".github/workflows/ros2.yml"
+
+# a newer push to the same branch cancels the run still going
+concurrency:
+  group: ros2-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    # ROS 2 Humble preinstalled (with colcon and rosdep): no setup-ros step, which took ~3 of the ~5 minutes
     container:
-      image: ubuntu:jammy
+      image: ros:humble-ros-base
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: humble
       - uses: actions/checkout@v4
-      - uses: ros-tooling/action-ros-ci@v0.4
-        with:
-          target-ros2-distro: humble
-          package-name: scene_graph_nav_msgs scene_graph_nav
+      - name: Install build and test dependencies
+        # build and test dependencies only: the Nav2 servers in exec_depend are not needed to build or test
+        run: |
+          apt-get update
+          rosdep update --rosdistro humble
+          rosdep install --from-paths ros2 --ignore-src -y --rosdistro humble \
+            --dependency-types build --dependency-types buildtool \
+            --dependency-types build_export --dependency-types test
+      - name: Build
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --base-paths ros2 --event-handlers console_cohesion+
+      - name: Test
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon test --base-paths ros2 --event-handlers console_cohesion+
+          colcon test-result --verbose
