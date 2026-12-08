@@ -152,6 +152,15 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     return vd
 
 
+def _warm_fast_voxel_map(sgg_root: str) -> bool:
+    from object_fusion._dovsg_import import ensure_dovsg_importable
+
+    ensure_dovsg_importable(sgg_root)
+    import dovsg.memory.view_dataset  # noqa: F401
+    import scripts.compare_video_poses  # noqa: F401
+    return True
+
+
 def _init_selective(cfg: dict, log_path: str, policy: dict):
     """Worker process start-up: the pipeline's own _init, then the policy class replaces StreamingFusion and the
     voxel map is built by fast_view_dataset_for_transfer()."""
@@ -164,9 +173,12 @@ def _init_selective(cfg: dict, log_path: str, policy: dict):
     from object_fusion.streaming import StreamingFusion
 
     RS.StreamingFusion = make_policy_class(StreamingFusion)
+    pipe = warm_detect._STATE["pipeline"]
     if fast:
         RS.load_view_dataset_for_transfer = fast_view_dataset_for_transfer
-    pipe = warm_detect._STATE["pipeline"]
+        # the voxel-map process imports what fast_view_dataset_for_transfer needs now, not in the first window
+        # (it started 2.6 s late there: DoVSG's view_dataset pulls in open3d)
+        pipe.pool.submit(_warm_fast_voxel_map, cfg["external"]["scene_graph_generation_root"])
     if pipe.error is None:
         # CLIP in batches of 32 instead of 8 (+ empty_cache after each): the same embeddings (max difference 6e-8),
         # 2.1x faster per crop on this GPU.
