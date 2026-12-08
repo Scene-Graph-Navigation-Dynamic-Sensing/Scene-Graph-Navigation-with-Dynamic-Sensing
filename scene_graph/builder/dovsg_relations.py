@@ -346,18 +346,23 @@ def build_scene_graph_dovsg(
     # ── part-level objects: "belong" to whatever they touch most ──
     for part in [o for o in instance_objects
                  if o["class_name"] in part_level_classes and o["class_id"] in new_ids - stale_ids]:
-        import faiss
+        from scipy.spatial import cKDTree
 
         part_points = view_dataset.index_to_point(part["indexes"])
-        index = faiss.IndexFlatL2(part_points.shape[1])
-        index.add(part_points)
         threshold = resolution * 10
+        # share of each object's points within `threshold` of the part. A KD-tree on the part's few points, and
+        # objects whose box is farther than that skipped: the brute-force search of every object's points took
+        # 6.7 of a 9.4 s graph update (room_0)
+        tree = cKDTree(part_points)
+        p_lo, p_hi = part_points.min(0) - threshold, part_points.max(0) + threshold
 
         best, best_rate = None, 0.0
         for class_id, info in mapping.items():
             parent_points = view_dataset.index_to_point(info["ins_obj"]["indexes"])
-            distances, _ = index.search(parent_points, 1)
-            rate = float(np.sum(distances < threshold ** 2) / len(distances))
+            if len(parent_points) == 0 or np.any(parent_points.min(0) > p_hi) or np.any(parent_points.max(0) < p_lo):
+                continue
+            distances, _ = tree.query(parent_points, k=1, distance_upper_bound=threshold)
+            rate = float(np.sum(distances < threshold) / len(distances))
             if rate > best_rate:
                 best, best_rate = class_id, rate
 
