@@ -198,8 +198,19 @@ def _graph_ping() -> bool:
 
 
 def _graph_build(final: dict, rows: list, moved: dict, observed: list) -> dict:
+    import os
+
     assoc = {"rows": rows, "moved": moved}
-    built = build_graph(_G["model"], _G["cfg"], final, assoc, observed)
+    prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile each build into this folder (speed work)
+    if prof_dir:
+        import cProfile
+
+        prof = cProfile.Profile()
+        built = prof.runcall(build_graph, _G["model"], _G["cfg"], final, assoc, observed)
+        Path(prof_dir).mkdir(parents=True, exist_ok=True)
+        prof.dump_stats(str(Path(prof_dir) / f"graph_build_{time.time():.0f}.prof"))
+    else:
+        built = build_graph(_G["model"], _G["cfg"], final, assoc, observed)
     _G["built"] = built
     return {"removed": built["removed"], "moved": {c: r["centroid"] for c, r in built["moved"].items()},
             "added": [o["class_id"] for o in built["added"]], "deferred": built["deferred"], "seconds": built["seconds"],
