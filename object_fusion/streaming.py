@@ -214,15 +214,22 @@ class StreamingFusion:
         from perception.visualization import save_detection_debug_frame
 
         t0 = time.time()
+        split = {"load": 0.0, "detect": 0.0, "debug_frame": 0.0}
         try:
             for idx, name in enumerate(self.frame_names):
                 if self._errors:
                     break
+                t = time.time()
                 image = self.load_image(idx)
+                t1 = time.time()
                 boxes, masks, confs, track_ids, crops, weights = detect_frame(self.cfg, image, self.detector,
                                                                               self.tracked)
+                t2 = time.time()
                 if self.det_viz_dir is not None:
                     save_detection_debug_frame(self.det_viz_dir, idx, image, boxes, confs, list(masks))
+                split["load"] += t1 - t
+                split["detect"] += t2 - t1
+                split["debug_frame"] += time.time() - t2
                 if self.keep_frame_records:
                     self.frame_records.append({"name": name, "image_rgb": image, "boxes": boxes, "masks": masks,
                                                "confs": confs})
@@ -234,13 +241,14 @@ class StreamingFusion:
             self._errors.append(e)
         finally:
             self.timings["detection_s"] = round(time.time() - t0, 1)
+            self.timings["detection_split_s"] = {k: round(v, 2) for k, v in split.items()}
             for _ in range(1 + len(self.extra_embedders)):
                 self._to_embed.put(_END)
 
     def _embed_loop(self, make_embedder, label: str):
         """Embeds queued frames on one GPU; results are handed to fusion by index."""
         t0 = time.time()
-        done = 0
+        done, busy = 0, 0.0
         try:
             try:
                 embedder = make_embedder()
@@ -254,7 +262,9 @@ class StreamingFusion:
                 if item is _END or self._errors:
                     break
                 idx, name, boxes, masks, confs, track_ids, crops, weights = item
+                t = time.time()
                 emb = weight_embeddings(embedder.embed_crops(crops), weights)
+                busy += time.time() - t
                 with self._embedded_cv:
                     self._embedded[idx] = (idx, name, boxes, masks, confs, track_ids, emb)
                     self._embedded_cv.notify_all()
@@ -266,6 +276,7 @@ class StreamingFusion:
         finally:
             self.frames_per_embedder[label] = done
             self.timings[f"embedding_{label}_s"] = round(time.time() - t0, 1)
+            self.timings[f"embedding_{label}_busy_s"] = round(busy, 2)     # the rest is waiting for detections
 
     def _next_frame(self, idx: int):
         """Frame idx once embedded; None when the sequence (or a worker) ended."""
