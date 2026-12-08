@@ -87,15 +87,40 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def alpha_shape_2d(xy: np.ndarray, alpha: float):
+    """alphashape.alphashape(xy, alpha) for 2D points and a fixed alpha > 0, vectorised: the Delaunay triangles
+    whose circumradius is under 1/alpha, their boundary edges, polygonize, union -- the library's steps, but it
+    tests each triangle in a Python loop (4.6 of a 10 s detection-window graph build, room_0)."""
+    from scipy.spatial import Delaunay
+    from shapely.geometry import MultiLineString, MultiPoint
+    from shapely.ops import polygonize, unary_union
+
+    xy = np.asarray(xy, dtype=np.float64)
+    if len(xy) < 4 or alpha <= 0:
+        return MultiPoint([tuple(p) for p in xy]).convex_hull
+    tri = Delaunay(xy).simplices
+    a, b, c = xy[tri[:, 0]], xy[tri[:, 1]], xy[tri[:, 2]]
+    la, lb, lc = np.linalg.norm(b - c, axis=1), np.linalg.norm(c - a, axis=1), np.linalg.norm(a - b, axis=1)
+    area2 = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        radius = la * lb * lc / (2.0 * area2)          # abc / (4 * area); area2 = 2 * area
+    kept = tri[np.isfinite(radius) & (radius < 1.0 / alpha)]
+    if len(kept) == 0:
+        return MultiLineString([]).convex_hull           # an empty geometry, as the library gives
+    edges = np.sort(np.concatenate([kept[:, [0, 1]], kept[:, [1, 2]], kept[:, [2, 0]]]), axis=1)
+    uniq, count = np.unique(edges, axis=0, return_counts=True)
+    boundary = uniq[count == 1]
+    return unary_union(list(polygonize(MultiLineString([xy[e] for e in boundary]))))
+
+
 def _footprint(points: np.ndarray, alpha: float):
     """DoVSG's 2D footprint: alpha shape of the unique XY points, jittered to
     avoid colinearity, taking the largest polygon of a MultiPolygon."""
-    import alphashape
     from shapely.geometry import MultiPolygon
 
     xy = np.unique(points[:, :2], axis=0)
     xy = xy + np.random.normal(0, 4e-3, xy.shape)
-    shape = alphashape.alphashape(xy, alpha=alpha)
+    shape = alpha_shape_2d(xy, alpha)
     if isinstance(shape, MultiPolygon):
         shape = max(shape.geoms, key=lambda s: s.area)
     return shape
