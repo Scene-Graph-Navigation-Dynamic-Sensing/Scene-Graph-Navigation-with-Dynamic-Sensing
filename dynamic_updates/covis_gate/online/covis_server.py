@@ -148,10 +148,12 @@ class Server:
             logger.info(f"[flush frame {e['frame']:4d}] {e['object']}: {e['previous']} -> {e['label']} (P {e['P']}, coverage {e['coverage']})")
             man.on_events([e], self.last_idx)
         finish_s = time.perf_counter() - t_fin
-        man.final_regions(self.last_idx)
+        # the windows of objects still undecided go in before the last region check, which submits what is due:
+        # scheduled after it they waited for the first job and ran as a second one (dyn6 replay: +14 s)
         for i in range(m.n_obj):
             if eng.labels[i] == "deferred" and eng.best_frame[i] >= 0:
                 man._schedule(int(eng.best_frame[i]), f"deferred {m.names[i]}", self.last_idx)
+        man.final_regions(self.last_idx)
         man.step(self.last_idx, flush=True)
         t_wait = time.perf_counter()
         while not man.settled() or man.triggers:
