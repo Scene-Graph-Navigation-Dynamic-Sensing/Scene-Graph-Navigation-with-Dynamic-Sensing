@@ -73,7 +73,8 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
             "orphans": orphans, "deferred": [c for c, l in final.items() if l == "deferred"],
             "seconds": round(time.perf_counter() - t, 2),
             "seconds_split": {"objects": round(t_map - t, 2), "map": round(t_graph - t_map, 2),
-                              "graph": round(time.perf_counter() - t_graph, 2)}}
+                              "graph": round(time.perf_counter() - t_graph, 2),
+                              "relations": getattr(graph, "relations_timing", None)}}
 
 
 def save_built(built: dict, scene_name: str, sg_dir) -> dict:

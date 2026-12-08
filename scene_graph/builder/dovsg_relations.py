@@ -277,6 +277,9 @@ def build_scene_graph_dovsg(
         graph.add_node(parent=root, node_class=by_class_id[class_id]["class_name"], node_id=class_id,
                        parent_relation="unknown", is_part=False)
 
+    import time
+
+    tt = {"start": time.perf_counter()}
     # ── footprint + base height for every non-part object ──
     mapping = {}
     for obj in instance_objects:
@@ -294,6 +297,7 @@ def build_scene_graph_dovsg(
             keys = _xy_keys(points)
             mapping[obj["class_id"]].update(points=points, xy_keys=keys, xy_cells=np.unique(keys))
     mapping = dict(sorted(mapping.items(), key=lambda kv: kv[1]["lower_z"]))
+    tt["footprints"] = time.perf_counter()
 
     # ── objects already at floor height rest on the floor ──
     for class_id, info in mapping.items():
@@ -398,11 +402,13 @@ def build_scene_graph_dovsg(
                 child.parent_relation = "inside"
                 logger.info("'%s' is inside '%s'", child.node_id, parent_node.node_id)
 
+    tt["placement"] = time.perf_counter()
     # ── lateral "next to" edges, recomputed over every object so edges to
     #    removed nodes vanish and updated objects are re-measured ──
     graph.next_to = compute_next_to(graph, mapping, next_to_max_gap_m, next_to_min_vertical_overlap,
                                     alpha_shape_overleaf_rate_threshold, exclude=stale_ids)
     logger.info("%d 'next to' edges", len(graph.next_to))
+    tt["next_to"] = time.perf_counter()
 
     # ── extra typed edges beside the tree: walls, attached to, above, leaning against ──
     if extra_relations and extra_relations.get("enabled"):
@@ -418,6 +424,10 @@ def build_scene_graph_dovsg(
                               support_max_gap_m=support_max_gap_m)
     else:
         graph.walls, graph.relations = [], []
+    tt["extra"] = time.perf_counter()
+    marks = list(tt.values())
+    graph.relations_timing = {k: round(b - a, 2) for k, a, b in zip(list(tt)[1:], marks, marks[1:])}
+    logger.info("relations timing (s): %s", graph.relations_timing)
 
     return graph
 
