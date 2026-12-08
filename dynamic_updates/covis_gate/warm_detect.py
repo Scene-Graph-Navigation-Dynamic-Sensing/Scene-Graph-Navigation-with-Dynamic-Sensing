@@ -166,8 +166,20 @@ class WarmPipeline:
         view_dataset = voxel_map()
         with timer.stage("6_instance_fusion_finalize"):
             objects, _ = fusion.finalize(obj_min_detections=fcfg["obj_min_detections"])
+        import os
+
+        prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile the window's graph build (speed work)
+        if prof_dir:
+            import cProfile
+
+            prof = cProfile.Profile()
+            prof.enable()
         objects, scene_graph, node_embeddings = RS.build_graph_from_objects(
             cfg, objects, view_dataset, self.novic, self.everyday_names, timer=timer, namer=self.namer)
+        if prof_dir:
+            prof.disable()
+            Path(prof_dir).mkdir(parents=True, exist_ok=True)
+            prof.dump_stats(str(Path(prof_dir) / f"window_graph_{scene_name}.prof"))
         self._rename(objects)
         for obj in objects:
             obj.pop("mask", None)
