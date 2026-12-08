@@ -136,9 +136,13 @@ class WarmPipeline:
         def voxel_map():
             with lock:
                 if "vd" not in box:
+                    vd = job.result()
                     t = time.time()
-                    box["vd"] = RS.restore_view_dataset(job.result(), colours=False)   # colours after streaming
+                    box["vd"] = RS.restore_view_dataset(vd, colours=False)   # colours after streaming
                     box["restore_s"] = round(time.time() - t, 2)
+                    built = vd.__dict__.pop("_build_times", None)
+                    if built:      # build start and end in the voxel process, from the job's start
+                        box["build_s"] = [round(built[0] - t0, 2), round(built[1] - t0, 2)]
             return box["vd"]
 
         waited = time.time()
@@ -197,7 +201,7 @@ class WarmPipeline:
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
                 "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()},
                 "voxel_map_s": {"job_done_at": box.get("job_s"), "restore": box.get("restore_s"),
-                                "colours": box.get("colours_s")}}
+                                "colours": box.get("colours_s"), "built": box.get("build_s")}}
 
     def _rename(self, objects: list):
         """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is

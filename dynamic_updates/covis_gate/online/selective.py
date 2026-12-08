@@ -108,6 +108,7 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     from object_fusion.view_dataset import _frame_voxels, sum_rows_by_index
     from scripts.compare_video_poses import edge_free_mask
 
+    t_build = time.time()
     ensure_dovsg_importable(scene_graph_generation_root)
     from dovsg.memory.view_dataset import Bounds, ViewDataset
 
@@ -144,10 +145,10 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     all_indexes = np.hstack([u for _, _, _, u in second])
     unique, inverse, counts = np.unique(all_indexes, return_inverse=True, return_counts=True)
     summed = sum_rows_by_index(inverse, all_colours, unique.size)
-    colours = dict(zip(unique, summed / counts[:, np.newaxis]))
-    vd._packed_colours = (np.fromiter(colours.keys(), dtype=np.int64, count=len(colours)),
-                          np.asarray(list(colours.values()), dtype=np.float32))
+    # packed straight from the arrays (the dict this went through had the same keys, order and float32 rows)
+    vd._packed_colours = (unique.astype(np.int64), (summed / counts[:, np.newaxis]).astype(np.float32))
     vd.indexes_colors_mapping_dict = {}
+    vd._build_times = (t_build, time.time())     # when this process started and finished it (time.time())
     return vd
 
 
