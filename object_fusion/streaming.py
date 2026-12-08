@@ -288,6 +288,21 @@ class StreamingFusion:
             return self._embedded.pop(idx)
 
     def _fusion_loop(self):
+        import os
+
+        prof_path = os.environ.get("FUSION_PROFILE")   # cProfile this thread (speed work): a .prof path
+        if prof_path:
+            import cProfile
+
+            prof = cProfile.Profile()
+            try:
+                prof.runcall(self._fusion_loop_body)
+            finally:
+                prof.dump_stats(prof_path)
+            return
+        self._fusion_loop_body()
+
+    def _fusion_loop_body(self):
         t0 = time.time()
         waited = 0.0
         try:
