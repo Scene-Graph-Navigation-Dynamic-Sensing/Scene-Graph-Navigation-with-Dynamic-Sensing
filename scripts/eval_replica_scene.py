@@ -94,8 +94,11 @@ def pipeline_step(args, out: Path, scene_name: str, raw_dir: Path) -> None:
     run([sys.executable, "scripts/run_static_scene_graph.py", "--config", str(cfg_path), "--source", str(raw_dir),
          "--scene_name", scene_name, "--depth_backend", "reference", "--pose_backend", "reference"], log_path, env)
     log = log_path.read_text()
-    if "NOVIC decoder loaded" not in log:
-        raise SystemExit("NOVIC did not load (stub decoder used); results would be meaningless. See pipeline.log")
+    # naming "novic" loads NOVICDecoder, which falls back to a stub on failure; naming "yoloe" (default) loads only
+    # CLIPEmbedder, which raises instead of falling back, so its load message is enough
+    if "NOVIC decoder loaded" not in log and "loaded on its own (no NOVIC decoder)" not in log:
+        raise SystemExit("neither NOVIC nor the CLIP embedder loaded (stub decoder used); results would be "
+                         "meaningless. See pipeline.log")
     (out / "pipeline_wall_time_s.txt").write_text(f"{time.time() - t0:.1f}\n")
     # the per-frame debug folders are ~4 MB a frame; keep every 20th
     for sub in ("detection", "semantic_decoding"):
