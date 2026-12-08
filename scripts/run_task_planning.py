@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import logging
 import sys
 import time
@@ -38,6 +39,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
 from task_planning.gemini_client import GeminiClient
+from task_planning.ollama_client import OllamaClient
 from task_planning.planner import plan
 
 logger = logging.getLogger("run_task_planning")
@@ -53,6 +55,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--output_dir", default=None, help="Default: outputs/task_plans/")
     p.add_argument("--names_only", action="store_true",
                    help="Give Gemini only the names in each receptacle, without relations (the baseline)")
+    p.add_argument("--searched", nargs="*", default=[],
+                   help="Node ids already visited without finding the target; grounding picks another place "
+                        "(task_planning/object_search.py)")
     return p
 
 
@@ -77,12 +82,37 @@ def main() -> None:
             return
 
     tp_cfg = cfg.get("task_planning", {})
-    gemini_client = GeminiClient(api_key=tp_cfg.get("gemini_api_key", ""), model=tp_cfg.get("model", "gemini-2.5-flash"))
-    if gemini_client.is_stub:
-        logger.warning("Gemini client in stub mode (no/invalid API key) -- returning a placeholder plan.")
+    # TASK_LLM=ollama plans with the local model only; otherwise Gemini, and the local model when
+    # Gemini has no key or its quota runs out (an Ollama server must be up: OLLAMA_MODELS=<dir> ollama serve)
+    ollama = OllamaClient(model=os.environ.get("OLLAMA_MODEL", "qwen2.5:7b-instruct"),
+                          host=os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434"))
+    if os.environ.get("TASK_LLM", "gemini") == "ollama":
+        client = ollama
+    else:
+        client = GeminiClient(api_key=tp_cfg.get("gemini_api_key", ""), model=tp_cfg.get("model", "gemini-2.5-flash"))
+        if client.is_stub and not ollama.is_stub:
+            logger.warning("Gemini has no/invalid API key -- planning with Ollama %s.", ollama.model)
+            client = ollama
+        elif client.is_stub:
+            logger.warning("Gemini client in stub mode (no/invalid API key) -- returning a placeholder plan.")
 
-    task_plan = plan(Path(args.scene_graph), command, gemini_client, semantic_decoding_cfg=cfg.get("semantic_decoding"),
-                     with_relations=not args.names_only)
+    def run(c):
+        return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
+                    with_relations=not args.names_only, searched=tuple(args.searched))
+
+    t0 = time.time()
+    try:
+        task_plan = run(client)
+    except Exception as e:  # noqa: BLE001 -- only quota and network errors are retried below
+        # quota used up, or Gemini unreachable (a DNS failure on the server stopped a search once)
+        quota = any(k in str(e) for k in ("429", "RESOURCE_EXHAUSTED", "quota")) or any(
+            "ConnectError" in type(x).__name__ or "Timeout" in type(x).__name__ for x in (e, e.__cause__, e.__context__) if x)
+        if client is ollama or not quota or ollama.is_stub:
+            raise
+        logger.warning("Gemini failed (%s) -- retrying with Ollama %s.", str(e)[:120], ollama.model)
+        client = ollama
+        task_plan = run(client)
+    logger.info("Task planning took %.1f s (%s)", time.time() - t0, getattr(client, "model", "?"))
 
     print(f"\nCommand   : {task_plan.command}")
     print(f"Room      : {task_plan.room}")

@@ -1,0 +1,6 @@
+# NOVIC's own decoded noun is the object's name: no mapping onto the 245-word everyday list
+# (configs/vocab/indoor_objects.txt). The list contains 53 of Replica's 101 classes, so it makes naming partly
+# closed-set; this override gives an open-vocabulary baseline to compare with YOLOE's own labels
+# (scripts/eval_yoloe_only_frontend.py).
+label_mapper:
+  everyday_names_file: null

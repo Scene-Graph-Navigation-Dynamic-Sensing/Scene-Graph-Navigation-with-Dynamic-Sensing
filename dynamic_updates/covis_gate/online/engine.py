@@ -138,6 +138,17 @@ class MemoryModel:
             pcfg = {**PR.DEFAULT_CFG, **(cfg.get("projection_update") or {})}
             self.reliable = PR.memory_stable_voxels(self.dir, self.pts, self.cols, pcfg,
                                                     cfg["external"]["scene_graph_generation_root"])
+            # Objects a search moved in the memory (scripts/memory_write_back.py) have their voxels where the robot
+            # found them, but the memory's frames still show the old layout, so the self-test never confirms them:
+            # without this they have no judged voxels, coverage stays 0 and they can never be found removed or moved.
+            # The robot's own detection confirmed them, so they are judged.
+            moved = {u["node"] for u in self.scene.get("memory_updates") or [] if u.get("voxels_moved")}
+            for n, c in enumerate(self.names):
+                if c in moved:
+                    self.reliable[self.owner == n] = True
+            if moved:
+                logger.info(f"[memory] judged although the memory frames do not show them (moved by a search): "
+                            f"{sorted(moved & set(self.names))}")
         self.owner_eff = np.where(self.reliable, self.owner, -3)
         self.nbrs = E.neighbours(self.objects, self.relations, self.next_to, ccfg)
         self.bg_groups = E.background_groups(self.pts, self.owner, self.reliable, list(range(self.n_obj)), ccfg)

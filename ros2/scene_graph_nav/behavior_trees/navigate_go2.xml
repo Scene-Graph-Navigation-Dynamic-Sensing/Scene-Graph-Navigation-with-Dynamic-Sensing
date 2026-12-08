@@ -1,0 +1,39 @@
+<!--
+  Nav2's default replanning tree (navigate_to_pose_w_replanning_and_recovery)
+  with three changes for the Go2 and its forward-only depth camera:
+  - Wait 1 s before the first plan, so the costmaps hold what the camera sees
+    from the start pose. Without it the first plan can run through an object
+    that is not in the prior map.
+  - No costmap clearing among the recoveries: it erases obstacles behind the
+    robot that the camera cannot see again.
+  - A longer, slower back-up (0.5 m at 0.15 m/s).
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="LookThenNavigate">
+      <Wait wait_duration="1.0"/>
+      <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+        <PipelineSequence name="NavigateWithReplanning">
+          <RateController hz="1.0">
+            <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </RecoveryNode>
+          </RateController>
+          <RecoveryNode number_of_retries="1" name="FollowPath">
+            <FollowPath path="{path}" controller_id="FollowPath"/>
+            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+          </RecoveryNode>
+        </PipelineSequence>
+        <ReactiveFallback name="RecoveryFallback">
+          <GoalUpdated/>
+          <RoundRobin name="RecoveryActions">
+            <Spin spin_dist="1.57"/>
+            <Wait wait_duration="5"/>
+            <BackUp backup_dist="0.50" backup_speed="0.15" time_allowance="20"/>
+          </RoundRobin>
+        </ReactiveFallback>
+      </RecoveryNode>
+    </Sequence>
+  </BehaviorTree>
+</root>

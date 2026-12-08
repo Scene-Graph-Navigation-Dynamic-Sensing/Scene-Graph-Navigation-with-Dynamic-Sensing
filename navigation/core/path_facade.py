@@ -41,6 +41,7 @@ class PathPlanner:
         occ_threshold: int = 100,
         heuristic: str = "euclidean",
         pointcloud_visualization: bool = False,
+        extra_points=None,
     ):
         self.output_dir = Path(output_dir)
         self.resolution = resolution
@@ -61,6 +62,7 @@ class PathPlanner:
             occ_threshold=self.occ_threshold,
             conservative=self.conservative,
             occ_avoid=int(np.ceil(self.occ_avoid_radius / self.resolution)),
+            extra_points=extra_points,
         )
 
         self.astarplanner = AStarPlanner(

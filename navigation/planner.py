@@ -48,6 +48,7 @@ def plan_navigation(
     receptacle_id: str | None = None,
     visualize: bool = True,
     output_dir: str | Path | None = None,
+    extra_points=None,
 ) -> NavigationPlan:
     """navigation_cfg: the pipeline config's `navigation:` section (see
     configs/pipeline.yaml). Raises VoxelMapNotPersistedError (from
@@ -73,6 +74,7 @@ def plan_navigation(
         occ_threshold=navigation_cfg.get("occ_threshold", 100),
         heuristic=navigation_cfg.get("heuristic", "euclidean"),
         pointcloud_visualization=navigation_cfg.get("pointcloud_visualization", False),
+        extra_points=extra_points,
     )
 
     waypoints = planner.generate_paths(start_xyz=list(start_xyz), end_xyz=list(goal_xyz), visualize=visualize)

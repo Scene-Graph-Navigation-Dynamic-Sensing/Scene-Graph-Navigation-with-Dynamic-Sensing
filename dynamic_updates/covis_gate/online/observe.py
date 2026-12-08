@@ -34,6 +34,10 @@ logger = logging.getLogger("covis_gate")
 
 OBSERVE_DEFAULTS = {
     "observe": True,
+    "novel_debug": False,              # log the new-geometry counts at every region check
+    "detect_min_name_score": -1.0,     # >= 0: the detector windows' label_mapper.min_name_score (the memory's stays);
+                                       # a moved object seen from a few frames is often named with low confidence
+                                       # (room_0: the vase 0.07, the plant 0.11, both dropped at 0.15)
     "novel_check_every": 4,            # evidence frames between region checks
     "novel_warmup_keyframes": 8,       # the localizer must have seen this many keyframes before new geometry is counted
     "novel_trigger_frames": 6,         # a region must have been seen by this many keyframes before the detector looks
@@ -45,6 +49,16 @@ OBSERVE_DEFAULTS = {
     "novel_voxel_m": 0.02,
     "novel_points_per_frame": 4000,
     "novel_frame_stride": 4,           # keyframes per novelty update (batch: every 4th)
+    "part_margin_m": 0.05,             # an added object centred in a bigger added/moved one's box (+ this) is its part; < 0: off
+    "weak_max_coverage": 0.3,          # an uncommitted memory object judged from less than this share of its voxels may be
+                                       # matched as moved (decide.associate weak), at s >= delta_weak
+    "remove_max_p": 0.05,              # the final removal needs P below this (the absent line is 0.2)
+    "near_max_coverage": 0.5,          # a present memory object judged from less than this share may be matched as moved to a
+                                       # new object beside it (decide.associate near, near_margin_m)
+    "rename_detections": True,         # rename window objects over a closed list (covis_server.rename_vocab): YOLOE's open
+                                       # vocabulary named room_0's vase "armadillo", the moved chair "pillow"
+    "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
+                                       # ~11.5 GB of a 16 GB card on room_0, and YOLOE-26x + CLIP (~4.5 GB) did not fit beside it
     "observe_workers": 1,              # detection worker processes (each ~4 GB of GPU memory). 2 helps only with GPU to spare:
                                        # on a GPU another job kept at 100 % (2026-10-23) two workers made a window 2x slower
     "detect_window": 6,
@@ -54,8 +68,11 @@ OBSERVE_DEFAULTS = {
     "embed_growth": 1.5,
     "obs_merge_overlap": 0.3,
     "obs_same_place_m": 0.08,
+    "obs_same_box_margin_m": 0.05,     # same name and one centred in the other's box (+ this) is one object; < 0: off
     "min_support_share": 0.0,          # an addition needs this share of its voxels on persistent new geometry (novelty.support_share)
-    "min_added_detections": 8,         # an addition must have been detected this often (the memory pipeline keeps objects seen 3 times)
+    "min_added_detections": 4,         # an addition must have been detected this often (the memory pipeline keeps objects seen 3
+                                       # times). Not more than a window has frames: at 8 with detect_window 6, an object seen in
+                                       # one window (room_0: the moved stool, 6 detections) was always left "tentative"
     "job_dir": "/dev/shm/covis_live",
 }
 
@@ -112,6 +129,8 @@ class ObservationManager:
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="observe")   # loading results, region extraction
         self._lock = threading.Lock()
         self._region_future = None
+        self._region_done: list = []          # finished region checks, handed from the engine thread to step()
+        self._poses: dict = {}                # keyframe idx -> camera pose in the memory (evidence frames)
         self._loads: list = []
         lo = np.asarray(model.map.bounds.lower_bound, np.float64)
         hi = np.asarray(model.map.bounds.higher_bound, np.float64)
@@ -127,14 +146,30 @@ class ObservationManager:
         if self.engine.loc.n_keyframes < self.cfg["novel_warmup_keyframes"]:
             return                                   # the alignment is still settling: its errors would look like new geometry
         self._n_ev += 1
+        self._poses[kf.idx] = np.asarray(pose, np.float64)
         stride = max(1, self.cfg["novel_frame_stride"] // max(1, self.engine.cfg["evidence_frame_stride"]))
         if self._n_ev % stride == 0:
             self.novelty.update(kf.idx, depth, valid, pose, scale, self.K)
+        # collect a finished check here, not only in step(): when keyframes are pushed faster than the engine
+        # uses them (the search's server gets a whole recording at once), step() runs before the engine and
+        # the first check's future was never collected, so no later check ever started (room_0, 2026-12-07)
+        if self._region_future is not None and self._region_future[1].done():
+            with self._lock:
+                self._region_done.append(self._region_future)
+            self._region_future = None
         if self._n_ev % (self.cfg["novel_check_every"] * stride) == 0 and self._region_future is None:
             snap = self.novelty.snapshot()           # taken here, clustered on the helper thread
+            if self.cfg.get("novel_debug"):
+                sup = self.novelty.support
+                logger.info(f"[novelty] keyframe {kf.idx}: evidence frames {self._n_ev}, cells seen once {int((sup > 0).sum())}, "
+                            f"cells kept (>= {self.cfg['novel_min_frames']} frames) {len(snap[0])}")
             self._region_future = (kf.idx, self._pool.submit(self.novelty.regions_from, *snap))
 
     def _check_regions(self, now_idx: int, regions: list):
+        if regions:     # the biggest few, to see why a region did or did not trigger
+            top = sorted(regions, key=lambda r: -r["voxels"])[:3]
+            logger.info(f"[observe] {len(regions)} new-geometry regions at keyframe {now_idx}; biggest: "
+                        + "; ".join(f"{r['voxels']} vox / {r['frames_seeing']} kf at {np.round(r['centroid'], 2).tolist()}" for r in top))
         for r in regions:
             if r["frames_seeing"] < self.cfg["novel_trigger_frames"] or r["voxels"] < self.cfg["novel_trigger_voxels"]:
                 continue
@@ -142,7 +177,43 @@ class ObservationManager:
             if any(np.linalg.norm(c - d) < self.cfg["region_same_m"] for d in self.done_regions):
                 continue
             self.done_regions.append(c)
-            self._schedule(r["best_frame"], f"new geometry {r['voxels']} voxels at {r['centroid']}", now_idx)
+            self._schedule(self._view_of(r), f"new geometry {r['voxels']} voxels at {r['centroid']}", now_idx)
+
+    def _view_of(self, r: dict) -> int:
+        """The keyframe to centre a region's detection window on. The one that saw most of its cells is often
+        the nearest view, with the object cut off at the image edge (room_0: the moved vase at the bottom
+        left corner, missed by the detector); among the frames that saw at least half as much, the one
+        with the region nearest the image centre."""
+        seeing = r.get("seeing") or []
+        if not seeing:
+            return r["best_frame"]
+        top = max(k for _, k in seeing)
+        c = np.asarray(r["centroid"], np.float64)
+        h, w = self._rays.shape[:2]
+        best, best_d = r["best_frame"], np.inf
+        for i, k in seeing:
+            P = self._poses.get(i)
+            if P is None or k < 0.5 * top:
+                continue
+            x, y, z = P[:3, :3].T @ (c - P[:3, 3])
+            if z < 0.3:
+                continue
+            u, v = self.K[0, 0] * x / z + self.K[0, 2], self.K[1, 1] * y / z + self.K[1, 2]
+            d = np.hypot((u - w / 2) / w, (v - h / 2) / h)
+            if d < best_d:
+                best, best_d = i, d
+        return int(best)
+
+    def final_regions(self, now_idx: int):
+        """After the last keyframe: one region check over everything the video added since the last one."""
+        fut = self._region_future
+        if fut is not None:
+            fut[1].result()
+        self.step(now_idx)
+        try:
+            self._check_regions(now_idx, self.novelty.regions())
+        except Exception:  # noqa: BLE001
+            logger.exception("[observe] final region extraction failed")
 
     def on_events(self, events: list, now_idx: int):
         for e in events:
@@ -162,11 +233,16 @@ class ObservationManager:
 
     # ── per keyframe ──
     def step(self, now_idx: int, flush: bool = False):
-        if self._region_future is not None and self._region_future[1].done():
-            idx, fut = self._region_future
+        fut = self._region_future
+        if fut is not None and fut[1].done():
             self._region_future = None
+            with self._lock:
+                self._region_done.append(fut)
+        with self._lock:
+            done, self._region_done = self._region_done, []
+        for _, f in done:
             try:
-                self._check_regions(now_idx, fut.result())
+                self._check_regions(now_idx, f.result())
             except Exception:  # noqa: BLE001
                 logger.exception("[observe] region extraction failed")
         half = self.cfg["detect_window"] // 2
@@ -302,7 +378,12 @@ class ObservationManager:
         geo = max(ov_ab, ov_ba)
         close = float(np.linalg.norm(a.pts.mean(0) - b.pts.mean(0))) < self.cfg["obs_same_place_m"]
         same_name = a.raw.get("class_name") == b.raw.get("class_name")
-        return (geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= 0.55) or (same_name and close and cos >= 0.6)
+        # same name, one centred in the other's box: room_0's moved chair, seen from two sides 0.43 m apart, was added twice
+        g = self.cfg["obs_same_box_margin_m"]
+        inside = g >= 0 and any(np.all(p.mean(0) >= q.min(0) - g) and np.all(p.mean(0) <= q.max(0) + g)
+                                for p, q in ((a.pts, b.pts), (b.pts, a.pts)))
+        return ((geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= 0.55)
+                or (same_name and (close or inside) and cos >= 0.6))
 
     @staticmethod
     def _combine(a: Observed, b: Observed) -> Observed:
@@ -331,8 +412,29 @@ class ObservationManager:
                     k.parent_obs = merged.uid
             self.log.append({"event": "merged", "kept": merged.uid, "dropped": dropped, "detections": merged.n_det})
 
+    def _parts(self, rows: list, observed: list):
+        """An added object whose centre lies in a bigger added or moved object's box (grown by part_margin_m) is a
+        part of it, not an object: room_0's moved chair came as "chair" and its seat cushion "pillow", both added.
+        A vase on an added table sits above the table's box, so it stays an object."""
+        g = self.cfg["part_margin_m"]
+        if g < 0:
+            return
+        big = [(r, observed[r["index"]].pts) for r in rows if r["decision"] in ("added", "moved")]
+        for r in rows:
+            if r["decision"] != "added":
+                continue
+            c = observed[r["index"]].pts.mean(0)
+            n = len(observed[r["index"]].pts)
+            for o, pts in big:
+                if o is r or len(pts) <= n:
+                    continue
+                if np.all(c >= pts.min(0) - g) and np.all(c <= pts.max(0) + g):
+                    r["decision"] = f"part of {o['object']}"
+                    break
+
     # ── §8.2 ──
-    def associate(self, labels: list, dcfg: dict, observed: list | None = None) -> dict:
+    def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None,
+                  near: list | None = None) -> dict:
         from scipy.spatial import cKDTree
 
         m = self.m
@@ -352,7 +454,8 @@ class ObservationManager:
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
-                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None)
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near)
+        self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
                 r["decision"] = f"ignored: only {len(observed[r['index']].grid_idx)} voxels"

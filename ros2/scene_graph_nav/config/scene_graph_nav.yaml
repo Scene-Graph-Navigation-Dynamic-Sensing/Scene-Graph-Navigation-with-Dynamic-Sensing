@@ -1,0 +1,25 @@
+scene_graph_nav:
+  ros__parameters:
+    # Target sources. task_plan_path: a plan from scripts/run_task_planning.py,
+    # read once at start-up; empty = wait for the target topic.
+    task_plan_path: ""
+    plan_frame: map                     # frame of the plan's navigation_target (scene-graph map)
+    target_topic: scene_graph/target
+    object_updates_topic: scene_graph/object_updates
+
+    # Nav2
+    action_name: navigate_to_pose
+    global_frame: map                   # Nav2 global frame; targets are transformed into it with tf2
+    robot_base_frame: base_link
+    behavior_tree: ""                   # empty = bt_navigator's default tree
+
+    # Goal
+    standoff_distance: 0.8              # m short of the object centroid, facing it
+    goal_timeout_s: 180.0               # cancel a goal not reached by then; 0 = no limit
+    send_timeout_s: 15.0                # give up if the server or the transform is missing this long
+
+    # Object updates
+    move_threshold_m: 0.3               # an object that moved this far gets a new goal
+    min_resend_interval_s: 2.0          # resends closer together wait
+
+    feedback_log_period_s: 2.0

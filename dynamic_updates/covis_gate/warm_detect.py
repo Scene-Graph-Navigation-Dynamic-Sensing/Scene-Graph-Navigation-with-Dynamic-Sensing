@@ -78,22 +78,12 @@ class WarmPipeline:
             import scripts.run_static_scene_graph as RS
 
             cfg = self.cfg
-            det_cfg = cfg["detection"]
-            if det_cfg.get("backend") == "panoptic":     # same choice as run_static_scene_graph.py
-                from perception.detection.panoptic_detector import from_config as panoptic_from_config
-                self.detector = panoptic_from_config(det_cfg)
-            else:
-                self.detector = RS.TrackedYOLOEDetector(
-                    tracker=det_cfg.get("tracker", "botsort.yaml"), mask_box_filter=det_cfg.get("mask_box_filter"),
-                    tighten_box_to_mask=det_cfg.get("tighten_box_to_mask", False), validation=det_cfg.get("validation"),
-                    weights_path=det_cfg["weights"], conf_thresh=det_cfg["conf_thresh"], iou_thresh=det_cfg["iou_thresh"],
-                    img_size=det_cfg["img_size"], device=det_cfg["device"],
-                    fix_channel_order=det_cfg.get("fix_channel_order", True))
+            # same detector and naming as run_static_scene_graph.py (detection.backend, semantic_decoding.naming)
+            self.detector = RS.build_detector(cfg["detection"])
             sem = cfg["semantic_decoding"]
-            kw = dict(novic_dir=sem["novic_dir"], checkpoint_path=sem["novic_checkpoint"], gencfg=sem["gencfg"],
-                      guide_targets=sem["guide_targets"], embedding_batch_size=sem.get("embedding_batch_size", 8))
-            self.novic = RS.NOVICDecoder(device=sem["device"], **kw)
-            self.extra_embedders = [(lambda device=device: RS.NOVICDecoder(device=device, **kw))
+            make_embedder, self.namer = RS.build_naming(sem, self.detector)
+            self.novic = make_embedder(sem["device"])
+            self.extra_embedders = [(lambda device=device: make_embedder(device))
                                     for device in sem.get("extra_embedding_devices") or []]
             self.InstanceFusion = RS.build_instance_fusion_class(cfg["external"]["scene_graph_generation_root"])
             self.everyday_names = RS.load_everyday_names(cfg)
@@ -154,11 +144,13 @@ class WarmPipeline:
         if self.error is not None:
             raise self.error
         fusion = self._fusion()
+        if hasattr(self.detector, "reset"):     # a new video: fresh tracks (and YOLOE naming evidence) per job
+            self.detector.reset()
 
         def prepare():
             vd = voxel_map()
             fusion.start_new_scan(vd)
-            fusion.start_stream(vd, decode_fn=self.novic.decode_embeddings,
+            fusion.start_stream(vd, decode_fn=self.namer or self.novic.decode_embeddings,
                                 track_end_frames=fcfg.get("track_end_frames", 10),
                                 min_merge_overlap=fcfg.get("min_merge_overlap", 0.3))
 
@@ -175,7 +167,8 @@ class WarmPipeline:
         with timer.stage("6_instance_fusion_finalize"):
             objects, _ = fusion.finalize(obj_min_detections=fcfg["obj_min_detections"])
         objects, scene_graph, node_embeddings = RS.build_graph_from_objects(
-            cfg, objects, view_dataset, self.novic, self.everyday_names, timer=timer)
+            cfg, objects, view_dataset, self.novic, self.everyday_names, timer=timer, namer=self.namer)
+        self._rename(objects)
         for obj in objects:
             obj.pop("mask", None)
         RS.save_scene_graph(scene_graphs_dir, scene_name, scene_graph, objects, node_embeddings,
@@ -183,6 +176,27 @@ class WarmPipeline:
         timer.save(dataset_dir / "stage_timings.json")
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
                 "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()}}
+
+    def _rename(self, objects: list):
+        """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is
+        nearest to. A window sees an object in a few frames, and YOLOE's open vocabulary named room_0's vase
+        "armadillo" / "ferret", the moved chair "pillow"; the memory's own names plus common household things
+        keep a new object nameable by the planner. The first name is kept in "window_name"."""
+        vocab = self.cfg.get("rename_vocab")
+        if not vocab or not objects:
+            return
+        if getattr(self, "_vocab", None) != vocab:
+            text = np.asarray(self.novic.embed_text(list(vocab)), dtype=np.float32)
+            self._vocab, self._text = vocab, text / np.linalg.norm(text, axis=1, keepdims=True)
+        for obj in objects:
+            emb = obj.get("semantic_embedding", obj.get("clip_ft"))
+            if emb is None:
+                continue
+            emb = emb.detach().cpu().numpy() if hasattr(emb, "detach") else np.asarray(emb)
+            emb = emb.astype(np.float32).ravel()
+            name = self._vocab[int(np.argmax(self._text @ (emb / max(float(np.linalg.norm(emb)), 1e-8))))]
+            obj["window_name"] = obj.get("class_name")
+            obj["class_name"] = name
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)

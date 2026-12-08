@@ -1,0 +1,5 @@
+# Evaluating the default detector (backend yoloe_clean) on Replica room_0: the stuff probe must not have seen the
+# scene, so use the one trained on the other seven (scripts/train_yoloe_stuff_probe.py --heldout room_0).
+detection:
+  yoloe_clean:
+    probe: {enabled: true, path: "configs/stuff_probe/yoloe_heldout_room_0.npz"}

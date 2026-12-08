@@ -22,6 +22,9 @@ def build_occupancy_map(
     occ_threshold: int = 100,
     conservative: bool = False,
     occ_avoid: int = 2,
+    extra_points: np.ndarray | None = None,
+    extra_threshold: int = 5,
+    extra_min_height: float = 0.25,
 ) -> Map:
     """Bins `voxel_map`'s occupied 3D points into a 2D (x, y) occupancy grid.
 
@@ -31,6 +34,15 @@ def build_occupancy_map(
     cells with zero observed points at all (never scanned) are also marked
     occupied -- safer near unmapped regions, at the cost of blocking
     potentially-valid free space.
+
+    extra_points (N, 3), same frame: obstacle points measured after the map
+    was built (the robot's depth camera while it searches, see
+    task_planning/object_search.obstacle_points). A cell with at least
+    extra_threshold of them inside [max(min_height, extra_min_height),
+    max_height] is occupied too (the higher floor cut absorbs the robot's
+    roll and pitch, which the 2-D pose does not have):
+    objects added or moved since mapping, or too thin in the map to pass
+    occ_threshold.
     """
     bounds = voxel_map.bounds
     points = voxel_map.index_to_point(list(voxel_map.indexes_colors_mapping_dict.keys()))
@@ -58,6 +70,16 @@ def build_occupancy_map(
     any_counts = any_counts.reshape((ybins, xbins))
 
     occ_map = counts >= occ_threshold
+
+    if extra_points is not None and len(extra_points):
+        ep = np.asarray(extra_points, dtype=float)
+        ep = ep[(ep[:, 2] >= max(min_height, extra_min_height)) & (ep[:, 2] <= max_height)]
+        ex = np.floor((ep[:, 0] - origin[0] + resolution / 2) / resolution).astype(np.int32)
+        ey = np.floor((ep[:, 1] - origin[1] + resolution / 2) / resolution).astype(np.int32)
+        inside = (ex >= 0) & (ex < xbins) & (ey >= 0) & (ey < ybins)
+        extra = np.zeros(ybins * xbins, dtype=np.int32)
+        np.add.at(extra, ey[inside] * xbins + ex[inside], 1)
+        occ_map |= extra.reshape((ybins, xbins)) >= extra_threshold
     occ_map_copy = occ_map.copy()
 
     for i in range(occ_map.shape[0]):
