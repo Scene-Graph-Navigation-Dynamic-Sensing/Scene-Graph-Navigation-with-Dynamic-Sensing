@@ -90,6 +90,9 @@ class Server:
             wcfg["rename_vocab"] = rename_vocab(args.memory)
         if ccfg["detect_min_name_score"] >= 0:
             wcfg["label_mapper"]["min_name_score"] = ccfg["detect_min_name_score"]
+        # a window's graph is read only for what each object stands on (observe._load): walls, "attached to",
+        # "above" were 5.2 of its 10 s (dyn6 replay)
+        wcfg["scene_graph"]["extra_relations"] = {**(wcfg["scene_graph"].get("extra_relations") or {}), "enabled": False}
         # the workers are spawned here: they see detect_gpu as their only GPU (cuda:0); this process keeps its own
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         if ccfg.get("detect_gpu") is not None:
