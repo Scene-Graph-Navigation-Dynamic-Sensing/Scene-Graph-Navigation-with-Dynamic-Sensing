@@ -165,7 +165,7 @@ class WarmPipeline:
             cfg, fusion, self.detector, self.novic, frame_names=[f"{i:06d}" for i in range(num_frames)],
             load_image=lambda i: np.asarray(Image.open(dataset_dir / "rgb" / f"{i:06d}.jpg"), dtype=np.uint8),
             frame_voxels=lambda i: (voxel_map().pixel_index_mappings[i], voxel_map().pixel_index_masks[i]),
-            prepare=prepare, on_update=None, det_viz_dir=viz_root / "detection",
+            prepare=prepare, on_update=None, det_viz_dir=viz_root / "detection" if cfg["outputs"].get("window_debug_frames", True) else None,
             obj_min_detections=fcfg["obj_min_detections"], extra_embedders=self.extra_embedders,
             live_interval_s=0.0)
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):

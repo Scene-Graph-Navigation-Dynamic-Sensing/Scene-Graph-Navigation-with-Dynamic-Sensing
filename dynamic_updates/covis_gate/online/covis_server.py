@@ -86,6 +86,7 @@ class Server:
         job_root = Path(ccfg["job_dir"])
         job_root.mkdir(parents=True, exist_ok=True)
         wcfg = warm_detect.run_config(cfg, job_root / "viz")
+        wcfg["outputs"]["window_debug_frames"] = bool(ccfg["window_debug_frames"])
         if ccfg["rename_detections"]:
             wcfg["rename_vocab"] = rename_vocab(args.memory)
         if ccfg["detect_min_name_score"] >= 0:
