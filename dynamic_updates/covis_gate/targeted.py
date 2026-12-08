@@ -149,9 +149,10 @@ class ChangedMap:
     def __init__(self, memory_map, gone_idx, new_colours: dict):
         self.memory = memory_map
         self.resolution, self.bounds, self.voxel_num = memory_map.resolution, memory_map.bounds, memory_map.voxel_num
-        gone = set(int(i) for i in gone_idx)
-        self.indexes_colors_mapping_dict = {ix: c for ix, c in memory_map.indexes_colors_mapping_dict.items()
-                                            if ix not in gone}
+        # a copy, then the few changed voxels out: filtering all of a room's millions in a comprehension took 2.3 s
+        self.indexes_colors_mapping_dict = dict(memory_map.indexes_colors_mapping_dict)
+        for ix in set(int(i) for i in gone_idx):
+            self.indexes_colors_mapping_dict.pop(ix, None)
         self.indexes_colors_mapping_dict.update(new_colours)
         self.observed = new_colours
 
