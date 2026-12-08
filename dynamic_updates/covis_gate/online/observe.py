@@ -438,13 +438,16 @@ class ObservationManager:
         from scipy.spatial import cKDTree
 
         m = self.m
+        tt = [time.perf_counter()]
         if observed is None:
             with self._lock:
                 observed = list(self.observed)
         self.observed_used = observed
         absent_rows = np.isin(m.owner, [n for n in range(m.n_obj) if labels[n] == "absent"])
         remaining_tree = cKDTree(m.pts[~absent_rows])
+        tt.append(time.perf_counter())
         mem_obj_pts = [m.pts[m.owner == n] for n in range(m.n_obj)]
+        tt.append(time.perf_counter())
         objs = []
         for o in observed:
             d = dict(o.raw)
@@ -455,6 +458,7 @@ class ObservationManager:
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
                             mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near)
+        tt.append(time.perf_counter())
         self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
@@ -466,5 +470,9 @@ class ObservationManager:
                 r["support_share"] = round(self.novelty.support_share(observed[r["index"]].pts), 3)
                 if r["decision"] == "added" and r["support_share"] < self.cfg["min_support_share"]:
                     r["decision"] = f"unsupported: {r['support_share']:.0%} on persistent new geometry"
+        tt.append(time.perf_counter())
         assoc["observed"] = observed
+        assoc["seconds"] = dict(zip(("tree", "object_points", "decide", "checks"), np.round(np.diff(tt), 2).tolist()))
+        assoc["seconds"]["memory_points"] = int(len(m.pts))
+        logger.info(f"[observe] associate {assoc['seconds']}")
         return assoc

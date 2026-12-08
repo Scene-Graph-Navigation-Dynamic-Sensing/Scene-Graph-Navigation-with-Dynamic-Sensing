@@ -185,7 +185,7 @@ class Server:
         saved = self.publisher.save(name, m.sg_dir)
         t_saved = time.perf_counter()
         builds = self.publisher.history[n_hist:]
-        graph_timing = {"associate_s": round(t_assoc - t_up, 2), "build_wait_s": round(t_built - t_assoc, 2),
+        graph_timing = {"associate_s": round(t_assoc - t_up, 2), "associate_split_s": (assoc or {}).get("seconds"), "build_wait_s": round(t_built - t_assoc, 2),
                         "earlier_build_running": busy, "builds": builds,
                         "save_s": round(t_saved - t_built, 2), "save_split_s": saved.get("seconds")}
         logger.info(f"[graph {name}] {graph_timing}")
