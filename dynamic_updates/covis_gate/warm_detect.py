@@ -131,11 +131,14 @@ class WarmPipeline:
                           scene_graph_generation_root=cfg["external"]["scene_graph_generation_root"],
                           resolution=fcfg["voxel_resolution"])
         box, lock = {}, threading.Lock()
+        job.add_done_callback(lambda _: box.setdefault("job_s", round(time.time() - t0, 2)))
 
         def voxel_map():
             with lock:
                 if "vd" not in box:
+                    t = time.time()
                     box["vd"] = RS.restore_view_dataset(job.result())
+                    box["restore_s"] = round(time.time() - t, 2)
             return box["vd"]
 
         waited = time.time()
@@ -187,7 +190,8 @@ class WarmPipeline:
                             view_dataset=view_dataset)
         timer.save(dataset_dir / "stage_timings.json")
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
-                "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()}}
+                "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()},
+                "voxel_map_s": {"job_done_at": box.get("job_s"), "restore": box.get("restore_s")}}
 
     def _rename(self, objects: list):
         """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is
