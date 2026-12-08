@@ -106,7 +106,16 @@ class Server:
                 os.environ.pop("CUDA_VISIBLE_DEVICES", None)
             else:
                 os.environ["CUDA_VISIBLE_DEVICES"] = visible
-        self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
+        prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile the memory load (speed work)
+        if prof_dir:
+            import cProfile
+
+            prof = cProfile.Profile()
+            self.model = prof.runcall(MemoryModel, REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
+            Path(prof_dir).mkdir(parents=True, exist_ok=True)
+            prof.dump_stats(str(Path(prof_dir) / "memory_load.prof"))
+        else:
+            self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
         self.engine = OnlineCovis(self.model, ccfg, self.K)
         # source_dir None: the rgb of a window is written from the keyframe (names repeat across requests)
         self.manager = ObservationManager(self.model, self.engine, self.worker, ccfg, self.K,
