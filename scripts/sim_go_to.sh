@@ -212,12 +212,15 @@ if [[ -n $DYNAMIC ]]; then
     if [[ -z ${SEARCH_NO_SERVER:-} ]]; then
         # its own GPU (SEARCH_SERVER_GPU, default the run's): with the verifier's models on one 16 GB card it ran out of memory
         # SEARCH_DETECT_GPU: the GPU of its detection windows (YOLOE-26x + CLIP did not fit beside the server)
+        # SEARCH_EMBED_GPU: the windows' CLIP on its own GPU (with YOLOE on one GPU each slowed the other ~2x); YOLOE
+        # alone (~1.2 GB) then fits beside the server: SEARCH_DETECT_GPU=<server's GPU> SEARCH_EMBED_GPU=<another>
         SRV_GPU=${SEARCH_SERVER_GPU:-${CUDA_VISIBLE_DEVICES:-0}}
         # SEARCH_SERVER_CONFIG: the server's own config (its detection windows' detector and naming), default SEARCH_CONFIG
         CUDA_VISIBLE_DEVICES=$SRV_GPU python dynamic_updates/covis_gate/online/covis_server.py \
             --config "${SEARCH_SERVER_CONFIG:-${SEARCH_CONFIG:-configs/pipeline.yaml}}" \
             --memory "$(basename "$SG0" .pkl)" --memory_data "$SCENE" --dir "$SRV" --set ${SEARCH_SERVER_SET:-novel_trigger_frames=3 novel_trigger_voxels=60 detect_max_windows=8 detect_min_name_score=0.05} \
-            ${SEARCH_DETECT_GPU:+detect_gpu=$SEARCH_DETECT_GPU} > "$SRV/stdout.log" 2>&1 &
+            ${SEARCH_DETECT_GPU:+detect_gpu=$SEARCH_DETECT_GPU} ${SEARCH_EMBED_GPU:+embed_gpu=$SEARCH_EMBED_GPU} \
+            > "$SRV/stdout.log" 2>&1 &
         SRV_PID=$!
         echo "change detection server starting (pid $SRV_PID, log $SRV/server.log)"
         trap 'touch "$SRV/stop"; sleep 3; kill $SRV_PID 2> /dev/null || true; python -c "from scripts.sim_explore import Nav2; Nav2.stop(None)" > /dev/null 2>&1 || true' EXIT
