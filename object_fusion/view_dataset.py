@@ -59,6 +59,16 @@ def _frame_inliers(recorder_dir: str, cnt: int, nb_neighbors: int, std_ratio: fl
     return mask, np.amin(world, axis=0), np.amax(world, axis=0)
 
 
+def sum_rows_by_index(inverse, values, n: int):
+    """np.add.at(np.zeros((n, k)), inverse, values) by one bincount per column: the same float64 sums, added in the
+    same order, ~10x faster (add.at was 1.8 of a 9 s voxel map for a 30-frame window)."""
+    import numpy as np
+
+    inverse = np.asarray(inverse).ravel()
+    values = np.asarray(values, dtype=np.float64)
+    return np.stack([np.bincount(inverse, weights=values[:, j], minlength=n) for j in range(values.shape[1])], axis=1)
+
+
 def _frame_voxels(recorder_dir: str, cnt: int, mask, lower, higher, resolution: float, voxel_num):
     """Pass 2, one frame: ViewDataset.voxelize() -- the pixel -> voxel index map
     and each voxel's mean colour in this frame."""
@@ -78,8 +88,7 @@ def _frame_voxels(recorder_dir: str, cnt: int, mask, lower, higher, resolution: 
     mapping[index_mask] = (voxels[..., 0] * voxel_num[1] * voxel_num[2] + voxels[..., 1] * voxel_num[2]
                            + voxels[..., 2])
     unique, inverse, counts = np.unique(mapping[index_mask], return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, 3))
-    np.add.at(summed, inverse, color[index_mask])
+    summed = sum_rows_by_index(inverse, color[index_mask], unique.size)
     return mapping, index_mask, summed / counts[:, np.newaxis], unique
 
 
@@ -132,8 +141,7 @@ def build_view_dataset_parallel(recorder_dir: str, scene_graph_generation_root: 
     all_colours = np.vstack([c for _, _, c, _ in second])
     all_indexes = np.hstack([u for _, _, _, u in second])
     unique, inverse, counts = np.unique(all_indexes, return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, all_colours.shape[1]))
-    np.add.at(summed, inverse, all_colours)
+    summed = sum_rows_by_index(inverse, all_colours, unique.size)
     vd.indexes_colors_mapping_dict = dict(zip(unique, summed / counts[:, np.newaxis]))
     return vd
 

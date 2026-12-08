@@ -105,7 +105,7 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     from PIL import Image
 
     from object_fusion._dovsg_import import ensure_dovsg_importable
-    from object_fusion.view_dataset import _frame_voxels
+    from object_fusion.view_dataset import _frame_voxels, sum_rows_by_index
     from scripts.compare_video_poses import edge_free_mask
 
     ensure_dovsg_importable(scene_graph_generation_root)
@@ -143,8 +143,7 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     all_colours = np.vstack([c for _, _, c, _ in second])
     all_indexes = np.hstack([u for _, _, _, u in second])
     unique, inverse, counts = np.unique(all_indexes, return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, all_colours.shape[1]))
-    np.add.at(summed, inverse, all_colours)
+    summed = sum_rows_by_index(inverse, all_colours, unique.size)
     colours = dict(zip(unique, summed / counts[:, np.newaxis]))
     vd._packed_colours = (np.fromiter(colours.keys(), dtype=np.int64, count=len(colours)),
                           np.asarray(list(colours.values()), dtype=np.float32))
