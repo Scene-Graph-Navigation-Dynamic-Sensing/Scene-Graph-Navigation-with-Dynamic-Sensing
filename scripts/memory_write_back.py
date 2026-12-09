@@ -23,6 +23,7 @@ calls this when the target was found away from its remembered place.
 from __future__ import annotations
 
 import json
+import pickle
 import sys
 import time
 from pathlib import Path
