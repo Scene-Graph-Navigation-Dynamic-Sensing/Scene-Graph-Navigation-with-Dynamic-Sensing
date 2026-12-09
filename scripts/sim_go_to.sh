@@ -117,6 +117,14 @@ echo "map -> sim alignment: $ALIGN ($(python -c "import json; print(json.load(op
 # steps 2-4: plan from the robot's pose to GOAL_ARGS and walk there. Returns A*'s exit code.
 # In search mode a stalled Go2 (wedged on furniture) backs up SEARCH_BACKUP_M and
 # re-plans once from where it then stands.
+# the newest of the given files. Not `ls -t | head -1`: under pipefail, head exiting before ls finished
+# writing ended the run with SIGPIPE (exit 141, room_0 test M3_plant, 2026-12-09)
+newest() {
+    local f n=""
+    for f in "$@"; do [[ -e $f && ( -z $n || $f -nt $n ) ]] && n=$f; done
+    echo "$n"
+}
+
 walk_to() {
     local TRY
     for TRY in 1 2; do
@@ -161,7 +169,7 @@ walk_once() {
         echo "A* planning failed (exit $RC)"
         return $RC
     fi
-    NP=$(ls -t outputs/navigation_plans/${ROOM}_*.json | head -1)
+    NP=$(newest outputs/navigation_plans/${ROOM}_*.json)
 
     if [[ -n $NAV2 ]]; then
         local STOPD=1.0 A PREV="" GP T0
@@ -496,7 +504,7 @@ else
     RC=${PIPESTATUS[0]}
     set -e
     if [[ $RC -eq 0 ]]; then
-        TP=$(ls -t outputs/task_plans/${ROOM}_*.json | head -1)
+        TP=$(newest outputs/task_plans/${ROOM}_*.json)
         GOAL_ARGS=(--task_plan "$TP")
         NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
         NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")

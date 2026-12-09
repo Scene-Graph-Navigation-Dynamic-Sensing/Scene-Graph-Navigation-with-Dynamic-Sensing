@@ -102,13 +102,23 @@ def kill_leftovers(since_ts):
     multiprocessing workers (a failed run once left two workers holding 4 GB of GPU 1)."""
     age = time.time() - since_ts
     killed = []
-    for l in sh("ps -u $(id -u) -o pid=,ppid=,etimes=,cmd=").stdout.splitlines():
-        pid, ppid, et, cmd = l.split(None, 3)
-        if int(et) > age:
-            continue                                     # older than the run: not ours
-        if any(k in cmd for k in ("covis_server.py", "search_memory.py", "verify_target.py")) or (
-                "multiprocessing.spawn" in cmd and ppid == "1"):
-            os.kill(int(pid), signal.SIGKILL); killed.append(pid)
+    # a worker becomes an orphan (ppid 1) only once its server is killed: pass again until none is left
+    # (2026-12-09 M3_plant: one pass killed the server and left its worker holding 4 GB of GPU 1)
+    for _ in range(3):
+        n = len(killed)
+        for l in sh("ps -u $(id -u) -o pid=,ppid=,etimes=,cmd=").stdout.splitlines():
+            pid, ppid, et, cmd = l.split(None, 3)
+            if int(et) > age or pid in killed:
+                continue                                 # older than the run: not ours
+            if any(k in cmd for k in ("covis_server.py", "search_memory.py", "verify_target.py")) or (
+                    "multiprocessing.spawn" in cmd and ppid == "1"):
+                try:
+                    os.kill(int(pid), signal.SIGKILL); killed.append(pid)
+                except ProcessLookupError:
+                    pass
+        if len(killed) == n and n:
+            break
+        time.sleep(2)
     if killed:
         log(f"killed leftovers {killed}")
 
