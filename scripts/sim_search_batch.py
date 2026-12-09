@@ -83,9 +83,34 @@ def preflight():
 
 
 def gpus_busy():
-    out = sh("nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits").stdout
-    used = {int(i): int(m) for i, m in (l.split(",") for l in out.strip().splitlines())}
-    return {g: used.get(g, 0) for g in (1, 2) if used.get(g, 0) > 1500}
+    """GPU 1/2 memory (MiB) held by other jobs. Ollama (the planner's fallback) and the sim do not count."""
+    idx = dict(l.split(", ")[::-1] for l in
+               sh("nvidia-smi --query-gpu=index,uuid --format=csv,noheader").stdout.strip().splitlines())
+    used = {}
+    for l in sh("nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader,nounits").stdout.strip().splitlines():
+        pid, uuid, mib = [x.strip() for x in l.split(",")]
+        cmd = sh(f"ps -o cmd= -p {pid}").stdout
+        if "ollama" in cmd or "isaac_go2_ros2" in cmd:
+            continue
+        g = int(idx.get(uuid, -1))
+        used[g] = used.get(g, 0) + int(mib)
+    return {g: m for g, m in used.items() if g in (1, 2) and m > 1500}
+
+
+def kill_leftovers(since_ts):
+    """Kill what a finished run left behind: its change-detection server, verifier and their
+    multiprocessing workers (a failed run once left two workers holding 4 GB of GPU 1)."""
+    age = time.time() - since_ts
+    killed = []
+    for l in sh("ps -u $(id -u) -o pid=,ppid=,etimes=,cmd=").stdout.splitlines():
+        pid, ppid, et, cmd = l.split(None, 3)
+        if int(et) > age:
+            continue                                     # older than the run: not ours
+        if any(k in cmd for k in ("covis_server.py", "search_memory.py", "verify_target.py")) or (
+                "multiprocessing.spawn" in cmd and ppid == "1"):
+            os.kill(int(pid), signal.SIGKILL); killed.append(pid)
+    if killed:
+        log(f"killed leftovers {killed}")
 
 
 def wait_ready(max_wait_s=7200):
@@ -269,6 +294,7 @@ def write_md(rows, path):
 
 def main():
     global SCENE
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))      # so `kill` still restores the memory
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("matrix")
     ap.add_argument("out")
@@ -336,8 +362,18 @@ def main():
             (run_dir / "layout.json").write_text(json.dumps({"moves": chain_layout, "move_log": str(move_log)}))
 
             start_ts = time.time()
-            rc, lines, total = run_task(run, label, first_in_chain, run_dir, M["timeout_s"], M["search_places"])
-            p = parse_log(lines)
+            for attempt in range(3):
+                rc, lines, total = run_task(run, label, first_in_chain, run_dir, M["timeout_s"], M["search_places"])
+                kill_leftovers(start_ts)
+                p = parse_log(lines)
+                planning_failed = rc == 1 and any("task planning failed" in l for l in lines)
+                if not (planning_failed and p["walk_s"] == 0 and attempt < 2):
+                    break
+                shutil.copy(run_dir / "run.log", run_dir / f"run_planning_failed_{attempt}.log")
+                row["note"] = f"planning failed {attempt + 1}x before the robot moved, retried"
+                log(f"run {run['id']}: task planning failed before the robot moved; retry in 120 s")
+                time.sleep(120)
+                start_ts = time.time()
             z = robot_z()
             fell = p["fell"] or rc == 5 or (z is not None and z < 0.25)
 
@@ -356,6 +392,8 @@ def main():
                 outcome = "clean_not_found" if rc == 4 else ("false_found" if p["found_xy"] else f"exit_{rc}")
             elif rc == 0 and err_m is not None:
                 outcome = "found" if err_m <= M["success_radius_m"] else "wrong_place"
+            elif rc == 1 and any("task planning failed" in l for l in lines):
+                outcome = "planning_failed"
             elif rc == 0 and p["found_by"]:
                 outcome = "found_no_xy"
             elif rc == 4:
