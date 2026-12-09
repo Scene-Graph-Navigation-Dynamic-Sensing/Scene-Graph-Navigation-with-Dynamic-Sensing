@@ -145,20 +145,36 @@ def restart_sim():
     return r.returncode == 0
 
 
-def move_objects(moves):
-    """Move the objects; returns (move log path or None, error text or None)."""
+def moved_poses(move_log):
+    """{object id: (x, y)} of the moves the sim made, from its move log."""
+    if not move_log or not Path(move_log).is_file():
+        return {}
+    res = json.load(open(move_log)).get("result") or {}
+    return {m["id"]: (m["x"], m["y"]) for m in res.get("moved", [])}
+
+
+def move_objects(moves, run_dir):
+    """Move the objects; returns (move log path or None, error text or None). Every requested move
+    must be made: the mover skips a spot that is too near the robot or overlaps another object,
+    prints "skip:" and still exits 0, and the 2026-12-09 campaign then ran 8 tasks with the target
+    or a distractor left at home."""
     if not moves:
         return None, None
     before = set(os.listdir(MOVE_LOGS))
     args = " ".join(f"--move {k}={x},{y},0" for k, (x, y) in moves.items())
     r = sh(f"cd {SIM_DIR} && ./sim_objects.sh move {args}", timeout=300)
+    (run_dir / "move.txt").write_text(r.stdout + r.stderr)
     new = sorted(set(os.listdir(MOVE_LOGS)) - before)
     if r.returncode != 0 or not new:
         return None, f"move failed (rc {r.returncode}): {(r.stdout + r.stderr)[-300:]}"
-    failed = []
+    done = {}
     for f in new:
-        failed += json.load(open(MOVE_LOGS / f)).get("result", {}).get("failed", [])
-    return MOVE_LOGS / new[-1], (f"moves failed: {failed}" if failed else None)
+        done |= moved_poses(MOVE_LOGS / f)
+    missed = [k for k, xy in moves.items() if k not in done or math.dist(done[k], xy) > 0.05]
+    if missed:
+        skips = [ln.strip() for ln in r.stdout.splitlines() if ln.startswith(("skip:", "REJECTED", "    - "))]
+        return MOVE_LOGS / new[-1], f"moves not made: {missed}; {' | '.join(skips)[:400]}"
+    return MOVE_LOGS / new[-1], None
 
 
 def stop_task():
@@ -319,7 +335,7 @@ def rescore(M, out):
     for r in csv.DictReader(open(out / "results.csv")):
         old[r["id"]] = r                                     # the last row of a run id wins
     runs = {r["id"]: r for r in M["runs"]}
-    rows = []
+    rows, chain_layout = [], {}
     for rid, o in old.items():
         log_path, lay = out / rid / "run.log", out / rid / "layout.json"
         if rid not in runs or not log_path.exists():
@@ -329,7 +345,15 @@ def rescore(M, out):
         rc = m.group(2) if m else "?"
         rc = int(rc) if rc.lstrip("-").isdigit() else rc
         p = parse_log(lines)
-        layout = {k: tuple(v) for k, v in json.loads(lay.read_text())["moves"].items()} if lay.exists() else {}
+        # the layout the sim made (older layout.json files hold the asked moves, some never made)
+        move_log = json.loads(lay.read_text()).get("move_log") if lay.exists() else None
+        made = moved_poses(move_log) if move_log not in (None, "None") else {}
+        chain = runs[rid].get("chain")
+        chain_layout = (chain_layout if chain and runs[rid].get("moves") is None else {}) | made
+        layout = dict(chain_layout)
+        missed = [k for k in (runs[rid].get("moves") or {}) if k not in made]
+        if missed:
+            o["note"] = f"moves not made: {missed}"
         z = float(o["robot_z"]) if o.get("robot_z") not in ("", None, "None") else None
         fell = p["fell"] or rc == 5 or (z is not None and z < 0.25)
         outcome, success, gt_xy, err_m = classify(runs[rid], M, rc, p, fell, layout)
@@ -424,11 +448,12 @@ def main():
                     record(row); continue
                 if chain:                                  # a chain starts from the exploration memory
                     latest.unlink(missing_ok=True); updates.unlink(missing_ok=True)
-            move_log, err = move_objects(run.get("moves") or {})
+            move_log, err = move_objects(run.get("moves") or {}, run_dir)
             if err:
-                row |= {"outcome": "infra", "note": err}
-                record(row); continue
-            chain_layout |= {k: tuple(v) for k, v in (run.get("moves") or {}).items()}
+                row |= {"outcome": "layout_not_made", "note": err}
+                log(f"run {run['id']}: {err}; not run")
+                record(row); prev_chain = None; continue
+            chain_layout |= moved_poses(move_log)           # the poses the sim reports, not the asked ones
             (run_dir / "layout.json").write_text(json.dumps({"moves": chain_layout, "move_log": str(move_log)}))
 
             start_ts = time.time()
