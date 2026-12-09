@@ -47,15 +47,14 @@ def main() -> int:
     near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
     if not cands:
         # the memory may know the object under another name (a stool mapped as "ottoman", a basket as
-        # "shoe"): the node within 0.5 m of where it was found is that object
+        # "shoe"). A node of another class is never moved: at 0.46 m the nearest one was a sofa (room_0
+        # test R2_pot, 2026-12-09). A node that close means the memory already has something there.
         others = [k for k in nodes if d["node_centroids"].get(k) is not None]
         k = min(others, key=near, default=None)
-        if k is None or near(k) > 0.5:
-            # the task itself succeeded: a memory with no node for the target is not an error
-            print(f"no {target} node in {src} and none within 0.5 m of {xyz.round(2).tolist()}; memory not updated")
-            return 0
-        print(f"no {target} node in {src}: using {k} ({nodes[k].node_class}), {near(k):.2f} m from where it was found")
-        cands = [k]
+        where = f"{k} ({nodes[k].node_class}) {near(k):.2f} m away" if k else "no node"
+        # the task itself succeeded: a memory with no node for the target is not an error
+        print(f"no {target} node in {src} (nearest: {where}); memory not updated")
+        return 0
     known = cands
     if original:
         o = load_scene_graph(Path(original))["scene_graph"].object_nodes
