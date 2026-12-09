@@ -342,20 +342,27 @@ def build_scene_graph_dovsg(
     # ── part-level objects: "belong" to whatever they touch most ──
     for part in [o for o in instance_objects
                  if o["class_name"] in part_level_classes and o["class_id"] in new_ids - stale_ids]:
-        import faiss
+        from scipy.spatial import cKDTree
 
-        part_points = view_dataset.index_to_point(part["indexes"])
-        index = faiss.IndexFlatL2(part_points.shape[1])
-        index.add(part_points)
+        # share of a candidate parent's points within `threshold` of the part. A KD-tree query bounded by the
+        # threshold, and no query at all for a candidate whose box is farther than it: the brute-force faiss
+        # search this replaces took 7.9 s for room_0's door against its 25 objects (same rates: d < threshold)
+        part_points = np.asarray(view_dataset.index_to_point(part["indexes"]), dtype=np.float64)
         threshold = resolution * 10
-
         best, best_rate = None, 0.0
-        for class_id, info in mapping.items():
-            parent_points = view_dataset.index_to_point(info["ins_obj"]["indexes"])
-            distances, _ = index.search(parent_points, 1)
-            rate = float(np.sum(distances < threshold ** 2) / len(distances))
-            if rate > best_rate:
-                best, best_rate = class_id, rate
+        if len(part_points):
+            tree = cKDTree(part_points)
+            plo, phi = part_points.min(0) - threshold, part_points.max(0) + threshold
+            for class_id, info in mapping.items():
+                parent_points = np.asarray(view_dataset.index_to_point(info["ins_obj"]["indexes"]), dtype=np.float64)
+                if not len(parent_points):
+                    continue
+                if np.any(parent_points.min(0) > phi) or np.any(parent_points.max(0) < plo):
+                    continue
+                distances, _ = tree.query(parent_points, k=1, distance_upper_bound=threshold)
+                rate = float(np.sum(distances < threshold) / len(distances))
+                if rate > best_rate:
+                    best, best_rate = class_id, rate
 
         if best is not None and best in graph.object_nodes:
             graph.add_node(parent=graph.object_nodes[best], node_class=part["class_name"],
@@ -408,7 +415,9 @@ def build_scene_graph_dovsg(
     if extra_relations and extra_relations.get("enabled"):
         from scene_graph.builder.extra_relations import build_extra_relations
 
-        if scene_points is None and hasattr(view_dataset, "indexes_colors_mapping_dict"):
+        if scene_points is None and hasattr(view_dataset, "voxel_arrays"):      # e.g. the change detection's map
+            scene_points = view_dataset.index_to_point(view_dataset.voxel_arrays()[0])
+        elif scene_points is None and hasattr(view_dataset, "indexes_colors_mapping_dict"):
             keys = view_dataset.indexes_colors_mapping_dict.keys()
             scene_points = view_dataset.index_to_point(np.fromiter(keys, dtype=np.int64, count=len(keys)))
         points_by_id = {o["class_id"]: view_dataset.index_to_point(o["indexes"]) for o in instance_objects}

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -140,20 +141,99 @@ def prepare_subset_dataset(new_dir: Path, obs_dir: Path, observations: dict, key
 
 # ─── map update that touches only the changed objects ───
 
+class OverlayVoxels(MutableMapping):
+    """{voxel index: colour} = a base dict, minus `gone`, plus `new` (new wins), without copying the base. Writes and
+    deletions go to the overlay (copy on write): the base, the memory's map, is never changed, so one graph build
+    cannot leak into the next. Copying room_0's 6.65 M-voxel dict for every build took 2.4 s."""
+
+    def __init__(self, base: dict, gone, new: dict):
+        self._base, self._gone, self._new = base, set(int(i) for i in gone), dict(new)
+
+    def __getitem__(self, k):
+        if k in self._new:
+            return self._new[k]
+        if k in self._gone:
+            raise KeyError(k)
+        return self._base[k]
+
+    def __contains__(self, k):
+        return k in self._new or (k not in self._gone and k in self._base)
+
+    def __setitem__(self, k, v):
+        self._new[k] = v
+
+    def __delitem__(self, k):
+        if k not in self:
+            raise KeyError(k)
+        self._new.pop(k, None)
+        if k in self._base:
+            self._gone.add(k)
+
+    def __iter__(self):
+        yield from self._new
+        for k in self._base:
+            if k not in self._gone and k not in self._new:
+                yield k
+
+    def __len__(self):
+        hidden = sum(1 for k in self._gone if k in self._base and k not in self._new)
+        extra = sum(1 for k in self._new if k not in self._base)       # a base key in new is counted in the base
+        return len(self._base) - hidden + extra
+
+    def arrays(self, base_idx: np.ndarray, base_cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(indexes, colours) given the base's arrays: vectorised, never voxel by voxel over the base."""
+        from navigation.voxel_map import voxel_dict_to_arrays
+
+        drop = np.fromiter(self._gone | set(self._new), dtype=np.int64)
+        keep = ~np.isin(base_idx, drop) if len(drop) else np.ones(len(base_idx), bool)
+        new_idx, new_cols = voxel_dict_to_arrays(self._new)
+        return np.concatenate([base_idx[keep], new_idx]), np.concatenate([base_cols[keep], new_cols])
+
+
+def _overlay_changes(ov: "OverlayVoxels") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from navigation.voxel_map import voxel_dict_to_arrays
+
+    removed = np.fromiter((k for k in ov._gone if k in ov._base and k not in ov._new), dtype=np.int64)
+    set_ids, set_cols = voxel_dict_to_arrays(ov._new)
+    return removed, set_ids, set_cols
+
+
+def memory_arrays(memory_map) -> tuple[np.ndarray, np.ndarray]:
+    """The memory map's (indexes, colours), computed once per map and kept on it. The change detection never writes
+    to the memory's dict (ChangedMap writes to its overlay), so they stay valid."""
+    cached = getattr(memory_map, "_covis_arrays", None)
+    if cached is None or cached[2] is not memory_map.indexes_colors_mapping_dict:
+        if hasattr(memory_map, "voxel_arrays"):
+            idx, cols = memory_map.voxel_arrays()
+        else:
+            from navigation.voxel_map import voxel_dict_to_arrays
+            idx, cols = voxel_dict_to_arrays(memory_map.indexes_colors_mapping_dict)
+        cached = (idx, cols, memory_map.indexes_colors_mapping_dict)
+        memory_map._covis_arrays = cached
+    return cached[0], cached[1]
+
+
 class ChangedMap:
     """The ViewDataset API the graph builder and the saver read (index_to_point,
     resolution, bounds, colours), on the memory's grid: the memory's voxels,
     minus those of removed and moved objects, plus those of added and moved
-    objects with the colours the new video gave them. No frame is voxelised."""
+    objects with the colours the new video gave them. No frame is voxelised,
+    and the memory's voxels are not copied (OverlayVoxels)."""
 
     def __init__(self, memory_map, gone_idx, new_colours: dict):
         self.memory = memory_map
         self.resolution, self.bounds, self.voxel_num = memory_map.resolution, memory_map.bounds, memory_map.voxel_num
-        gone = set(int(i) for i in gone_idx)
-        self.indexes_colors_mapping_dict = {ix: c for ix, c in memory_map.indexes_colors_mapping_dict.items()
-                                            if ix not in gone}
-        self.indexes_colors_mapping_dict.update(new_colours)
+        self.indexes_colors_mapping_dict = OverlayVoxels(memory_map.indexes_colors_mapping_dict, gone_idx, new_colours)
         self.observed = new_colours
+
+    def voxel_arrays(self) -> tuple[np.ndarray, np.ndarray]:
+        """(indexes (N,) int64, colours (N, 3) float32) of the changed map, for the saver and the relation builder."""
+        return self.indexes_colors_mapping_dict.arrays(*memory_arrays(self.memory))
+
+    def voxel_changes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(voxel ids removed from the memory, voxel ids set (added or recoloured), their colours): what a change file
+        (serializer.save_scene_graph_changes) stores instead of the whole map."""
+        return _overlay_changes(self.indexes_colors_mapping_dict)
 
     def index_to_point(self, indexes):
         return self.memory.index_to_point(indexes)
