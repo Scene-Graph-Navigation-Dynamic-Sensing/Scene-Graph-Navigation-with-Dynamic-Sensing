@@ -1,4 +1,6 @@
 import pickle
+
+import numpy as np
 from types import SimpleNamespace
 
 from scene_graph.storage.serializer import build_voxel_map_snapshot, load_scene_graph
@@ -17,7 +19,10 @@ def test_build_voxel_map_snapshot_extracts_expected_fields():
     snapshot = build_voxel_map_snapshot(view_dataset)
     assert snapshot["resolution"] == 0.01
     assert snapshot["bounds"] == (0.0, 5.0, 0.0, 5.0, 0.0, 2.0)
-    assert snapshot["indexes_colors_mapping_dict"] == {1: (0.1, 0.2, 0.3)}
+    # the voxels as arrays, not as the dict (see test_voxel_map_arrays.py)
+    assert snapshot["voxel_indexes"].tolist() == [1]
+    assert np.allclose(snapshot["voxel_colors"], [[0.1, 0.2, 0.3]])
+    assert "indexes_colors_mapping_dict" not in snapshot
 
 
 def test_load_scene_graph_tolerates_missing_voxel_map(tmp_path):

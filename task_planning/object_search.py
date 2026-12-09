@@ -48,6 +48,25 @@ EXTRA_CLASSES = (
     "plate", "toy", "shoe", "person", "television", "laptop", "remote control", "towel",
 )
 
+# The name test and the instance test per embedding space (the saved graph's
+# "embedding_space"). CLIP's values are the ones tuned on room_0 (see
+# instance_match()); YOLOE's cosines and text scores sit on another scale, so
+# its values are calibrated on Replica (scripts/calibrate_yoloe_embedding.py):
+#   logit_scale      softmax temperature of target_probs()
+#   min_prob         a crop names the target at this probability
+#   weak_prob        not found, but this high: look again from closer
+#   min_margin       instance_match(): nearer a target instance by this much
+#   strong_margin    ... by this much: the target, whatever its name scores
+SEARCH_PARAMS = {
+    "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05},
+    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.062, "strong_margin": 0.116},
+}
+
+
+def search_params(space: str) -> dict:
+    return dict(SEARCH_PARAMS[space])
+
+
 # Left ZED camera of the sim Go2 in the robot base frame (x forward, y left,
 # z up), metres: isaac-go2-ros2 go2/go2_sensors.py add_zed_camera()
 # mount_translation (0.35, 0, 0.15) plus half the 0.12 m baseline.

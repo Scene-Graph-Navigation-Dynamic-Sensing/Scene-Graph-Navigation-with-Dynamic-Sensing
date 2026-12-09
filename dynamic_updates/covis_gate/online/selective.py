@@ -4,7 +4,9 @@ warm_detect.WarmPipeline runs the pipeline's own streaming fusion (YOLOE + BoT-S
 embedding -> InstanceFusion -> naming -> scene graph). On lap_remove_2 it spent 25 of its 30 s embedding crops:
 17.6 detections a frame, 83 ms a crop, a track's embedding re-computed on every frame it appears in.
 
-Here the embedding step is a policy (PolicyStreamingFusion._embed_loop): a track is embedded the first time it is
+With semantic_decoding.embedding "yoloe" (semantic_decoding/yoloe_embedder.py) there is no crop embedder: each
+detection's YOLOE embedding comes out of the detector's own pass and is used as it is (no skipping). With "clip",
+the embedding step is a policy (PolicyStreamingFusion._embed_loop): a track is embedded the first time it is
 seen, and again only when `every` frames have passed or its box has grown by `growth` (a better, closer view);
 in between the track's last embedding stands in. Fusion averages a track's embeddings, so this changes each
 track's mean embedding very little (earlier measurement: cosine 0.994 to the all-frames mean on lap_in_1 with
@@ -46,6 +48,9 @@ def make_policy_class(base):
             tracks: dict[int, dict] = {}
             try:
                 embedder = make_embedder()
+                # semantic_decoding.embedding "yoloe": every detection already carries its own embedding, so there
+                # is nothing to save by reusing a track's last one; each detection keeps its own
+                every_detection = getattr(embedder, "space", None) == "yoloe"
                 while True:
                     item = self._to_embed.get()
                     if item is _END or self._errors:
@@ -56,7 +61,8 @@ def make_policy_class(base):
                     for d in range(n):
                         tid = int(track_ids[d])
                         st = tracks.get(tid) if tid >= 0 else None
-                        if st is None or idx - st["idx"] >= POLICY["every"] or _box_area(boxes[d]) >= POLICY["growth"] * st["area"]:
+                        if (every_detection or st is None or idx - st["idx"] >= POLICY["every"]
+                                or _box_area(boxes[d]) >= POLICY["growth"] * st["area"]):
                             need.append(d)
                     fresh = embedder.embed_crops([crops[d] for d in need]) if need else np.empty((0, 0), np.float32)
                     emb = None
@@ -167,7 +173,7 @@ def _init_selective(cfg: dict, log_path: str, policy: dict):
     if fast:
         RS.load_view_dataset_for_transfer = fast_view_dataset_for_transfer
     pipe = warm_detect._STATE["pipeline"]
-    if pipe.error is None:
+    if pipe.error is None and getattr(pipe.novic, "space", None) != "yoloe":
         # CLIP in batches of 32 instead of 8 (+ empty_cache after each): the same embeddings (max difference 6e-8),
         # 2.1x faster per crop on this GPU.
         pipe.novic.embedding_batch_size = int(POLICY["embed_batch"])

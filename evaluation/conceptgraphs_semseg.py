@@ -78,8 +78,8 @@ def load_gt(scene: str, root: Path = CG_GT_ROOT) -> tuple[np.ndarray, np.ndarray
     return xyz @ T0[:3, :3].T + T0[:3, 3], cls
 
 
-def class_text_features(decoder) -> np.ndarray:
-    emb = decoder.embed_text([PROMPT.format(c) for c in CLASS_NAMES])
+def class_text_features(decoder, prompt: str = PROMPT) -> np.ndarray:
+    emb = decoder.embed_text([prompt.format(c) for c in CLASS_NAMES])
     return emb / np.linalg.norm(emb, axis=1, keepdims=True)
 
 
