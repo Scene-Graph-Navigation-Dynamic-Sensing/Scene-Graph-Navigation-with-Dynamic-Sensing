@@ -263,6 +263,27 @@ def localize_clusters(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_C
     return sorted(((np.median(np.array(g), axis=0), len(g)) for g in groups), key=lambda t: -t[1])
 
 
+def localize_views(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_CAMERA, max_range: float = 6.0):
+    """Like localize_clusters(), for detections = (frame id, pose, depth, bbox): returns
+    [(median point, number of distinct frames in the group), ...], most frames first.
+    The views of one object agree on where it is: two frames that each show a different
+    look-alike are two groups of one frame (room_0 test R2_pot, 2026-12-09: a jar by the sofa
+    and the pot on the coffee table, 2 m apart, counted as 2 views of the pot)."""
+    groups: list[tuple[list, set]] = []
+    for fid, *d in detections:
+        p = localize([tuple(d)], K, mount, max_range)
+        if p is None:
+            continue
+        for pts, frames in groups:
+            if np.hypot(*(np.median(pts, axis=0)[:2] - p[:2])) < radius:
+                pts.append(p)
+                frames.add(fid)
+                break
+        else:
+            groups.append(([p], {fid}))
+    return sorted(((np.median(np.array(pts), axis=0), len(frames)) for pts, frames in groups), key=lambda t: -t[1])
+
+
 def next_place(centroids: dict, searched: Iterable[str], robot_xy, skip_classes: Iterable[str] = (),
                node_class: dict | None = None):
     """The nearest node not yet searched (floor-plane distance from the robot),

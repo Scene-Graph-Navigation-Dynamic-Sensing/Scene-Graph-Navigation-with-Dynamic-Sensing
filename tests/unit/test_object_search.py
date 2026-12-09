@@ -91,6 +91,19 @@ def test_localize_takes_the_median_point():
     assert localize([(POSE, np.zeros((720, 1280)), box)], K) is None
 
 
+def test_localize_views_counts_frames_per_place():
+    from task_planning.object_search import localize_views
+    near, far = np.full((720, 1280), 2.0), np.full((720, 1280), 4.0)
+    box = (600, 320, 680, 400)
+    # two frames of one object, and a look-alike 2 m behind it in a third frame
+    groups = localize_views([("a", POSE, near, box), ("a", POSE, near, box), ("b", POSE, near, box),
+                             ("c", POSE, far, box)], K)
+    assert [n for _, n in groups] == [2, 1]
+    assert np.allclose(groups[0][0], camera_points_to_world(640.0, 360.0, 2.0, POSE, K))
+    # one frame each of two objects 2 m apart is no place seen twice
+    assert [n for _, n in localize_views([("a", POSE, near, box), ("b", POSE, far, box)], K)] == [1, 1]
+
+
 def test_candidate_classes_puts_target_first_and_drops_its_variants():
     c = candidate_classes("vase", ["sofa", "vase", "flower vase", "pot"], extra=["pot", "cup"])
     assert c == ["vase", "cup", "pot", "sofa"]

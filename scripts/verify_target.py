@@ -39,8 +39,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, instance_margin, localize, localize_clusters, obstacle_points,
-                                         target_found, target_probs, visible_nodes)
+from task_planning.object_search import (candidate_classes, instance_margin, localize_clusters, localize_views,
+                                         obstacle_points, target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
 
@@ -213,7 +213,7 @@ def main() -> int:
                        "best_target_prob": float(probs.max()) if len(probs) else 0.0})
         if f.name in views:
             pose, depth = views[f.name]
-            hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            hits += [(f.name, pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
             raw_hits += [(pose, depth, b) for p, b in zip(raw, boxes) if p >= args.min_prob]
             weak_hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
@@ -230,15 +230,22 @@ def main() -> int:
         sim_centroids = {k: (T[:3, :3] @ c + T[:3, 3]) for k, c in centroids.items()}
         summary["seen_nodes"] = sorted(visible_nodes(sim_centroids, list(views.values()), K, size))
         Ti = np.linalg.inv(T)
+        one_view = []
         if found:
-            p_sim = localize(hits, K)
-            if p_sim is not None:
-                summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
+            # min_frames frames must see the target at one place, not each a different look-alike
+            groups = localize_views(hits, K)
+            if groups and groups[0][1] >= args.min_frames:
+                summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ groups[0][0] + Ti[:3, 3]]
+                summary["target_frames"] = groups[0][1]
+            elif groups:
+                found = summary["found"] = False
+                summary["not_found_why"] = f"no place seen in {args.min_frames} frames: {[n for _, n in groups]}"
+                one_view = [(p, n, f"seen in {n} frame(s) only") for p, n in groups]
         if not found:
             # every place the target may be, best first: name matches that failed the instance check
             # (min_frames frames), then weak detections; the search tries the first not yet rejected
             # (in room_0 a rejected look-alike hid the real vase when only one was kept)
-            cands = []
+            cands = list(one_view)
             if memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
                 cands += [(p, n, "name match, instance mismatch") for p, n in localize_clusters(raw_hits, K)]
             cands += [(p, n, f"weak: {n} detection(s) >= {args.weak_prob}") for p, n in localize_clusters(weak_hits, K)]
