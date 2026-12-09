@@ -1,0 +1,13 @@
+# CLIP (NOVIC's DFN5B ViT-H-14) embeds a crop of every detection, as before 2026-12-09, with the thresholds tuned on
+# CLIP embeddings. The change detection's and the search's own CLIP values follow the embedding space by themselves
+# (run_covis_update.covis_config, task_planning/object_search.py SEARCH_PARAMS).
+semantic_decoding:
+  embedding: "clip"
+label_mapper:
+  merge_similarity_threshold: 0.9
+  synonym_similarity: 0.8
+object_fusion:
+  sim_threshold: 0.55
+  fragment_embedding_similarity: 0.75
+  track_validation:
+    stuff_probe: {enabled: true, path: configs/stuff_probe/all_replica_3rscan.npz, threshold: 0.7233}

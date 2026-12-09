@@ -98,7 +98,10 @@ def match_nodes(nodes: list[Node], gt_xyz_map: np.ndarray, gt_object_id: np.ndar
             n.status = "pending"            # correct / wrong_name once names are classified
 
 
-def classify_nodes(nodes: list[Node], vocab: list[str], vocab_emb: np.ndarray, decoder, prompt: str) -> None:
+def classify_nodes(nodes: list[Node], vocab: list[str], vocab_emb: np.ndarray, decoder, prompt: str,
+                   embedding_vocab_emb: np.ndarray | None = None) -> None:
+    """Names -> classes with decoder's text (vocab_emb); node embeddings ranked against embedding_vocab_emb, the
+    class names in the node embeddings' own space (default vocab_emb: CLIP graphs)."""
     nouns = sorted({t for n in nodes for t in n.novic_top_k} | {n.name for n in nodes})
     noun_emb = text_embeddings(decoder, nouns, prompt) if nouns else np.zeros((0, vocab_emb.shape[1]))
     noun_to_class = {t: vocab[int(np.argmax(noun_emb[i] @ vocab_emb.T))] for i, t in enumerate(nouns)}
@@ -107,7 +110,7 @@ def classify_nodes(nodes: list[Node], vocab: list[str], vocab_emb: np.ndarray, d
         n.name_class = noun_to_class[n.name]
         n.top_k_classes = [noun_to_class[t] for t in n.novic_top_k]
         e = n.embedding / (np.linalg.norm(n.embedding) + 1e-12)
-        order = np.argsort(-(vocab_emb @ e))
+        order = np.argsort(-((vocab_emb if embedding_vocab_emb is None else embedding_vocab_emb) @ e))
         n.embedding_class = vocab[order[0]]
         n.embedding_top5 = [vocab[i] for i in order[:5]]
         if n.gt_label in index:

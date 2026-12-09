@@ -119,15 +119,14 @@ def plan(
 
     tools = None
     if semantic_decoding_cfg is not None:
-        def _build_novic_decoder():
-            from semantic_decoding.novic.novic_decoder import NOVICDecoder
-            return NOVICDecoder(
-                novic_dir=semantic_decoding_cfg["novic_dir"],
-                checkpoint_path=semantic_decoding_cfg["novic_checkpoint"],
-                gencfg=semantic_decoding_cfg["gencfg"],
-                device=semantic_decoding_cfg.get("device", "cuda"),
-            )
-        tools = [make_clip_similarity_tool(node_embeddings, _build_novic_decoder)]
+        space = data.get("embedding_space", "clip")
+
+        def _build_text_embedder():
+            # the query must be embedded in the space the graph's node embeddings are in (YOLOE's text tower for
+            # a graph built with semantic_decoding.embedding "yoloe", CLIP's otherwise)
+            from semantic_decoding.yoloe_embedder import text_embedder
+            return text_embedder(semantic_decoding_cfg, space)
+        tools = [make_clip_similarity_tool(node_embeddings, _build_text_embedder)]
 
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan

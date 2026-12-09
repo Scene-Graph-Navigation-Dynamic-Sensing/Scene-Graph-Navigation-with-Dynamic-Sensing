@@ -3,7 +3,7 @@ mode, streaming fusion) in a worker process started with the update, so its
 models are loaded by the time the detector is needed.
 
 Run as a subprocess (projection_method.run_memory_pipeline) the pipeline spends
-~30 s loading YOLOE, the CLIP ViT-H embedder and NOVIC before it looks at a
+~30 s loading YOLOE, the CLIP ViT-H embedder and NOVIC (YOLOE alone with semantic_decoding.embedding "yoloe") before it looks at a
 frame; here that happens while relocalisation and the change test run. It is a
 process, not a thread: loading on a thread of the update's own process slowed
 relocalisation by ~10 s (the GIL), and a thread still loading at exit aborted
@@ -81,7 +81,7 @@ class WarmPipeline:
             # same detector and naming as run_static_scene_graph.py (detection.backend, semantic_decoding.naming)
             self.detector = RS.build_detector(cfg["detection"])
             sem = cfg["semantic_decoding"]
-            make_embedder, self.namer = RS.build_naming(sem, self.detector)
+            make_embedder, self.namer = RS.build_naming(sem, self.detector, cfg["detection"])
             self.novic = make_embedder(sem["device"])
             self.extra_embedders = [(lambda device=device: make_embedder(device))
                                     for device in sem.get("extra_embedding_devices") or []]

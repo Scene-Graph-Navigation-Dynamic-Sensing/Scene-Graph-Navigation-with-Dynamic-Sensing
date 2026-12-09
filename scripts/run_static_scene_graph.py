@@ -352,8 +352,14 @@ def build_detector(det_cfg: dict):
     return YOLOESegDetector(**detector_kwargs)
 
 
-def build_naming(sem_cfg: dict, detector):
-    """(make_embedder(device), namer) for semantic_decoding.naming:
+def build_naming(sem_cfg: dict, detector, det_cfg: dict | None = None):
+    """(make_embedder(device), namer) for semantic_decoding.naming and semantic_decoding.embedding.
+
+    embedding (the visual embedding of every detection, for fusion and as the object's stored embedding):
+      "yoloe"  the detector's own YOLOE embedding (semantic_decoding/yoloe_embedder.py); CLIP is not loaded and
+               text goes through YOLOE's text tower. Needs naming "yoloe" and detection.backend "yoloe_clean".
+      "clip"   (default when unset) CLIP / NOVIC embeds a crop of every detection, as below.
+    naming:
       "yoloe"  objects are named from the YOLOE labels of the tracks that fed them (needs detection.backend
                yoloe_clean), so only CLIP is loaded, on its own (semantic_decoding/clip_embedder.py: NOVIC's
                checkpoint embedder without its decoder; identical embeddings): crops for fusion, text for name
@@ -364,6 +370,25 @@ def build_naming(sem_cfg: dict, detector):
     naming = sem_cfg.get("naming", "novic")
     if naming not in ("yoloe", "novic"):
         raise SystemExit(f"semantic_decoding.naming must be 'yoloe' or 'novic', got {naming!r}")
+    embedding = sem_cfg.get("embedding", "clip")
+    if embedding not in ("yoloe", "clip"):
+        raise SystemExit(f"semantic_decoding.embedding must be 'yoloe' or 'clip', got {embedding!r}")
+    if embedding == "yoloe":
+        if naming != "yoloe" or not hasattr(detector, "evidence"):
+            raise SystemExit("semantic_decoding.embedding 'yoloe' needs naming 'yoloe' and detection.backend "
+                             "'yoloe_clean' (there is no CLIP / NOVIC decoder to name from)")
+        from perception.detection.yoloe_clean_detector import YOLOETrackNamer
+        from semantic_decoding.yoloe_embedder import YOLOEEmbedder
+        namer = YOLOETrackNamer(detector.evidence, detector.names, detector.vocab_text,
+                                (sem_cfg.get("yoloe_naming") or {}).get("strategy", "quality_vote"))
+        if sem_cfg.get("extra_embedding_devices"):
+            logger.info("semantic_decoding.embedding 'yoloe': extra_embedding_devices ignored (nothing to embed)")
+            sem_cfg["extra_embedding_devices"] = []
+        det = det_cfg or {"weights": detector.det.weights}
+
+        def make_embedder(device):
+            return YOLOEEmbedder.from_config(sem_cfg, det, device)
+        return make_embedder, namer
     if naming == "yoloe":
         if not hasattr(detector, "evidence"):
             raise SystemExit("semantic_decoding.naming 'yoloe' needs detection.backend 'yoloe_clean'")
@@ -762,7 +787,7 @@ def main():
     # ─── Models: detection (+ tracking), NOVIC, fusion ───
     detector = build_detector(cfg["detection"])
     sem_cfg = cfg["semantic_decoding"]
-    make_embedder, namer = build_naming(sem_cfg, detector)
+    make_embedder, namer = build_naming(sem_cfg, detector, cfg["detection"])
     novic_decoder = make_embedder(sem_cfg["device"])
     decode_fn = namer or novic_decoder.decode_embeddings
 

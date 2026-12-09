@@ -177,15 +177,25 @@ semantic_decoding:
   naming: "yoloe"
   yoloe_naming:
     strategy: "quality_vote"
+  # The visual embedding of every detection: fusion, the object's stored embedding, the change detection's matching
+  # and the search. "yoloe" (default since 2026-12-09): the detector's own 512-d YOLOE embedding, from the same
+  # forward pass (semantic_decoding/yoloe_embedder.py); CLIP is never loaded and text goes through YOLOE's text tower
+  # (yoloe_text_weights). On Replica it separates same / different objects better than CLIP (AUC 0.806 vs 0.771) and
+  # saved ~0.8 s a frame of CLIP crop embedding (results/yoloe_embedding_calibration/report.md). Its cosines sit on
+  # another scale, so the thresholds below on an embedding cosine are CLIP's operating points carried over
+  # (scripts/calibrate_yoloe_embedding.py). "clip": NOVIC's CLIP DFN5B ViT-H-14 embeds a crop of every detection, as
+  # before; configs/replica_variants/clip_embedding.yaml sets it with CLIP's thresholds.
+  embedding: "yoloe"
+  yoloe_text_weights: "/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg.pt"
 
 # ─── Label Mapper (semantic_decoding/label_mapper) ───
 label_mapper:
-  merge_similarity_threshold: 0.9   # merge near-duplicate labels within a scene
+  merge_similarity_threshold: 0.867 # merge near-duplicate labels within a scene (text cosine; CLIP: 0.9)
   # name confidence = the top label's beam score plus its synonyms' in the beam
   # (text cosine >= synonym_similarity); real objects on IMG_6100 scored >= 0.25,
   # guesses <= 0.11
   min_name_score: 0.15
-  synonym_similarity: 0.8
+  synonym_similarity: 0.689        # text cosine of YOLOE's text tower (CLIP: 0.8)
   # A label not in this list (e.g. "billfold", "office furniture") is replaced
   # by the listed name that best matches the object's image, nudged towards
   # the label by everyday_name_weight. null (default since 2026-12-07) keeps labels as they are: the list holds
@@ -198,7 +208,7 @@ label_mapper:
 # ─── Object Fusion (object_fusion) — spatial + visual only, no text classes ───
 object_fusion:
   voxel_resolution: 0.01
-  sim_threshold: 0.55
+  sim_threshold: 0.439             # 0.3 overlap + 0.7 cosine; YOLOE embeddings (CLIP: 0.55)
   vis_weight: 0.7                   # spatial_weight + vis_weight + text_weight must sum to 1.0
   spatial_weight: 0.3
   text_weight: 0.0                  # no text similarity in this pipeline (must stay 0.0)
@@ -232,14 +242,16 @@ object_fusion:
   merge_fragments: true
   fragment_containment: 0.5
   fragment_point_distance_m: 0.05
-  fragment_embedding_similarity: 0.75
+  fragment_embedding_similarity: 0.543   # YOLOE embeddings (CLIP: 0.75; the cosine scale differs, see above)
   fragment_conflict_min_score: 0.3   # a track-end name at or above this counts as confident
   # Thing/stuff probe at track commit (object_fusion/instance_fusion.py): logistic regression on the track's
-  # averaged embedding; a track with p(stuff) > threshold is rejected as wall / floor / ceiling. This one is
-  # trained on all 8 Replica scenes + 3RScan (threshold: <= 2% of training things rejected); Replica evaluations
-  # use the held-out probes in configs/stuff_probe/ (configs/replica_variants/probe_heldout_*.yaml) instead.
+  # averaged embedding; a track with p(stuff) > threshold is rejected as wall / floor / ceiling. With YOLOE
+  # embeddings it is the detection-level YOLOE probe (trained on all 8 Replica scenes) on the track's mean, at the
+  # threshold rejecting 2% of the training scenes' object tracks (64% of their wall / floor tracks); Replica
+  # evaluations use the held-out probes (configs/replica_variants/yoloe_track_probe_heldout_*.yaml). CLIP's probe:
+  # all_replica_3rscan.npz at 0.7233 (configs/replica_variants/clip_embedding.yaml).
   track_validation:
-    stuff_probe: {enabled: true, path: configs/stuff_probe/all_replica_3rscan.npz, threshold: 0.7233}
+    stuff_probe: {enabled: true, path: configs/stuff_probe/yoloe_all_replica.npz, threshold: 0.4122}
 
 # ─── Scene Graph Builder (scene_graph/builder) ───
 # Mirrors dovsg.memory.scene_graph.scene_graph_processer.SceneGraphProcesser's

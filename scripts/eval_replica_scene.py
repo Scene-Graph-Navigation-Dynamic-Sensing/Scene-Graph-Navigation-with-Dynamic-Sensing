@@ -96,9 +96,11 @@ def pipeline_step(args, out: Path, scene_name: str, raw_dir: Path) -> None:
     log = log_path.read_text()
     # naming "novic" loads NOVICDecoder, which falls back to a stub on failure; naming "yoloe" (default) loads only
     # CLIPEmbedder, which raises instead of falling back, so its load message is enough
-    if "NOVIC decoder loaded" not in log and "loaded on its own (no NOVIC decoder)" not in log:
-        raise SystemExit("neither NOVIC nor the CLIP embedder loaded (stub decoder used); results would be "
-                         "meaningless. See pipeline.log")
+    # semantic_decoding.embedding "yoloe" loads YOLOE's text tower and no CLIP
+    if ("NOVIC decoder loaded" not in log and "loaded on its own (no NOVIC decoder)" not in log
+            and "YOLOE text model" not in log):
+        raise SystemExit("neither NOVIC, the CLIP embedder nor YOLOE's text model loaded (stub decoder used); "
+                         "results would be meaningless. See pipeline.log")
     (out / "pipeline_wall_time_s.txt").write_text(f"{time.time() - t0:.1f}\n")
     # the per-frame debug folders are ~4 MB a frame; keep every 20th
     for sub in ("detection", "semantic_decoding"):
@@ -223,10 +225,23 @@ def main() -> int:
     if decoder.is_stub:
         raise SystemExit("NOVIC failed to load; run with HF_HUB_OFFLINE=1")
     vocab = gt.vocabulary
+    # Names are scored with NOVIC's CLIP text whatever the graph's embeddings (comparable across runs). The node
+    # embeddings are ranked against class names in their own space: YOLOE's text tower for a YOLOE graph, with
+    # plain class names as YOLOE's vocabulary is encoded (semantic_decoding/yoloe_embedder.py).
+    space = payload["embedding_space"]
     vocab_emb = text_embeddings(decoder, vocab, args.prompt)
-    classify_nodes(nodes, vocab, vocab_emb, decoder, args.prompt)
-    cg_feats = cg.class_text_features(decoder)
-    naming_vocab = naming_eval.load_vocabulary(decoder)       # NOVIC's target nouns + their text embeddings
+    if space == "yoloe":
+        from semantic_decoding.yoloe_embedder import text_embedder
+        ye = text_embedder(cfg["semantic_decoding"], "yoloe", cfg["detection"])
+        space_vocab_emb = text_embeddings(ye, vocab, "{}")
+        cg_feats = cg.class_text_features(ye, "{}")
+        naming_vocab = naming_eval.load_vocabulary(decoder, ye)   # NOVIC's target nouns, YOLOE text embeddings
+        ye.close()
+    else:
+        space_vocab_emb = vocab_emb
+        cg_feats = cg.class_text_features(decoder)
+        naming_vocab = naming_eval.load_vocabulary(decoder)       # NOVIC's target nouns + their text embeddings
+    classify_nodes(nodes, vocab, vocab_emb, decoder, args.prompt, embedding_vocab_emb=space_vocab_emb)
     decoder.close()
 
     ret = retrieval_metrics(nodes, len(vocab))
@@ -253,7 +268,7 @@ def main() -> int:
             "stride": source.get("stride"), "pose_depth": "ground truth", "prompt": args.prompt,
             "match_dist_m": args.match_dist_m, "min_purity": args.min_purity,
             "min_visible_vertices": args.min_visible_vertices, "alignment_check": source.get("alignment_check"),
-            "variant": args.tag or "baseline", "overrides": args.override,
+            "variant": args.tag or "baseline", "overrides": args.override, "embedding_space": space,
             "pipeline_stage_seconds": timings}
     artifacts.dump_json(out / "metrics.json", {"info": info, "retrieval": ret, "nodes": node_m,
                                                "segmentation": seg_m})

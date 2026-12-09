@@ -1,0 +1,5 @@
+# Track-level stuff probe for evaluating office_4 with YOLOE embeddings: the YOLOE probe that never saw office_4, at the threshold
+# rejecting 2% of its training scenes' object tracks (scripts/calibrate_yoloe_embedding.py).
+object_fusion:
+  track_validation:
+    stuff_probe: {enabled: true, path: configs/stuff_probe/yoloe_heldout_office_4.npz, threshold: 0.3595}

@@ -93,7 +93,10 @@ def person_masks(cfg: dict, image_rgb: np.ndarray) -> list[np.ndarray]:
 def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
     """One frame: YOLOE (+ BoT-SORT) boxes, masks, confidences, track ids, and
     the padded crop of each detection. Detector and crops see the frame after
-    the optional brightness correction (detection.enhance); the map does not."""
+    the optional brightness correction (detection.enhance); the map does not.
+    With semantic_decoding.embedding "yoloe" each detection's own YOLOE
+    embedding takes the place of its crop (semantic_decoding/yoloe_embedder.py
+    embed_crops() stacks them)."""
     from perception.image_enhance import enhance
     from semantic_decoding.novic.crop_utils import extract_crop
 
@@ -101,11 +104,18 @@ def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
     image_rgb = enhance(image_rgb, cfg["detection"].get("enhance"))
     h, w = image_rgb.shape[:2]
     detections = detector.track(image_rgb) if tracked else detector.detect(image_rgb)
+    own_embedding = sem_cfg.get("embedding", "clip") == "yoloe"
+    embs = np.zeros((0, 512), np.float32)
     if detections:
         boxes = np.stack([d.bbox for d in detections])
         masks = np.stack([d.mask for d in detections])
         confs = np.array([d.conf for d in detections])
         track_ids = np.array([d.track_id for d in detections]) if tracked else np.full(len(detections), -1)
+        if own_embedding:
+            if any(getattr(d, "embedding", None) is None for d in detections):
+                raise RuntimeError("semantic_decoding.embedding 'yoloe' needs a detector that returns YOLOE "
+                                   "embeddings (detection.backend 'yoloe_clean')")
+            embs = np.stack([np.asarray(d.embedding, np.float32) for d in detections])
     else:
         boxes, masks = np.zeros((0, 4)), np.zeros((0, h, w), dtype=bool)
         confs, track_ids = np.zeros((0,)), np.zeros((0,), dtype=int)
@@ -121,6 +131,8 @@ def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
             if not keep.all():
                 logger.debug("person filter: dropped %d of %d detections", int((~keep).sum()), len(keep))
                 boxes, masks, confs, track_ids = boxes[keep], masks[keep], confs[keep], track_ids[keep]
+                if own_embedding:
+                    embs = embs[keep]
     # detection.validation.pixel_ownership / purity_weighting (perception/detection/detection_validation.py):
     # a mask lying inside a larger one is subtracted from it (for the voxels AND the crop, whose removed pixels
     # are filled so CLIP does not see the inner object); each embedding is weighted by how much of its box is
@@ -129,6 +141,17 @@ def detect_frame(cfg: dict, image_rgb: np.ndarray, detector, tracked: bool):
     own, pur = val.get("pixel_ownership") or {}, val.get("purity_weighting") or {}
     images = [image_rgb] * len(boxes)
     weights = np.ones(len(boxes))
+    if own_embedding:
+        # the detection's own YOLOE embedding is its visual embedding: nothing to crop or re-embed. Pixel ownership
+        # still trims the masks (voxels); the embedding is of the detection as YOLOE saw it.
+        if len(boxes) and (own.get("enabled") or pur.get("enabled")):
+            from perception.detection import detection_validation as dv
+            mlist = [m.astype(bool) for m in masks]
+            if pur.get("enabled"):
+                weights = dv.purity_weights(boxes, mlist, pur.get("floor", 0.1))
+            if own.get("enabled"):
+                masks = np.stack(dv.pixel_ownership(mlist, own.get("containment", 0.8), own.get("min_owned_frac", 0.1))[0])
+        return boxes, masks, confs, track_ids, list(embs), weights
     if len(boxes) and (own.get("enabled") or pur.get("enabled")):
         from perception.detection import detection_validation as dv
         mlist = [m.astype(bool) for m in masks]

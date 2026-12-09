@@ -39,7 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from task_planning.object_search import target_found
+from task_planning.object_search import search_params, target_found
 
 logger = logging.getLogger("eval_object_search")
 
@@ -153,16 +153,18 @@ def main() -> int:
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
     from scripts.verify_target import frame_target_probs, load_graph, load_models
 
-    models = load_models(cfg)
+    node_class, _, _, space = load_graph(args.scene_graph)
+    graph_classes = set(node_class.values())
+    sp = search_params(space)
+    models = load_models(cfg, space)
     if models is None:
         return 1
-    graph_classes = set(load_graph(args.scene_graph)[0].values())
 
     def check(frames: list[int], class_text) -> dict:
         per_frame = []
         for f in frames:
             rgb = cv2.cvtColor(cv2.imread(str(ep / "rgb" / f"{f:06d}.png")), cv2.COLOR_BGR2RGB)
-            per_frame.append(frame_target_probs(rgb, class_text, *models)[0])
+            per_frame.append(frame_target_probs(rgb, class_text, *models, logit_scale=sp["logit_scale"])[0])
         return {"n_frames": len(frames),
                 "found": target_found(per_frame, args.min_prob, args.min_frames) if frames else None,
                 "best_prob": [round(float(p.max()), 3) if len(p) else 0.0 for p in per_frame]}

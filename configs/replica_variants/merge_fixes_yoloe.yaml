@@ -1,0 +1,6 @@
+# merge_fixes.yaml for YOLOE embeddings: the same operating points on YOLOE's cosine scale
+# (results/yoloe_embedding_calibration/report.md; CLIP values 0.75 / 0.6).
+object_fusion:
+  min_merge_cosine: 0.568
+  rematch_min_containment: 0.7
+  track_split_cosine: 0.387

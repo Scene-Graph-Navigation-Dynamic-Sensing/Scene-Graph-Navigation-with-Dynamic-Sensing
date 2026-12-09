@@ -15,8 +15,11 @@ PersistedVoxelMap decodes indexes produced by the real ViewDataset
 identically.
 
 Kept in sync by contract with scene_graph/storage/serializer.py's
-`voxel_map` pickle block (see `_build_voxel_map_snapshot` there) -- if either
-side's encoding changes, the other must change with it.
+`voxel_map` pickle block (see `build_voxel_map_snapshot` there) -- if either
+side's encoding changes, the other must change with it. The block holds the
+voxels as two arrays (voxel_indexes, voxel_colors); pickles saved before
+2026-12-09 hold the dict itself (indexes_colors_mapping_dict) and still load.
+In memory the map is always the dict.
 """
 from __future__ import annotations
 
@@ -89,6 +92,15 @@ class PersistedVoxelMap:
         pcd.colors = o3d.utility.Vector3dVector(colors)
         return pcd
 
+    def voxel_arrays(self) -> tuple[np.ndarray, np.ndarray]:
+        """(voxel indexes (N,) int64, colours (N, 3) float32) of the map. For a map loaded from the array format and
+        never edited since, the loaded arrays; otherwise read from the dict."""
+        frozen = getattr(self, "_frozen_arrays", None)
+        d = self.indexes_colors_mapping_dict
+        if frozen is not None and d is frozen[2] and not d.written:
+            return frozen[0], frozen[1]
+        return voxel_dict_to_arrays(d)
+
     @classmethod
     def from_dict(cls, d: dict | None) -> "PersistedVoxelMap":
         if d is None:
@@ -98,8 +110,55 @@ class PersistedVoxelMap:
                 "to save_scene_graph(). Re-run the fusion pipeline and save the scene again."
             )
         xmin, xmax, ymin, ymax, zmin, zmax = d["bounds"]
-        return cls(
+        bounds = Bounds(xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax, zmin=zmin, zmax=zmax)
+        if "voxel_indexes" in d:            # array format (serializer.build_voxel_map_snapshot)
+            idx = np.asarray(d["voxel_indexes"], dtype=np.int64)
+            cols = np.asarray(d["voxel_colors"], dtype=np.float32)
+            colours = WriteTrackingDict(zip(idx.tolist(), cols))
+            vm = cls(resolution=d["resolution"], bounds=bounds, indexes_colors_mapping_dict=colours)
+            vm._frozen_arrays = (idx, cols, colours)      # valid while this dict is the map's and unwritten
+            return vm
+        return cls(                         # dict format: pickles saved before 2026-12-09
             resolution=d["resolution"],
-            bounds=Bounds(xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax, zmin=zmin, zmax=zmax),
+            bounds=bounds,
             indexes_colors_mapping_dict=d["indexes_colors_mapping_dict"],
         )
+
+
+def _noting_write(name: str):
+    base = getattr(dict, name)
+
+    def method(self, *a, **k):
+        self.written = True
+        return base(self, *a, **k)
+    method.__name__ = name
+    return method
+
+
+class WriteTrackingDict(dict):
+    """A dict that notes any write (written = True), so arrays it was built from are known to be stale. Reads are
+    the plain dict's."""
+    written = False
+    __setitem__ = _noting_write("__setitem__")
+    __delitem__ = _noting_write("__delitem__")
+    pop = _noting_write("pop")
+    popitem = _noting_write("popitem")
+    update = _noting_write("update")
+    setdefault = _noting_write("setdefault")
+    clear = _noting_write("clear")
+
+    def __reduce__(self):                   # pickles as a plain dict
+        return dict, (dict(self),)
+
+
+def voxel_dict_to_arrays(colours) -> tuple[np.ndarray, np.ndarray]:
+    """{voxel index: colour} -> (indexes (N,) int64, colours (N, 3) float32). A missing colour (None) becomes grey."""
+    n = len(colours)
+    idx = np.fromiter(colours.keys(), dtype=np.int64, count=n)
+    try:
+        cols = np.fromiter(colours.values(), dtype=np.dtype((np.float64, 3)), count=n).astype(np.float32)
+    except (TypeError, ValueError):         # colours of another shape, or scalars
+        cols = np.array([(np.nan,) * 3 if c is None else np.broadcast_to(np.asarray(c, np.float64).ravel()[:3], 3)
+                         for c in colours.values()], dtype=np.float32).reshape(n, 3)
+    cols[np.isnan(cols).any(1)] = 0.5       # fromiter reads None as NaN
+    return idx, cols

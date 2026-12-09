@@ -14,8 +14,9 @@ Chosen on Replica room_0 (results/yoloe_only/room_0/report.md, scripts/eval_yolo
      of its mask is dropped (object_fusion/yoloe_label_aggregator.py panoptic_resolve)
   5. BoT-SORT on what is left
 
-The YOLOE embedding is used only by the probe; the pipeline still embeds each crop with CLIP for fusion
-(semantic_decoding/clip_embedder.py when naming is "yoloe").
+Each detection keeps its YOLOE embedding (TrackedDetection.embedding). With semantic_decoding.embedding "yoloe" it is
+the object's embedding for fusion and CLIP is not loaded (semantic_decoding/yoloe_embedder.py); with "clip" it is used
+only by the probe and CLIP embeds each crop (semantic_decoding/clip_embedder.py).
 YOLOE's per-detection labels are kept per track id in `evidence` (TrackEvidence), which names objects when
 semantic_decoding.naming is "yoloe" (YOLOETrackNamer) instead of decoding the CLIP embedding with NOVIC.
 """
@@ -127,7 +128,7 @@ class CleanYOLOEDetector:
             self.stats.detections += 1
             self.evidence.add(tid, self._LabelEvidence.from_detection(d))
             out.append(TrackedDetection(bbox=np.asarray(d.bbox, np.float32), mask=d.mask, conf=d.conf, track_id=tid,
-                                        is_new_track=is_new, label=d.label))
+                                        is_new_track=is_new, embedding=d.embedding, label=d.label))
         return out
 
 
