@@ -44,10 +44,18 @@ def main() -> int:
     sg = d["scene_graph"]
     nodes = sg.object_nodes
     cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
-    if not cands:
-        print(f"no {target} node in {src}; memory not updated")
-        return 1
     near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
+    if not cands:
+        # the memory may know the object under another name (a stool mapped as "ottoman", a basket as
+        # "shoe"): the node within 0.5 m of where it was found is that object
+        others = [k for k in nodes if d["node_centroids"].get(k) is not None]
+        k = min(others, key=near, default=None)
+        if k is None or near(k) > 0.5:
+            # the task itself succeeded: a memory with no node for the target is not an error
+            print(f"no {target} node in {src} and none within 0.5 m of {xyz.round(2).tolist()}; memory not updated")
+            return 0
+        print(f"no {target} node in {src}: using {k} ({nodes[k].node_class}), {near(k):.2f} m from where it was found")
+        cands = [k]
     known = cands
     if original:
         o = load_scene_graph(Path(original))["scene_graph"].object_nodes
