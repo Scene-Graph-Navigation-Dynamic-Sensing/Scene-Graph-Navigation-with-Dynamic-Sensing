@@ -161,6 +161,43 @@ DEFAULT_CFG = {
 }
 
 
+# Thresholds on an embedding cosine (decide.py, online/observe.py) for semantic_decoding.embedding "yoloe". The
+# values above are CLIP's (tuned on the lap videos and room_0); YOLOE's cosines sit on another scale, so these are
+# CLIP's operating points carried over on Replica pairs (scripts/calibrate_yoloe_embedding.py). The memory must be in
+# the same space as the config's detector (check_memory_space()).
+YOLOE_THRESHOLDS = {                # CLIP's value in brackets
+    "match_threshold": 0.71,        # (0.75)
+    "explain_cosine": 0.745,        # (0.85)
+    "delta": 0.71,                  # (0.75)
+    "delta_weak": 0.752,            # (0.8)
+    "obs_identity_threshold": 0.419,  # (0.55)
+    "obs_same_name_cosine": 0.365,  # (0.6)
+}
+
+
+def covis_config(cfg: dict, *defaults: dict) -> dict:
+    """DEFAULT_CFG, then each of `defaults` (the online engine's, the observer's, ...), then the embedding space's
+    cosine thresholds, then the config's own covis_update section. "embedding_space" is set from
+    semantic_decoding.embedding (the detection windows' embeddings)."""
+    space = (cfg.get("semantic_decoding") or {}).get("embedding", "clip")
+    ccfg = dict(DEFAULT_CFG)
+    for d in defaults:
+        ccfg.update(d)
+    if space == "yoloe":
+        ccfg.update(YOLOE_THRESHOLDS)
+    ccfg.update(cfg.get("covis_update") or {})
+    ccfg["embedding_space"] = space
+    return ccfg
+
+
+def check_memory_space(memory: dict, ccfg: dict, name: str) -> None:
+    """A memory's node embeddings can only be compared with new detections of the same embedding space."""
+    have, want = memory.get("embedding_space", "clip"), ccfg["embedding_space"]
+    if have != want:
+        sys.exit(f"memory {name} holds {have} embeddings but the config's detector gives {want} "
+                 f"(semantic_decoding.embedding): rebuild the memory with this config, or use a {have} config")
+
+
 def owner_names_of(objects: list) -> dict:
     return {**{n: o["class_id"] for n, o in enumerate(objects)}, BACKGROUND: "background", NO_OWNER: "not on the map"}
 
@@ -184,7 +221,7 @@ def main():
     from scripts.run_static_scene_graph import load_config
 
     cfg = load_config(REPO_ROOT / args.config)
-    ccfg = {**DEFAULT_CFG, **(cfg.get("covis_update") or {})}
+    ccfg = covis_config(cfg)
     for kv in args.set:
         k, v = kv.split("=", 1)
         if k not in ccfg:
@@ -241,6 +278,7 @@ def main():
     sg_dir = REPO_ROOT / cfg["outputs"]["scene_graphs_dir"]
     memory_dir = REPO_ROOT / cfg["outputs"]["data_processed_dir"] / args.memory
     memory = load_scene_graph(sg_dir / f"{args.memory}.pkl")
+    check_memory_space(memory, ccfg, args.memory)
     memory_map = PersistedVoxelMap.from_dict(memory["voxel_map"])
     objects = memory["instance_objects"]
     names = [o["class_id"] for o in objects]

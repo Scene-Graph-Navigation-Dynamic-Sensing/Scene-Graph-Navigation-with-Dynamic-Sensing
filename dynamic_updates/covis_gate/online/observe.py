@@ -67,6 +67,9 @@ OBSERVE_DEFAULTS = {
     "embed_every": 5,
     "embed_growth": 1.5,
     "obs_merge_overlap": 0.3,
+    "obs_identity_threshold": 0.55,    # 0.3 overlap + 0.7 cosine: the memory pipeline's identity rule (CLIP's value;
+                                       # run_covis_update.YOLOE_THRESHOLDS for YOLOE embeddings)
+    "obs_same_name_cosine": 0.6,       # same name, nearly the same place and at least this alike: one object
     "obs_same_place_m": 0.08,
     "obs_same_box_margin_m": 0.05,     # same name and one centred in the other's box (+ this) is one object; < 0: off
     "min_support_share": 0.0,          # an addition needs this share of its voxels on persistent new geometry (novelty.support_share)
@@ -368,7 +371,7 @@ class ObservationManager:
         return out
 
     def _same(self, a: Observed, b: Observed) -> bool:
-        """The memory pipeline's identity rule for tracks (0.3 overlap + 0.7 cosine >= 0.55, with real overlap), and: same
+        """The memory pipeline's identity rule for tracks (0.3 overlap + 0.7 cosine >= obs_identity_threshold, with real overlap), and: same
         name and nearly the same place. Two windows see different sides of an object, so their voxels overlap little."""
         from scipy.spatial import cKDTree
 
@@ -382,8 +385,8 @@ class ObservationManager:
         g = self.cfg["obs_same_box_margin_m"]
         inside = g >= 0 and any(np.all(p.mean(0) >= q.min(0) - g) and np.all(p.mean(0) <= q.max(0) + g)
                                 for p, q in ((a.pts, b.pts), (b.pts, a.pts)))
-        return ((geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= 0.55)
-                or (same_name and (close or inside) and cos >= 0.6))
+        return ((geo >= self.cfg["obs_merge_overlap"] and 0.3 * geo + 0.7 * cos >= self.cfg["obs_identity_threshold"])
+                or (same_name and (close or inside) and cos >= self.cfg["obs_same_name_cosine"]))
 
     @staticmethod
     def _combine(a: Observed, b: Observed) -> Observed:

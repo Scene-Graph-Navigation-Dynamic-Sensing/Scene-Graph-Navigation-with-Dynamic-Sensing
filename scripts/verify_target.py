@@ -40,14 +40,15 @@ if str(REPO_ROOT) not in sys.path:
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
 from task_planning.object_search import (candidate_classes, instance_margin, localize, localize_clusters, obstacle_points,
-                                         target_found, target_probs, visible_nodes)
+                                         search_params, target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
 
 
 def load_graph(scene_graph_pkl):
     """(node id -> lower-case class, node id -> centroid in the map frame,
-    node id -> image embedding) of a saved scene graph (dovsg must be importable)."""
+    node id -> image embedding, embedding space "clip" / "yoloe") of a saved
+    scene graph (dovsg must be importable)."""
     from scene_graph.storage.serializer import load_scene_graph
     d = load_scene_graph(scene_graph_pkl)
     node_class = {k: n.node_class.strip().lower() for k, n in d["scene_graph"].object_nodes.items()}
@@ -55,7 +56,7 @@ def load_graph(scene_graph_pkl):
                  if v is not None}
     embeddings = {k: np.asarray(v, dtype=np.float32) for k, v in (d.get("node_embeddings") or {}).items()
                   if v is not None}
-    return node_class, centroids, embeddings
+    return node_class, centroids, embeddings, d["embedding_space"]
 
 
 def load_views(rec_dir: Path, names: list[str]):
@@ -80,13 +81,26 @@ def load_views(rec_dir: Path, names: list[str]):
     return (c["fx"], c["fy"], c["cx"], c["cy"]), (c["width"], c["height"]), views
 
 
-def load_models(cfg: dict):
-    """(detector, NOVIC decoder, crop mode) from the pipeline config, or None
-    when the NOVIC checkpoint does not load."""
+def load_models(cfg: dict, space: str = "clip"):
+    """(detector, embedder, crop mode) from the pipeline config for a graph
+    of the given embedding space, or None when the NOVIC checkpoint does not
+    load. "yoloe": prompt-free YOLOE whose detections carry their own
+    embeddings, and YOLOE's text tower (no CLIP, no crops); "clip": YOLOE
+    masks, NOVIC's CLIP on the crops."""
+    det_cfg, sd_cfg = cfg["detection"], cfg["semantic_decoding"]
+    if space == "yoloe":
+        from perception.detection.yoloe_pf_embedder import YOLOEPromptFree
+        from semantic_decoding.yoloe_embedder import YOLOEEmbedder
+        c = det_cfg.get("yoloe_clean") or {}
+        detector = YOLOEPromptFree(det_cfg["weights"], c.get("text_weights"), det_cfg.get("conf_thresh", 0.10),
+                                   det_cfg.get("iou_thresh", 0.5), det_cfg.get("img_size", 1024),
+                                   det_cfg.get("device", "cuda"),
+                                   projection_cache=str(REPO_ROOT / "data" / "cache" /
+                                                        (Path(det_cfg["weights"]).stem + ".textproj.npz")))
+        return detector, YOLOEEmbedder.from_config(sd_cfg, det_cfg), None
     from perception.detection.yoloe_seg_detector import YOLOESegDetector
     from semantic_decoding.novic.novic_decoder import NOVICDecoder
 
-    det_cfg, sd_cfg = cfg["detection"], cfg["semantic_decoding"]
     detector = YOLOESegDetector(
         weights_path=det_cfg["weights"],
         conf_thresh=det_cfg.get("conf_thresh", 0.25),
@@ -107,8 +121,9 @@ def load_models(cfg: dict):
     return detector, decoder, sd_cfg.get("crop_mode", "bbox")
 
 
-def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str,
-                       memory=None, strong_margin: float | None = None, min_prob: float = 0.5):
+def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str | None,
+                       memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
+                       logit_scale: float = 100.0, min_margin: float = 0.03):
     """(target probability per kept crop, their boxes, number of detections,
     probabilities from the name alone) for one RGB frame.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
@@ -120,16 +135,19 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
     from semantic_decoding.novic.crop_utils import extract_crop
 
     dets = detector.detect(rgb)
-    kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
-    kept = [(c, b) for c, b in kept if c.size]
+    if getattr(decoder, "space", None) == "yoloe":       # each detection's own YOLOE embedding
+        kept = [(d.embedding, d.bbox) for d in dets]
+    else:
+        kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
+        kept = [(c, b) for c, b in kept if c.size]
     if not kept:
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
-    raw = target_probs(emb, class_text)
+    raw = target_probs(emb, class_text, logit_scale=logit_scale)
     probs = raw
     if memory is not None:
         margin = instance_margin(emb, *memory)
-        probs = np.where(margin >= 0.03, raw, 0.0)
+        probs = np.where(margin >= min_margin, raw, 0.0)
         if strong_margin is not None and strong_margin >= 0:
             probs = np.where(margin >= strong_margin, np.maximum(probs, min_prob), probs)
         probs = probs.astype(np.float32)
@@ -146,14 +164,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--alignment", default=None,
                    help="map -> sim JSON (navigation/sim_alignment.py); default: map frame = sim frame")
     p.add_argument("--max_frames", type=int, default=16, help="Frames used, spread evenly over the directory")
-    p.add_argument("--min_prob", type=float, default=0.5)
-    p.add_argument("--weak_prob", type=float, default=0.3,
+    p.add_argument("--min_prob", type=float, default=None,
+                   help="default: the graph's embedding space's (task_planning/object_search.py SEARCH_PARAMS)")
+    p.add_argument("--weak_prob", type=float, default=None,
                    help="not found, but a frame scored the target this high: its place is still written as "
                         "candidate_xyz, to look again from closer (a vase 3 m away scored 0.47 in room_0)")
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
-    p.add_argument("--strong_margin", type=float, default=0.05,
+    p.add_argument("--strong_margin", type=float, default=None,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
                         "its name scores (negative: off)")
     p.add_argument("--out_json", default=None, help="Write the per-frame scores here")
@@ -183,7 +202,12 @@ def main() -> int:
         frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
 
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
-    node_class, centroids, embeddings = load_graph(args.scene_graph)
+    node_class, centroids, embeddings, space = load_graph(args.scene_graph)
+    sp = search_params(space)
+    for k in ("min_prob", "weak_prob", "strong_margin"):
+        if getattr(args, k) is None:
+            setattr(args, k, sp[k])
+    logger.info(f"embedding space {space}: {sp}")
     classes = candidate_classes(args.target, set(node_class.values()))
     target = classes[0]
     memory = None
@@ -197,7 +221,7 @@ def main() -> int:
     if args.alignment:
         T = np.asarray(json.loads(Path(args.alignment).read_text())["map_to_sim"], dtype=float)
 
-    models = load_models(cfg)
+    models = load_models(cfg, space)
     if models is None:
         return 1
     class_text = models[1].embed_text(classes)
@@ -206,7 +230,8 @@ def main() -> int:
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
         probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory,
-                                                      strong_margin=args.strong_margin, min_prob=args.min_prob)
+                                                      strong_margin=args.strong_margin, min_prob=args.min_prob,
+                                                      logit_scale=sp["logit_scale"], min_margin=sp["min_margin"])
         per_frame.append(probs)
         raw_frames.append(raw)
         report.append({"frame": f.name, "detections": n_det,
