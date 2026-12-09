@@ -195,7 +195,7 @@ def parse_log(lines):
     out = {"places": 0, "plan_s": 0.0, "astar_s": 0.0, "walk_s": 0.0, "look_s": 0.0, "update_s": 0.0,
            "after_last_kf_s": [], "writeback_s": None, "found_by": "", "found_xy": None, "removed": "",
            "moved": "", "added": "", "fell": False}
-    astar_t = look_t = found_t = None
+    astar_t = look_t = found_t = upd_t = None
     for ln in lines:
         body = ln[13:]
         if m := re.search(r"Task planning took ([\d.]+) s", body):
@@ -211,7 +211,7 @@ def parse_log(lines):
         if look_t is not None and body.startswith(("FOUND", "NOT FOUND", "==")) and "== check" not in body:
             out["look_s"] += _clock(ln) - look_t; look_t = None
         if m := re.search(r"memory update: exit \d+ in ([\d.]+) s", body):
-            out["update_s"] += float(m.group(1))
+            out["update_s"] += float(m.group(1)); upd_t = _clock(ln)
         if body.startswith("{") and '"timing"' in body:
             try:
                 d = json.loads(body)
@@ -227,8 +227,8 @@ def parse_log(lines):
             found_t = _clock(ln)
         if "has fallen" in body:
             out["fell"] = True
-        if "memory from" in body and "saved" in body and found_t is not None:
-            out["writeback_s"] = round(_clock(ln) - found_t, 1)
+        if "memory from" in body and "saved" in body and (upd_t or found_t) is not None:
+            out["writeback_s"] = round(_clock(ln) - (upd_t or found_t), 1)   # after the last update
     return out
 
 
