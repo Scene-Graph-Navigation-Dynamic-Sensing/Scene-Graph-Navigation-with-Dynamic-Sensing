@@ -152,6 +152,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "candidate_xyz, to look again from closer (a vase 3 m away scored 0.47 in room_0)")
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
+    p.add_argument("--searched", nargs="*", default=[],
+                   help="memory nodes the search has looked at: when every remembered target instance is among "
+                        "them (its place was seen without it) the instance test is off, since the target has moved "
+                        "and may look different where it is now (room_0 test R1_vase, 2026-12-09: the vase, moved "
+                        "from the sideboard to the floor, was rejected 3 times as 'instance mismatch')")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--strong_margin", type=float, default=0.05,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
@@ -189,7 +194,10 @@ def main() -> int:
     memory = None
     ids = sorted(embeddings)
     is_target = np.array([node_class.get(i) == target for i in ids], dtype=bool)
-    if not args.no_instance_match and is_target.any():
+    gone = is_target.any() and all(i in set(args.searched) for i, t in zip(ids, is_target) if t)
+    if gone:
+        logger.info("every remembered target instance was searched without it: name test only")
+    if not args.no_instance_match and is_target.any() and not gone:
         memory = (np.stack([embeddings[i] for i in ids]), is_target)
         logger.info(f"instance match against {', '.join(i for i, t in zip(ids, is_target) if t)}")
 
