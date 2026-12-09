@@ -34,13 +34,14 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from navigation.voxel_map import PersistedVoxelMap  # noqa: E402
 from scene_graph.builder.relation_updates import shift_objects  # noqa: E402
+from scene_graph.storage.serializer import as_full_payload, build_voxel_map_snapshot, load_scene_graph  # noqa: E402
 
 
 def main() -> int:
     src, dst, target, node, xyz = sys.argv[1:6]
     original = sys.argv[6] if len(sys.argv) > 6 else None
     xyz = np.array([float(v) for v in xyz.split()], dtype=float)
-    d = pickle.load(open(src, "rb"))
+    d = load_scene_graph(src)                   # a change file (update) comes back whole: its base applied
     sg = d["scene_graph"]
     nodes = sg.object_nodes
     cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
@@ -65,14 +66,14 @@ def main() -> int:
     old = np.asarray(d["node_centroids"][k], dtype=float)
 
     # voxels: shifted by (new place - their centroid), so the object keeps its shape
-    vmap = PersistedVoxelMap.from_dict(d["voxel_map"])          # shares the colour dict with d: edited in place
+    vmap = PersistedVoxelMap.from_dict(d["voxel_map"])          # its colour dict is edited, then written back below
     obj = next((o for o in d["instance_objects"] if o["class_id"] == k), None)
     shifted = []
     if obj is not None and len(obj["indexes"]):
         res = float(vmap.resolution)
         centre = (vmap.index_to_point(np.asarray(obj["indexes"], dtype=np.int64)) + res / 2).mean(0)
         shifted = shift_objects(d["instance_objects"], {k: k}, {k: xyz - centre}, vmap)
-        d["voxel_map"]["indexes_colors_mapping_dict"] = vmap.indexes_colors_mapping_dict
+        d["voxel_map"] = build_voxel_map_snapshot(vmap)       # the shifted voxels, in the array format
 
     # tree: onto the floor (root); next-to edges no longer hold
     n, root = nodes[k], sg.root
@@ -92,7 +93,7 @@ def main() -> int:
     note.append({"node": k, "from": [round(float(v), 3) for v in old], "to": [round(float(v), 3) for v in xyz],
                  "voxels_moved": bool(shifted), "parent": root.node_id, "duplicates_dropped": dropped,
                  "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
-    pickle.dump(d, open(dst, "wb"))
+    pickle.dump(as_full_payload(d), open(dst, "wb"))       # a full memory of its own (the next search's base)
     json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
     print(f"memory from {Path(src).name}: {k} moved {note[-1]['from']} -> {note[-1]['to']} (voxels {'moved' if shifted else 'not moved'}, "
           f"on {root.node_id}); saved {dst}")

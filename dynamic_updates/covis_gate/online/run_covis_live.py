@@ -81,7 +81,7 @@ def main():
     from engine import ONLINE_DEFAULTS, MemoryModel, OnlineCovis
     from observe import OBSERVE_DEFAULTS
 
-    ccfg = {**RC.DEFAULT_CFG, **ONLINE_DEFAULTS, **OBSERVE_DEFAULTS, **(cfg.get("covis_update") or {})}
+    ccfg = RC.covis_config(cfg, ONLINE_DEFAULTS, OBSERVE_DEFAULTS)
     for kv in args.set:
         k, v = kv.split("=", 1)
         if k not in ccfg:
@@ -129,7 +129,7 @@ def main():
 
     import update_graph as UG
 
-    publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory)
+    publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory, ccfg.get("save_changes_only", True))
     t0 = time.perf_counter()
     for i, kf in enumerate(frames):
         if args.rate > 0:

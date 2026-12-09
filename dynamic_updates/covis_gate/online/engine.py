@@ -40,6 +40,8 @@ from belief import OnlineBelief
 logger = logging.getLogger("covis_gate")
 
 ONLINE_DEFAULTS = {
+    "save_changes_only": True,      # an update is saved as a change file on top of the memory, not the whole memory
+                                    # again (scene_graph/storage/serializer.py save_scene_graph_changes)
     "reloc_stride": 4,              # every 4th keyframe goes to the localizer
     "reloc_window": 24,             # keyframes whose anchor matches T* is fitted from (None-like: 0 = all, as the batch method)
     "min_localized_keyframes": 4,   # keyframes the localizer must have seen before its T* is used
@@ -98,6 +100,9 @@ class MemoryModel:
         self.dir = repo_root / cfg["outputs"]["data_processed_dir"] / (data_name or memory)   # the memory's frames
         t = time.time()
         self.scene = load_scene_graph(sg_dir / f"{memory}.pkl")
+        if "embedding_space" in ccfg:
+            import run_covis_update as RC
+            RC.check_memory_space(self.scene, ccfg, memory)
         self.map = PersistedVoxelMap.from_dict(self.scene["voxel_map"])
         self.objects = self.scene["instance_objects"]
         self.names = [o["class_id"] for o in self.objects]

@@ -60,7 +60,7 @@ class Server:
         from engine import ONLINE_DEFAULTS, MemoryModel, OnlineCovis
         from observe import OBSERVE_DEFAULTS, ObservationManager
 
-        ccfg = {**RC.DEFAULT_CFG, **ONLINE_DEFAULTS, **OBSERVE_DEFAULTS, **(cfg.get("covis_update") or {})}
+        ccfg = RC.covis_config(cfg, ONLINE_DEFAULTS, OBSERVE_DEFAULTS)
         for kv in args.set:
             k, v = kv.split("=", 1)
             if k not in ccfg:
@@ -112,7 +112,7 @@ class Server:
         torch.cuda.synchronize()
         self.startup_s = round(time.time() - t, 1)
         logger.info(f"[startup] memory {self.model.load_s}s, engine {self.engine.setup_s}s, detector ready ({self.startup_s}s in all)")
-        self.publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory)
+        self.publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory, ccfg["save_changes_only"])
         self.next_idx, self.last_idx, self.batches = 0, 0, 0
         self.n_timings = 0
 

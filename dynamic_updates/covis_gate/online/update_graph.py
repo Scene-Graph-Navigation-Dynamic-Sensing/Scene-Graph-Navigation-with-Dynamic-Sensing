@@ -72,9 +72,10 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
             "seconds": round(time.perf_counter() - t, 2)}
 
 
-def save_built(built: dict, scene_name: str, sg_dir) -> dict:
-    """Write the updated scene graph (pkl + json); returns what learning needs from it."""
-    from scene_graph.storage.serializer import save_scene_graph, scene_graph_to_relations
+def save_built(built: dict, scene_name: str, sg_dir, base: tuple | None = None) -> dict:
+    """Write the updated scene graph (pkl + json); returns what learning needs from it. base = (memory pkl path, its
+    loaded payload): only the changes against it are written (serializer.save_scene_graph_changes); None: in full."""
+    from scene_graph.storage.serializer import save_scene_graph, save_scene_graph_changes, scene_graph_to_relations
 
     graph = built["graph"]
     new_parent = {r["child"]: r["parent"] for r in scene_graph_to_relations(graph) if r["relation"] in ("on", "inside")}
@@ -82,7 +83,10 @@ def save_built(built: dict, scene_name: str, sg_dir) -> dict:
     for o in objects:
         o.pop("mask", None)
     emb = {o["class_id"]: np.asarray(o["semantic_embedding"], np.float32) for o in objects if "semantic_embedding" in o}
-    pkl, js = save_scene_graph(sg_dir, scene_name, graph, objects, emb, view_dataset=built["vd"])
+    if base is not None:
+        pkl, js = save_scene_graph_changes(sg_dir, scene_name, graph, objects, emb, built["vd"], base[0], base[1])
+    else:
+        pkl, js = save_scene_graph(sg_dir, scene_name, graph, objects, emb, view_dataset=built["vd"])
     return {"new_parent": new_parent, "saved": [str(pkl), str(js)],
             "inferred_removed": list(getattr(graph, "inferred_removed", ())),
             "added": [{"class_id": o["class_id"], "class_name": o["class_name"], "voxels": len(o["indexes"]),
@@ -126,7 +130,8 @@ class GraphModel:
         from navigation.voxel_map import PersistedVoxelMap
         from scene_graph.storage.serializer import load_scene_graph
 
-        self.scene = load_scene_graph(Path(repo_root) / cfg["outputs"]["scene_graphs_dir"] / f"{memory}.pkl")
+        self.path = Path(repo_root) / cfg["outputs"]["scene_graphs_dir"] / f"{memory}.pkl"
+        self.scene = load_scene_graph(self.path)
         self.map = PersistedVoxelMap.from_dict(self.scene["voxel_map"])
         self.objects = self.scene["instance_objects"]
         self.names = [o["class_id"] for o in self.objects]
@@ -140,7 +145,7 @@ class GraphModel:
 _G: dict = {}
 
 
-def _graph_init(repo_root: str, config: str, memory: str):
+def _graph_init(repo_root: str, config: str, memory: str, changes_only: bool = True):
     import sys
 
     for p in (repo_root,):
@@ -152,12 +157,14 @@ def _graph_init(repo_root: str, config: str, memory: str):
     cfg = load_config(Path(repo_root) / config)
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
     _G["cfg"] = cfg
+    _G["changes_only"] = changes_only
     _G["model"] = GraphModel(repo_root, cfg, memory)
     _G["built"] = None
     _install_footprint_cache()
     # Warm the cache while the video plays: every memory object's footprint, as the builder will ask for it.
     m = _G["model"]
     update_scene_graph(m.scene["scene_graph"], [], m.objects, targeted.ChangedMap(m.map, [], {}), cfg)
+    targeted.memory_arrays(m.map)        # the map's arrays for saving, once, before any change is saved
 
 
 def _install_footprint_cache():
@@ -198,18 +205,22 @@ def _graph_build(final: dict, rows: list, moved: dict, observed: list) -> dict:
 
 
 def _graph_save(scene_name: str, sg_dir: str) -> dict:
-    return save_built(_G["built"], scene_name, Path(sg_dir))
+    m = _G["model"]
+    return save_built(_G["built"], scene_name, Path(sg_dir), (m.path, m.scene) if _G.get("changes_only") else None)
 
 
 class GraphWorker:
     """Builds the updated graph in a process; the newest request wins (one running, one waiting)."""
 
-    def __init__(self, repo_root, config: str, memory: str):
+    def __init__(self, repo_root, config: str, memory: str, changes_only: bool = True):
+        """changes_only: save each update as a change file on top of the memory (serializer.save_scene_graph_changes)
+        instead of the whole memory again."""
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
 
         self.pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"),
-                                        initializer=_graph_init, initargs=(str(repo_root), config, memory))
+                                        initializer=_graph_init,
+                                        initargs=(str(repo_root), config, memory, changes_only))
         self.ready = self.pool.submit(_graph_ping)
         self.running = None        # (future, signature, t_submit)
         self.waiting = None        # (final, rows, moved, observed, signature)

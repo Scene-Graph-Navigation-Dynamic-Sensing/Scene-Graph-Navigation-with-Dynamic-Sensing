@@ -57,7 +57,7 @@ def main():
     from observe import OBSERVE_DEFAULTS
     from online_attention import ATT_DEFAULTS, AttentionCovis, AttentionObservationManager, load_models
 
-    ccfg = {**RC.DEFAULT_CFG, **ONLINE_DEFAULTS, **OBSERVE_DEFAULTS, **ATT_DEFAULTS, **(cfg.get("covis_update") or {}),
+    ccfg = {**RC.covis_config(cfg, ONLINE_DEFAULTS, OBSERVE_DEFAULTS, ATT_DEFAULTS),
             "job_dir": "/dev/shm/dynamic_attention_live"}
     for kv in args.set:
         k, v = kv.split("=", 1)
@@ -108,7 +108,7 @@ def main():
 
     import update_graph as UG
 
-    publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory)
+    publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory, ccfg.get("save_changes_only", True))
     t0 = time.perf_counter()
     for i, kf in enumerate(frames):
         if args.rate > 0:
