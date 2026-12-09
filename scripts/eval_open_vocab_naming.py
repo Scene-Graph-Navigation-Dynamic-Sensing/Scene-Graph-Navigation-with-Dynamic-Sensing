@@ -109,8 +109,15 @@ def main() -> int:
     return 0
 
 
-def load_vocabulary(decoder) -> tuple[list[str], np.ndarray]:
+YOLOE_CACHE = REPO_ROOT / "data" / "cache" / "novic_target_text_embeddings_yoloe_text.npz"
+
+
+def load_vocabulary(decoder, space_text=None) -> tuple[list[str], np.ndarray]:
+    """NOVIC's target nouns and their text embeddings: NOVIC's CLIP text, or with space_text (a YOLOE text embedder,
+    for a graph with YOLOE node embeddings) YOLOE's, of the plain nouns as YOLOE's vocabulary is encoded."""
     nouns = decoder.target_nouns()
+    if space_text is not None:
+        return nouns, nj.vocabulary_text_embeddings(space_text, nouns, "{}", YOLOE_CACHE)
     return nouns, nj.vocabulary_text_embeddings(decoder, nouns, PROMPT, CACHE)
 
 
