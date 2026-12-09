@@ -120,7 +120,7 @@ echo "map -> sim alignment: $ALIGN ($(python -c "import json; print(json.load(op
 walk_to() {
     local TRY
     for TRY in 1 2; do
-        walk_once && return 0 || { local R=$?; [[ $R -eq 99 && $TRY -eq 1 ]] || return $((R == 99 ? 0 : R)); }
+        walk_once && return 0 || { local R=$?; [[ $R -eq 99 && $TRY -eq 1 ]] || return $((R == 99 || R == 98 ? 0 : R)); }
         echo "follower stalled: backing up ${SEARCH_BACKUP_M:-0.5} m and re-planning"
         local BK=backup_$(date +%Y%m%d_%H%M%S)
         cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
@@ -183,9 +183,15 @@ walk_once() {
             docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$WREC" || true
             sleep 2; RECS+=("$SHARED/$WREC"); send_recordings "$SHARED/$WREC"
         fi
-        echo "   nav2 walk: exit $RC in $(python -c "import time,sys; print(f'{time.time()-float(sys.argv[1]):.1f}')" "$T0") s"
+        local DT; DT=$(python -c "import time,sys; print(f'{time.time()-float(sys.argv[1]):.1f}')" "$T0")
+        echo "   nav2 walk: exit $RC in $DT s"
         [[ $RC -eq 0 ]] && return 0
         [[ $SEARCH -gt 1 ]] || exit $RC
+        # a goal Nav2 worked at for its whole timeout is not retried: the same goal again cost another
+        # timeout (room_0 test R1_vase, 2026-12-09: 259 s + 311 s to one goal it never reached)
+        if python -c "import sys; sys.exit(float(sys.argv[1]) < 0.9 * float(sys.argv[2]))" "$DT" "${NAV2_GOAL_TIMEOUT:-240}"; then
+            echo "Nav2 did not get there in its timeout (exit $RC); looking from here, not retrying"; return 98
+        fi
         echo "Nav2 did not get there (exit $RC); looking from here"; return 99
     fi
 
