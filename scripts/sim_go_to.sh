@@ -197,6 +197,9 @@ walk_once() {
         [[ $SEARCH -gt 1 ]] || exit $RC
         # a goal Nav2 worked at for its whole timeout is not retried: the same goal again cost another
         # timeout (room_0 test R1_vase, 2026-12-09: 259 s + 311 s to one goal it never reached)
+        if [[ $RC -eq 4 ]]; then     # nav2_goal.py: no progress (pushed against something); the same goal again won't help
+            echo "Nav2 made no progress (exit 4); looking from here, not retrying"; return 98
+        fi
         if python -c "import sys; sys.exit(float(sys.argv[1]) < 0.9 * float(sys.argv[2]))" "$DT" "${NAV2_GOAL_TIMEOUT:-240}"; then
             echo "Nav2 did not get there in its timeout (exit $RC); looking from here, not retrying"; return 98
         fi
