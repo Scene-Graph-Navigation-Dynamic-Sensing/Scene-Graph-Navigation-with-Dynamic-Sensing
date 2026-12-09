@@ -57,9 +57,15 @@ EXTRA_CLASSES = (
 #   weak_prob        not found, but this high: look again from closer
 #   min_margin       instance_match(): nearer a target instance by this much
 #   strong_margin    ... by this much: the target, whatever its name scores
+#   moved_margin     min_margin once every remembered place of the target was seen without it: a moved
+#                    target looks less like its memory. From two room_0 looks (2026-12-09): the vase on
+#                    the floor -0.02..+0.04 (one poor crop -0.08), other crops named "vase" -0.10 or less
+#                    but for one at -0.035. YOLOE's value is CLIP's scaled, not measured.
 SEARCH_PARAMS = {
-    "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05},
-    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.062, "strong_margin": 0.116},
+    "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05,
+             "moved_margin": -0.05},
+    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.062, "strong_margin": 0.116,
+              "moved_margin": -0.10},
 }
 
 

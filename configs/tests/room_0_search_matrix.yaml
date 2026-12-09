@@ -52,13 +52,13 @@ runs:
   - {id: U3_basket, task: go to the basket, target: basket, moves: {pot_43: [2.50, 1.50], stool_41: [4.84, 0.45]}}
 
   - {id: M1_vase,   task: go to the vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: M2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.27], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: M2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: M3_plant,  task: go to the plant,  target: plant,  moves: {plant_stand_55: [2.90, 1.60], vase_45: [4.48, 1.88], basket_75: [2.23, -0.27]}}
   - {id: M4_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
   - {id: M5_stool,  task: go to the stool,  target: stool,  moves: {stool_39: [4.84, 0.45], stool_41: [0.50, 2.60], vase_45: [4.48, 1.88], plant_stand_55: [0.90, 1.20]}}
 
   - {id: R1_vase,   task: go to the vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: R2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.27], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: R2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: R3_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
 
   - {id: N1_laptop, task: go to the laptop, target: null, label: laptop, moves: {vase_45: [4.48, 1.88]}}

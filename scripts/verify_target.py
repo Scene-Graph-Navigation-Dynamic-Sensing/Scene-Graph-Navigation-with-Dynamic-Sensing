@@ -176,12 +176,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="text match only: do not require crops to look like a remembered target instance")
     p.add_argument("--searched", nargs="*", default=[],
                    help="memory nodes the search has looked at: when every remembered target instance is among "
-                        "them (its place was seen without it) the instance test is off, since the target has moved "
-                        "and may look different where it is now (room_0 test R1_vase, 2026-12-09: the vase, moved "
-                        "from the sideboard to the floor, was rejected 3 times as 'instance mismatch')")
+                        "them (its place was seen without it) the instance test is looser (moved_margin), since the "
+                        "target has moved and may look different where it is now (room_0 test R1_vase, 2026-12-09: "
+                        "the vase, moved to the floor, was rejected as 'instance mismatch'). Not off: the name alone "
+                        "took the flower vase on the coffee table for it (M1_vase)")
     p.add_argument("--rejected", default="",
                    help="places (map frame, 'x,y,z;x,y,z') looked at from close by and found not to be the target: "
-                        "a target seen there does not count (a look-alike the instance test no longer stops)")
+                        "a target seen there does not count")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--strong_margin", type=float, default=None,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
@@ -227,8 +228,8 @@ def main() -> int:
     is_target = np.array([node_class.get(i) == target for i in ids], dtype=bool)
     gone = is_target.any() and all(i in set(args.searched) for i, t in zip(ids, is_target) if t)
     if gone:
-        logger.info("every remembered target instance was searched without it: name test only")
-    if not args.no_instance_match and is_target.any() and not gone:
+        logger.info(f"every remembered target instance was searched without it: margin {sp['moved_margin']}")
+    if not args.no_instance_match and is_target.any():
         memory = (np.stack([embeddings[i] for i in ids]), is_target)
         logger.info(f"instance match against {', '.join(i for i, t in zip(ids, is_target) if t)}")
 
@@ -243,7 +244,7 @@ def main() -> int:
 
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,
-                      logit_scale=sp["logit_scale"], min_margin=sp["min_margin"])
+                      logit_scale=sp["logit_scale"], min_margin=sp["moved_margin" if gone else "min_margin"])
     soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
