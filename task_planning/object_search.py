@@ -96,10 +96,11 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 
 def target_probs(crop_embeddings: np.ndarray, class_text_embeddings: np.ndarray,
-                 target_index: int = 0, logit_scale: float = 100.0) -> np.ndarray:
+                 target_index: int = 0, logit_scale: float = 100.0, must_win: bool = True) -> np.ndarray:
     """Zero-shot classification of each crop over the given classes (CLIP's
     softmax over scaled cosines). Returns, per crop, the target's
-    probability, or 0 when another class scores higher than the target.
+    probability, or 0 when another class scores higher than the target
+    (must_win=False: its probability either way).
 
     crop_embeddings: (N, F) image embeddings. class_text_embeddings: (C, F)
     text embeddings of the class names, the target at target_index."""
@@ -110,6 +111,8 @@ def target_probs(crop_embeddings: np.ndarray, class_text_embeddings: np.ndarray,
     logits -= logits.max(axis=1, keepdims=True)
     probs = np.exp(logits)
     probs /= probs.sum(axis=1, keepdims=True)
+    if not must_win:
+        return probs[:, target_index].astype(np.float32)
     wins = probs.argmax(axis=1) == target_index
     return np.where(wins, probs[:, target_index], 0.0).astype(np.float32)
 
@@ -301,6 +304,23 @@ def localize_views(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_CAME
         else:
             groups.append(([p], {fid}))
     return sorted(((np.median(np.array(pts), axis=0), len(frames)) for pts, frames in groups), key=lambda t: -t[1])
+
+
+def drop_rejected(groups: list, rejected: list, radius: float = 0.5) -> list:
+    """The (point, n) groups not within radius (floor plane) of a place already looked at from close by
+    and rejected. points and rejected places in the same frame."""
+    return [(p, n) for p, n in groups
+            if all(np.hypot(p[0] - r[0], p[1] - r[1]) >= radius for r in rejected)]
+
+
+def neighbour_frames(names: list, scored: dict, min_prob: float = 0.1, reach: int = 2, most: int = 4) -> list:
+    """The frames to score next to near misses. names: every usable frame in order; scored: name -> the
+    target's best probability there (whether or not it won). Returns the unscored frames within reach of
+    the (at most `most`) best scored frames of at least min_prob, in order."""
+    at = {n: i for i, n in enumerate(names)}
+    best = sorted((n for n, p in scored.items() if p >= min_prob and n in at), key=lambda n: -scored[n])[:most]
+    near = {j for n in best for j in range(at[n] - reach, at[n] + reach + 1) if 0 <= j < len(names)}
+    return [names[j] for j in sorted(near) if names[j] not in scored]
 
 
 def next_place(centroids: dict, searched: Iterable[str], robot_xy, skip_classes: Iterable[str] = (),

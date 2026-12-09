@@ -104,6 +104,27 @@ def test_localize_views_counts_frames_per_place():
     assert [n for _, n in localize_views([("a", POSE, near, box), ("b", POSE, far, box)], K)] == [1, 1]
 
 
+def test_drop_rejected_keeps_other_places():
+    from task_planning.object_search import drop_rejected
+    groups = [(np.array([3.8, 1.0, 0.9]), 6), (np.array([5.4, 2.1, 0.3]), 4)]
+    assert [n for _, n in drop_rejected(groups, [np.array([3.84, 1.05, 0.87])])] == [4]
+    assert len(drop_rejected(groups, [])) == 2
+
+
+def test_neighbour_frames_surround_near_misses_only():
+    from task_planning.object_search import neighbour_frames
+    names = [f"{i:03d}" for i in range(0, 60, 5)]
+    assert neighbour_frames(names, {"005": 0.0, "030": 0.26, "055": 0.05}) == ["020", "025", "035", "040"]
+    assert neighbour_frames(names, {"005": 0.0}) == []
+
+
+def test_target_probs_must_win_false_keeps_a_runner_up():
+    text = np.eye(2, dtype=np.float32)
+    crop = np.array([[0.70, 0.71]], dtype=np.float32)
+    assert target_probs(crop, text)[0] == 0.0
+    assert 0.2 < target_probs(crop, text, must_win=False)[0] < 0.5
+
+
 def test_candidate_classes_puts_target_first_and_drops_its_variants():
     c = candidate_classes("vase", ["sofa", "vase", "flower vase", "pot"], extra=["pot", "cup"])
     assert c == ["vase", "cup", "pot", "sofa"]

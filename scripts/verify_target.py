@@ -39,8 +39,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, instance_margin, localize_clusters, localize_views,
-                                         obstacle_points, search_params, target_found, target_probs, visible_nodes)
+from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize_clusters,
+                                         localize_views, neighbour_frames, obstacle_points, search_params,
+                                         target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
 
@@ -123,7 +124,7 @@ def load_models(cfg: dict, space: str = "clip"):
 
 def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
-                       logit_scale: float = 100.0, min_margin: float = 0.03):
+                       logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None):
     """(target probability per kept crop, their boxes, number of detections,
     probabilities from the name alone) for one RGB frame.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
@@ -144,6 +145,8 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
     raw = target_probs(emb, class_text, logit_scale=logit_scale)
+    if near is not None:        # the target's best probability in this frame, also where another name won
+        near.append(float(target_probs(emb, class_text, logit_scale=logit_scale, must_win=False).max()))
     probs = raw
     if memory is not None:
         margin = instance_margin(emb, *memory)
@@ -176,6 +179,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "them (its place was seen without it) the instance test is off, since the target has moved "
                         "and may look different where it is now (room_0 test R1_vase, 2026-12-09: the vase, moved "
                         "from the sideboard to the floor, was rejected 3 times as 'instance mismatch')")
+    p.add_argument("--rejected", default="",
+                   help="places (map frame, 'x,y,z;x,y,z') looked at from close by and found not to be the target: "
+                        "a target seen there does not count (a look-alike the instance test no longer stops)")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--strong_margin", type=float, default=None,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
@@ -203,6 +209,7 @@ def main() -> int:
     K, size, views = loaded if loaded is not None else (None, None, {})
     if views:   # only frames with depth can place the target
         frames = [f for f in frames if f.name in views]
+    all_frames = frames
     if len(frames) > args.max_frames:
         frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
 
@@ -235,11 +242,14 @@ def main() -> int:
     class_text = models[1].embed_text(classes)
 
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
+    score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,
+                      logit_scale=sp["logit_scale"], min_margin=sp["min_margin"])
+    soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory,
-                                                      strong_margin=args.strong_margin, min_prob=args.min_prob,
-                                                      logit_scale=sp["logit_scale"], min_margin=sp["min_margin"])
+        near = []
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, **score_args)
+        soft[f.name] = near[0] if near else 0.0
         per_frame.append(probs)
         raw_frames.append(raw)
         report.append({"frame": f.name, "detections": n_det,
@@ -251,6 +261,17 @@ def main() -> int:
             weak_hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
+    # nothing certain, but the target came close in a frame: score the frames next to it, which the even
+    # sampling skipped. Neighbours are nearly one view, so they only give places to look at from closer
+    # (room_0 test U3_basket, 2026-12-09: "shoe" beat "basket" 0.57 to 0.26 in the one sampled frame, and
+    # the frames 5 and 10 later, not sampled, gave the basket 0.8)
+    near_hits = []
+    if not found and views:
+        by_name = {f.name: f for f in all_frames}
+        for name in neighbour_frames([f.name for f in all_frames], soft):
+            rgb = np.asarray(Image.open(by_name[name]).convert("RGB"))
+            probs, boxes, _, _ = frame_target_probs(rgb, class_text, *models, **score_args)
+            near_hits += [(*views[name], b) for p, b in zip(probs, boxes) if p >= args.min_prob]
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
                "instance_match": memory is not None,
                "min_prob": args.min_prob, "min_frames": args.min_frames}
@@ -264,9 +285,16 @@ def main() -> int:
         summary["seen_nodes"] = sorted(visible_nodes(sim_centroids, list(views.values()), K, size))
         Ti = np.linalg.inv(T)
         one_view = []
+        rejected = [T[:3, :3] @ np.array(r.split(","), dtype=float) + T[:3, 3]
+                    for r in args.rejected.split(";") if r]
         if found:
             # min_frames frames must see the target at one place, not each a different look-alike
             groups = localize_views(hits, K)
+            kept = drop_rejected(groups, rejected)
+            if groups and not kept:
+                found = summary["found"] = False
+                summary["not_found_why"] = "seen only at places already rejected from close by"
+            groups = kept
             if groups and groups[0][1] >= args.min_frames:
                 summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ groups[0][0] + Ti[:3, 3]]
                 summary["target_frames"] = groups[0][1]
@@ -282,6 +310,7 @@ def main() -> int:
             if memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
                 cands += [(p, n, "name match, instance mismatch") for p, n in localize_clusters(raw_hits, K)]
             cands += [(p, n, f"weak: {n} detection(s) >= {args.weak_prob}") for p, n in localize_clusters(weak_hits, K)]
+            cands += [(p, n, f"near miss: {n} neighbouring frame(s)") for p, n in localize_clusters(near_hits, K)]
             seen = []
             summary["candidates"] = []
             for p_sim, n, why in cands:
