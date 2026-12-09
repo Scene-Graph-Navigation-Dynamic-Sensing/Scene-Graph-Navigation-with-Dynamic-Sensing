@@ -55,7 +55,7 @@ ENV = {
 }
 FIELDS = ["id", "chain", "task", "target", "start", "outcome", "success", "exit", "found_by", "found_xy",
           "gt_xy", "error_m", "places", "total_s", "plan_s", "astar_s", "walk_s", "look_s", "update_s",
-          "after_last_kf_s", "writeback_s", "robot_z", "removed", "moved", "added", "covis_score",
+          "after_last_kf_s", "writeback_s", "writeback", "robot_z", "removed", "moved", "added", "covis_score",
           "covis_false_removed", "note"]
 
 
@@ -219,7 +219,7 @@ def _clock(line):
 def parse_log(lines):
     out = {"places": 0, "plan_s": 0.0, "astar_s": 0.0, "walk_s": 0.0, "look_s": 0.0, "update_s": 0.0,
            "after_last_kf_s": [], "writeback_s": None, "found_by": "", "found_xy": None, "removed": "",
-           "moved": "", "added": "", "fell": False}
+           "moved": "", "added": "", "fell": False, "writeback": "", "planning_failed": False}
     astar_t = look_t = found_t = upd_t = None
     for ln in lines:
         body = ln[13:]
@@ -250,6 +250,12 @@ def parse_log(lines):
             out["found_by"] = f"{m.group(2)}@place{m.group(3)}" if m.group(2) else "exploration"
             out["found_xy"] = (float(m.group(4)), float(m.group(5)))
             found_t = _clock(ln)
+        if "task planning failed" in body:
+            out["planning_failed"] = True
+        if "memory not updated" in body:
+            out["writeback"] = "not updated"
+        elif body.startswith("memory from") and "saved" in body:
+            out["writeback"] = "ok"
         if "has fallen" in body:
             out["fell"] = True
         if "memory from" in body and "saved" in body and (upd_t or found_t) is not None:
@@ -277,10 +283,71 @@ def score_covis(start_ts, move_log, run_dir):
     return (score.group(1) if score else "error"), (false_rm.group(1) if false_rm else "")
 
 
+def classify(run, M, rc, p, fell, layout):
+    """(outcome, success, true xy, error m) of one run. The task is the search: a target found at its
+    true place counts as found even when the memory write-back after it failed (that goes in the note)."""
+    gt_xy, err_m = None, None
+    if run["target"] and p["found_xy"]:
+        cands = [tuple(layout.get(o, M["home"][o])) for o in M["targets"][run["target"]]]
+        gt_xy = min(cands, key=lambda c: math.dist(c, p["found_xy"]))
+        err_m = round(math.dist(gt_xy, p["found_xy"]), 2)
+    if fell:
+        outcome = "fell"
+    elif rc == "timeout":
+        outcome = "timeout"
+    elif rc == 6:
+        outcome = "grey_render"
+    elif run["target"] is None:
+        outcome = "clean_not_found" if rc == 4 else ("false_found" if p["found_xy"] else f"exit_{rc}")
+    elif err_m is not None:
+        outcome = "found" if err_m <= M["success_radius_m"] else "wrong_place"
+    elif rc == 1 and p["planning_failed"]:
+        outcome = "planning_failed"
+    elif p["found_by"]:
+        outcome = "found_no_xy"
+    elif rc == 4:
+        outcome = "not_found"
+    else:
+        outcome = f"exit_{rc}"
+    success = outcome in ("found", "clean_not_found") or (run["target"] is None and outcome == "timeout")
+    return outcome, success, gt_xy, err_m
+
+
+def rescore(M, out):
+    """Rebuild results.csv / results.md from each run's run.log (keeps the rows' robot z and covis score)."""
+    old = {}
+    for r in csv.DictReader(open(out / "results.csv")):
+        old[r["id"]] = r                                     # the last row of a run id wins
+    runs = {r["id"]: r for r in M["runs"]}
+    rows = []
+    for rid, o in old.items():
+        log_path, lay = out / rid / "run.log", out / rid / "layout.json"
+        if rid not in runs or not log_path.exists():
+            rows.append(o | {"success": o["success"] == "True"}); continue
+        lines = log_path.read_text(errors="ignore").splitlines()
+        m = re.search(r"TOTAL ([\d.]+) s \(exit (\S+)\)", lines[-1]) if lines else None
+        rc = m.group(2) if m else "?"
+        rc = int(rc) if rc.lstrip("-").isdigit() else rc
+        p = parse_log(lines)
+        layout = {k: tuple(v) for k, v in json.loads(lay.read_text())["moves"].items()} if lay.exists() else {}
+        z = float(o["robot_z"]) if o.get("robot_z") not in ("", None, "None") else None
+        fell = p["fell"] or rc == 5 or (z is not None and z < 0.25)
+        outcome, success, gt_xy, err_m = classify(runs[rid], M, rc, p, fell, layout)
+        o |= {"outcome": outcome, "success": success, "exit": rc, "found_by": p["found_by"],
+              "found_xy": p["found_xy"] and f"{p['found_xy'][0]:.2f},{p['found_xy'][1]:.2f}",
+              "gt_xy": gt_xy and f"{gt_xy[0]:.2f},{gt_xy[1]:.2f}", "error_m": err_m,
+              "writeback": p["writeback"]}
+        rows.append(o)
+    with open(out / "results_rescored.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, FIELDS, extrasaction="ignore"); w.writeheader(); w.writerows(rows)
+    write_md(rows, out / "results_rescored.md")
+    log(f"rescored {len(rows)} runs -> {out / 'results_rescored.md'}")
+
+
 # ------------------------------------------------------------------------------------------------- main
 def write_md(rows, path):
     cols = ["id", "outcome", "error_m", "found_by", "places", "total_s", "look_s", "update_s", "after_last_kf_s",
-            "robot_z", "covis_score", "note"]
+            "writeback", "robot_z", "covis_score", "note"]
     with open(path, "w") as f:
         f.write("| " + " | ".join(cols) + " |\n|" + "---|" * len(cols) + "\n")
         for r in rows:
@@ -299,11 +366,14 @@ def main():
     ap.add_argument("matrix")
     ap.add_argument("out")
     ap.add_argument("--only", nargs="*", help="run ids to run (default: all)")
+    ap.add_argument("--rescore", action="store_true", help="only rebuild the results from the run logs")
     a = ap.parse_args()
 
     M = yaml.safe_load(open(a.matrix))
     SCENE = M["scene"]
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    if a.rescore:
+        return rescore(M, out)
     runs = [r for r in M["runs"] if not a.only or r["id"] in a.only]
 
     latest = Path(f"outputs/scene_graphs/{SCENE}_latest.pkl")
@@ -366,8 +436,7 @@ def main():
                 rc, lines, total = run_task(run, label, first_in_chain, run_dir, M["timeout_s"], M["search_places"])
                 kill_leftovers(start_ts)
                 p = parse_log(lines)
-                planning_failed = rc == 1 and any("task planning failed" in l for l in lines)
-                if not (planning_failed and p["walk_s"] == 0 and attempt < 2):
+                if not (rc == 1 and p["planning_failed"] and p["walk_s"] == 0 and attempt < 2):
                     break
                 shutil.copy(run_dir / "run.log", run_dir / f"run_planning_failed_{attempt}.log")
                 row["note"] = f"planning failed {attempt + 1}x before the robot moved, retried"
@@ -377,31 +446,7 @@ def main():
             z = robot_z()
             fell = p["fell"] or rc == 5 or (z is not None and z < 0.25)
 
-            gt_xy, err_m = None, None
-            if run["target"] and p["found_xy"]:
-                cands = [chain_layout.get(o, tuple(M["home"][o])) for o in M["targets"][run["target"]]]
-                gt_xy = min(cands, key=lambda c: math.dist(c, p["found_xy"]))
-                err_m = round(math.dist(gt_xy, p["found_xy"]), 2)
-            if fell:
-                outcome = "fell"
-            elif rc == "timeout":
-                outcome = "timeout"
-            elif rc == 6:
-                outcome = "grey_render"
-            elif run["target"] is None:
-                outcome = "clean_not_found" if rc == 4 else ("false_found" if p["found_xy"] else f"exit_{rc}")
-            elif rc == 0 and err_m is not None:
-                outcome = "found" if err_m <= M["success_radius_m"] else "wrong_place"
-            elif rc == 1 and any("task planning failed" in l for l in lines):
-                outcome = "planning_failed"
-            elif rc == 0 and p["found_by"]:
-                outcome = "found_no_xy"
-            elif rc == 4:
-                outcome = "not_found"
-            else:
-                outcome = f"exit_{rc}"
-            success = outcome in ("found", "clean_not_found") or (run["target"] is None and outcome == "timeout")
-
+            outcome, success, gt_xy, err_m = classify(run, M, rc, p, fell, chain_layout)
             cov, false_rm = score_covis(start_ts, move_log or (MOVE_LOGS / sorted(os.listdir(MOVE_LOGS))[-1]), run_dir)
             alk = p["after_last_kf_s"]
             row |= {"outcome": outcome, "success": success, "exit": rc, "found_by": p["found_by"],
@@ -412,7 +457,7 @@ def main():
                     "look_s": round(p["look_s"], 1), "update_s": round(p["update_s"], 1),
                     "after_last_kf_s": "/".join(f"{x:.1f}" for x in alk), "writeback_s": p["writeback_s"],
                     "robot_z": z, "removed": p["removed"], "moved": p["moved"], "added": p["added"],
-                    "covis_score": cov, "covis_false_removed": false_rm}
+                    "covis_score": cov, "covis_false_removed": false_rm, "writeback": p["writeback"]}
             log(f"run {run['id']}: {outcome} (exit {rc}, error {err_m} m, {total:.0f} s)")
             record(row)
             if fell:
