@@ -16,8 +16,9 @@ guessed) between the request and each object's stored appearance, best first. On
 matter, not their size: something always comes first, also when the target is missing.
 
 The class names come from an automatic detector. The same object may be there under a near-synonym or a
-closely related word (a "couch" as "sofa", a "rucksack" as "bag", a "cabinet" as "dresser"): that counts as
-present (rule 1).
+closely related word (a "couch" as "sofa", a "rucksack" as "suitcase", a "cabinet" as "dresser"): that counts
+as present (rule 1). An object of the same kind and use that could have been misnamed is a better answer than a
+place where the target might be (rule 3): the robot checks what it sees there.
 
 RULES FOR REASONING:
 1. If the target is EXPLICITLY present in the JSON -- either as a receptacle
@@ -59,8 +60,8 @@ RULES FOR REASONING:
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]
 MATCHES: [every id that IS the requested object itself, comma separated, also when the JSON names it with
-another word (a "handbag" for "the bag"). Several only when the request fits them equally ("a chair"); when it
-has a detail that singles one out (colour, place), that one only. "none" when the target is missing and your
+another word. A request without any detail ("the chair") fits every object of that kind: list them all, the scores
+do not narrow it down. With a detail that singles one out (colour, place), that one only. "none" when the target is missing and your
 answer is just a likely place. The object, never the furniture it stands on]
 CALL: tool_navigate_to_receptacle("rec_id")
 """

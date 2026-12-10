@@ -9,7 +9,7 @@
 # The memory explore_room_0_v2 (YOLOE embeddings, no CLIP, 2026-12-10) holds three vases: the gold one
 # on the side cabinet (vase_45), the white one on the coffee table (pot_43) and a white one on a side
 # table that cannot be moved. "Go to the vase" fits all three, so the vase and pot tasks say which one,
-# by colour or by the place the memory has it at. The plant is a flower there, the basket a handbag.
+# by colour or by what the memory has it next to (both white ones stand on a "coffee table" there). The plant is a flower there, the basket a handbag.
 
 scene: explore_room_0_v2
 search_places: 5
@@ -53,17 +53,17 @@ runs:
   - {id: U3_basket, task: go to the basket, target: basket, moves: {pot_43: [2.50, 1.50], stool_41: [4.84, 0.45]}}
 
   - {id: M1_vase,   task: go to the gold vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: M2_pot,    task: go to the white pot on the coffee table,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: M2_pot,    task: go to the white pot next to the flowers,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: M3_plant,  task: go to the plant,  target: plant,  moves: {plant_stand_55: [2.90, 1.60], vase_45: [4.48, 1.88], basket_75: [2.23, -0.27]}}
   - {id: M4_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
   - {id: M5_stool,  task: go to the stool,  target: stool,  moves: {stool_39: [4.84, 0.45], stool_41: [0.50, 2.60], vase_45: [4.48, 1.88], plant_stand_55: [0.90, 1.20]}}
 
   - {id: R1_vase,   task: go to the gold vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: R2_pot,    task: go to the white pot on the coffee table,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: R2_pot,    task: go to the white pot next to the flowers,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: R3_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
 
   - {id: N1_laptop, task: go to the laptop, target: null, label: laptop, moves: {vase_45: [4.48, 1.88]}}
 
   - {id: C1_vase,   chain: C, task: go to the gold vase, target: vase, moves: {vase_45: [2.23, -0.02], pot_43: [0.90, 1.20]}}
-  - {id: C2_pot,    chain: C, task: go to the white pot on the coffee table,  target: pot}
+  - {id: C2_pot,    chain: C, task: go to the white pot next to the flowers,  target: pot}
   - {id: C3_vase,   chain: C, task: go to the gold vase, target: vase}
