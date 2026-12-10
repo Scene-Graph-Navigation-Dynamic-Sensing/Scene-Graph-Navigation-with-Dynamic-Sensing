@@ -122,11 +122,12 @@ def load_models(cfg: dict, space: str = "clip"):
     return detector, decoder, sd_cfg.get("crop_mode", "bbox")
 
 
-def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str | None,
+def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
                        logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None):
     """(target probability per kept crop, their boxes, number of detections,
     probabilities from the name alone) for one RGB frame.
+    class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
     look like a remembered target instance gets probability 0, and one that
     looks like it by at least strong_margin counts as the target (at least
@@ -144,9 +145,9 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
     if not kept:
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
-    raw = target_probs(emb, class_text, logit_scale=logit_scale)
+    raw = np.max([target_probs(emb, t, logit_scale=logit_scale) for t in class_text], axis=0)
     if near is not None:        # the target's best probability in this frame, also where another name won
-        near.append(float(target_probs(emb, class_text, logit_scale=logit_scale, must_win=False).max()))
+        near.append(max(float(target_probs(emb, t, logit_scale=logit_scale, must_win=False).max()) for t in class_text))
     probs = raw
     if memory is not None:
         margin = instance_margin(emb, *memory)
@@ -174,6 +175,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "candidate_xyz, to look again from closer (a vase 3 m away scored 0.47 in room_0)")
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
+    p.add_argument("--target_nodes", nargs="*", default=[],
+                   help="the memory nodes that are the target (the planner's target_ids). Every other node, also of "
+                        "the same class, is then a look-alike for the instance test: room_0 holds three vases. "
+                        "Default: all nodes of the target's class")
     p.add_argument("--searched", nargs="*", default=[],
                    help="memory nodes the search has looked at: when every remembered target instance is among "
                         "them (its place was seen without it) the instance test is looser (moved_margin), since the "
@@ -225,7 +230,12 @@ def main() -> int:
     target = classes[0]
     memory = None
     ids = sorted(embeddings)
-    is_target = np.array([node_class.get(i) == target for i in ids], dtype=bool)
+    chosen = {n for n in args.target_nodes if n in embeddings}
+    is_target = np.array([i in chosen if chosen else node_class.get(i) == target for i in ids], dtype=bool)
+    # the memory may know the target under another word (the "pot" is a "vase" there): a crop with that name
+    # passes the name test too, and the instance test tells it from the others of that name
+    aliases = sorted({node_class[n].strip().lower() for n in chosen} - {target})
+    classes = [c for c in classes if c not in aliases]
     gone = is_target.any() and all(i in set(args.searched) for i, t in zip(ids, is_target) if t)
     if gone:
         logger.info(f"every remembered target instance was searched without it: margin {sp['moved_margin']}")
@@ -240,7 +250,7 @@ def main() -> int:
     models = load_models(cfg, space)
     if models is None:
         return 1
-    class_text = models[1].embed_text(classes)
+    class_text = [models[1].embed_text([name] + classes[1:]) for name in [target] + aliases]
 
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,

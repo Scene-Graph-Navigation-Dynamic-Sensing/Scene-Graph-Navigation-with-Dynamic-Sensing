@@ -164,7 +164,7 @@ def main() -> int:
         per_frame = []
         for f in frames:
             rgb = cv2.cvtColor(cv2.imread(str(ep / "rgb" / f"{f:06d}.png")), cv2.COLOR_BGR2RGB)
-            per_frame.append(frame_target_probs(rgb, class_text, *models, logit_scale=sp["logit_scale"])[0])
+            per_frame.append(frame_target_probs(rgb, [class_text], *models, logit_scale=sp["logit_scale"])[0])
         return {"n_frames": len(frames),
                 "found": target_found(per_frame, args.min_prob, args.min_frames) if frames else None,
                 "best_prob": [round(float(p.max()), 3) if len(p) else 0.0 for p in per_frame]}

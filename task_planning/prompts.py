@@ -55,6 +55,10 @@ RULES FOR REASONING:
 
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]
+MATCHES: [every id that IS the requested object itself, comma separated, also when the JSON names it with
+another word (a "handbag" for "the bag"). Several only when the request fits them equally ("a chair"); when it
+has a detail that singles one out (colour, place), that one only. "none" when the target is missing and your
+answer is just a likely place]
 CALL: tool_navigate_to_receptacle("rec_id")
 """
 

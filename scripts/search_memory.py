@@ -50,7 +50,7 @@ def run(cmd: list[str], log: Path) -> int:
         return subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
 
 
-def target_changes(summary: dict, scene: dict, target: str) -> dict:
+def target_changes(summary: dict, scene: dict, target: str, target_nodes=()) -> dict:
     """What happened to the target class: summary = run_covis_live's summary.json,
     scene = the updated scene graph (load_scene_graph)."""
     final = summary.get("final", {})
@@ -59,8 +59,9 @@ def target_changes(summary: dict, scene: dict, target: str) -> dict:
     nodes = scene["scene_graph"].object_nodes
     cents = scene.get("node_centroids", {})
     t = target.lower()
-    mem = [k for k in labels if k.rsplit("_", 1)[0].lower() == t]
-    added = [k for k in final.get("added", []) if k in nodes and t in nodes[k].node_class.lower()]
+    mem = [k for k in labels if (k in target_nodes if target_nodes else k.rsplit("_", 1)[0].lower() == t)]
+    names = {t} | {k.rsplit("_", 1)[0].lower() for k in mem}
+    added = [k for k in final.get("added", []) if k in nodes and any(n in nodes[k].node_class.lower() for n in names)]
     # a removal once committed stays: later far views of the empty place can push the belief back up
     # (seen in room_0: the sideboard from 3 m read as "present" again), the target is still not there
     objs = summary.get("objects", {})
@@ -94,6 +95,7 @@ def main() -> int:
     ap.add_argument("--config", required=True)
     ap.add_argument("--memory", required=True, help="scene name of the memory (outputs/scene_graphs/<memory>.pkl)")
     ap.add_argument("--target", required=True, help="class looked for, e.g. vase")
+    ap.add_argument("--target_nodes", nargs="*", default=[], help="its memory nodes; default: all of its class")
     ap.add_argument("--recordings", nargs="*", default=[], type=Path)
     ap.add_argument("--server", type=Path, help="request folder of a running covis_server.py")
     ap.add_argument("--ingest_only", action="store_true", help="with --server: send, do not decide")
@@ -148,7 +150,7 @@ def main() -> int:
     final = summary.get("final", {})
     out = {"graph": str(pkl), "recordings": [str(r) for r in recs],
            "removed": final.get("removed", []), "moved": final.get("moved", {}), "added": final.get("added", []),
-           "target": args.target, **target_changes(summary, scene, args.target),
+           "target": args.target, **target_changes(summary, scene, args.target, args.target_nodes),
            "timing": {**timing, "total_s": round(time.time() - t0, 1)}}
     args.out_json.write_text(json.dumps(out, indent=1))
     print(json.dumps({k: out[k] for k in ("removed", "moved", "added", "moved_to", "timing")}))

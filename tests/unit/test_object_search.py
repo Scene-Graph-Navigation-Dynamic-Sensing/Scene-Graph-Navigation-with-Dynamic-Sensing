@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from task_planning.object_search import SEARCHED_NOTE, mark_searched, target_found, target_probs
-from task_planning.planner import parse_response
+from task_planning.planner import parse_matches, parse_response
 from task_planning.prompts import SYSTEM_PROMPT
 
 ROOM = {
@@ -221,3 +221,22 @@ def test_node_with_hidden_floor_around_it_is_not_seen():
     assert visible_nodes({"chair": chair}, [(POSE, depth)], K, (1280, 720)) == set()
     open_room = np.full((720, 1280), 9.0)
     assert visible_nodes({"chair": chair}, [(POSE, open_room)], K, (1280, 720)) == {"chair"}
+
+
+def test_parse_matches_names_the_target_nodes_only_when_the_answer_is_one():
+    ids = {"vase_0", "vase_1", "table_0"}
+    call = '\nCALL: tool_navigate_to_receptacle("vase_1")'
+    assert parse_matches("THOUGHT: x\nMATCHES: vase_1" + call, ids, "vase_1") == ["vase_1"]
+    assert parse_matches("THOUGHT: x\nMATCHES: [vase_0, vase_1]" + call, ids, "vase_1") == ["vase_0", "vase_1"]
+    assert parse_matches("THOUGHT: x\nMATCHES: none" + call, ids, "vase_1") == []
+    assert parse_matches("THOUGHT: x" + call, ids, "vase_1") == []
+    # the answer is only a likely place
+    assert parse_matches("THOUGHT: x\nMATCHES: vase_0" + call, ids, "table_0") == []
+    assert parse_response("THOUGHT: x\nMATCHES: vase_1" + call, ids) == ("x", "vase_1")
+
+
+def test_a_node_behind_the_robot_is_not_seen_by_standing_next_to_it():
+    depth = np.full((720, 1280), 0.5)
+    x, y, yaw = POSE[:3]
+    at = lambda d: (x + d * np.cos(yaw), y + d * np.sin(yaw), 0.1)  # noqa: E731
+    assert visible_nodes({"front": at(0.9), "behind": at(-0.9)}, [(POSE, depth)], K, (1280, 720)) == {"front"}

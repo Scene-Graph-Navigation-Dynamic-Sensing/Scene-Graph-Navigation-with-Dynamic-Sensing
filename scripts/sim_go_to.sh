@@ -228,7 +228,8 @@ if [[ -n $DYNAMIC ]]; then
     SRV=$SHARED/$DYN_RUN/covis; mkdir -p "$SRV"
     if [[ -z ${SEARCH_NO_SERVER:-} ]]; then
         # its own GPU (SEARCH_SERVER_GPU, default the run's): with the verifier's models on one 16 GB card it ran out of memory
-        # SEARCH_DETECT_GPU: the GPU of its detection windows (YOLOE-26x + CLIP did not fit beside the server)
+        # SEARCH_DETECT_GPU: the GPU of its detection windows (YOLOE-26x + CLIP did not fit beside the server;
+        # without CLIP it does: SEARCH_DETECT_GPU=<server's GPU>, no SEARCH_EMBED_GPU)
         # SEARCH_EMBED_GPU: the windows' CLIP on its own GPU (with YOLOE on one GPU each slowed the other ~2x); YOLOE
         # alone (~1.2 GB) then fits beside the server: SEARCH_DETECT_GPU=<server's GPU> SEARCH_EMBED_GPU=<another>
         SRV_GPU=${SEARCH_SERVER_GPU:-${CUDA_VISIBLE_DEVICES:-0}}
@@ -290,23 +291,34 @@ import math, os, sys
 from scripts.sim_explore import ROS, C_SHARED, docker, escape, robot_pose
 _, _, _, yaw = robot_pose()
 n = max(1, math.ceil(float(sys.argv[1]) / 90))
+def turn(a):
+    return docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {math.atan2(math.sin(a), math.cos(a)):.3f} 40", timeout=70)
+
+moved = False
 for k in range(1, n + 1):
     # turning needs more room than planning: the body's corners sweep ~0.41 m (0.72 x 0.38 m);
     # pressed against a wall the turn one way does not move at all (room_0, 2026-12-07)
     escape(os.environ.get("NAV2_MAP_YAML"), too_close=0.45, want=0.45)
     a = yaw + k * math.radians(float(sys.argv[1])) / n
     a = math.atan2(math.sin(a), math.cos(a))
-    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {a:.3f} 40", timeout=70)
+    rc = turn(a)
+    if rc and not moved:    # against something the map may not show: to a spot with more room, once per look
+        moved = True
+        if escape(os.environ.get("NAV2_MAP_YAML"), too_close=9.0, want=0.6):
+            rc = turn(a)
     if rc:      # blocked one way: the long way round, in 3 equal steps (sim_turn turns the short way)
         _, _, _, now = robot_pose()
         err = math.atan2(math.sin(a - now), math.cos(a - now))
         rest = -math.copysign(2 * math.pi - abs(err), err)
         for j in range(1, 4):
             h = now + rest * j / 3
-            rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {math.atan2(math.sin(h), math.cos(h)):.3f} 40", timeout=70)
+            rc = turn(h)
             if rc:
                 break
         print(f"   turn {k}/{n}: blocked, the other way round: exit {rc}")
+        if rc:      # no way round (room_0 test M3_plant, 2026-12-09: 10 min of blocked turns at one place)
+            print("   stopping the look here: only what was in view counts as seen")
+            break
 EOF
         sleep 2
         docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$LOOK" || true
@@ -321,7 +333,7 @@ EOF
     python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG0" \
         --max_frames "$([[ $SPIN == 0 ]] && echo 16 || echo "${SEARCH_LOOK_FRAMES:-32}")" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" \
-        --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" > /dev/null
+        --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" > /dev/null
     VRC=$?
     set -e
     [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
@@ -365,12 +377,12 @@ memory_update() {
         echo "== memory update: change detection server, ${#PENDING[@]} new recordings (+ walks sent earlier)"
         for P in ${ING_PIDS[@]+"${ING_PIDS[@]}"}; do wait "$P"; done; ING_PIDS=()
         CUDA_VISIBLE_DEVICES=$SRV_GPU python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" --server "$SRV" \
-            --target "$TARGET" --recordings ${PENDING[@]+"${PENDING[@]}"} --name "$NAME" --out_json "$UJ" | tail -1
+            --target "$TARGET" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --recordings ${PENDING[@]+"${PENDING[@]}"} --name "$NAME" --out_json "$UJ" | tail -1
         URC=${PIPESTATUS[0]}; PENDING=()
     else
         echo "== memory update: change detection on ${#RECS[@]} recordings"
         python scripts/search_memory.py --config "${SEARCH_CONFIG:-configs/pipeline.yaml}" --memory "$SCENE" \
-            --target "$TARGET" --recordings "${RECS[@]}" --name "$NAME" --out_json "$UJ" | tail -1
+            --target "$TARGET" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --recordings "${RECS[@]}" --name "$NAME" --out_json "$UJ" | tail -1
         URC=${PIPESTATUS[0]}
     fi
     set -e
@@ -403,6 +415,10 @@ write_back() {
     [[ $SG != "$SG0" ]] && python scripts/memory_write_back.py "$SG" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2" "$SG0" \
         || python scripts/memory_write_back.py "$SG0" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2"
 }
+
+# the target's memory node when there is exactly one ("a stool" may be either of two: then the write-back
+# takes the nearest of the class)
+one_target() { [[ ${#TARGET_NODES[@]} -ne 1 ]] || echo "${TARGET_NODES[0]}"; }
 
 # --dynamic, every memory place searched: explore the room and check its frames for the target
 explore_fallback() {
@@ -446,7 +462,7 @@ EOF
     local NCHK=$(( N < ${SEARCH_EXPLORE_FRAMES:-160} ? N : ${SEARCH_EXPLORE_FRAMES:-160} ))
     echo "   checking $NCHK of $N exploration frames for the \"$TARGET\""
     python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$NCHK" \
-        --alignment "$ALIGN" --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
+        --alignment "$ALIGN" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" \
           "$SHARED/$DYN_RUN/explore_verify.json" 2>/dev/null || true)
     # the exploration's recordings (with depth) to the change detection as well: new geometry it saw
@@ -470,12 +486,12 @@ EOF
     [[ -n $XYZ ]] || return 1
     echo "FOUND \"$TARGET\" while exploring at map $XYZ"
     GOAL_ARGS=(--goal_xyz $XYZ); walk_to || true
-    write_back "" "$XYZ"
+    write_back "$(one_target)" "$XYZ"
     return 0
 }
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
-REJECTED=() STOP_ARGS=()
+REJECTED=() STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
@@ -511,6 +527,10 @@ else
         GOAL_ARGS=(--task_plan "$TP")
         NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
         NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")
+        if [[ $ATTEMPT -eq 1 ]]; then
+            mapfile -t TARGET_NODES < <(python -c "import json,sys; [print(i) for i in json.load(open(sys.argv[1])).get('target_ids', [])]" "$TP")
+            echo "target in memory: ${TARGET_NODES[*]:-none, $NODE is only a likely place}"
+        fi
     elif [[ $SEARCH -gt 1 && ${#SEARCHED[@]} -gt 0 ]]; then
         # the planner had no new place (or named a searched one): cover the rest of the memory,
         # nearest unsearched node first (task_planning/object_search.next_place)
@@ -529,7 +549,8 @@ searched = sys.argv[sys.argv.index("--") + 1:]
 d = load_scene_graph(sg)
 cls = {k: n.node_class for k, n in d["scene_graph"].object_nodes.items()}
 c = {k: v for k, v in d.get("node_centroids", {}).items() if v is not None and k in cls}
-skip = ["wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"]
+skip = ["wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector",
+        "light switch", "light bulb", "bulletin board", "mirror", "painting"]
 k = next_place(c, searched, (x, y), skip_classes=skip, node_class=cls)
 if k:
     print(k); print(" ".join(f"{v:.4f}" for v in c[k])); print(cls[k])
@@ -607,7 +628,7 @@ if [[ $RC -eq 0 ]]; then
         # the room's other changes seen on the way into the memory first (its own update number), then the
         # target onto that memory
         ATTEMPT=$((ATTEMPT + 1)); memory_update
-        [[ -z $XYZ ]] || write_back "" "$XYZ"
+        [[ -z $XYZ ]] || write_back "$(one_target)" "$XYZ"
     fi
     exit 0
 fi

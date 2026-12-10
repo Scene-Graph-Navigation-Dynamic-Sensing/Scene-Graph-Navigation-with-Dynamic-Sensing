@@ -7,7 +7,7 @@ memory_write_back.py — Put a found object at its new place in a scene-graph me
 SRC: the memory to update (the last change-detection output of the search, or
 the memory it started from); DST: where the updated memory goes
 (outputs/scene_graphs/<scene>_latest.pkl, the next search starts from it).
-TARGET: the class searched for; NODE: its node id, or "" for the nearest node of
+TARGET: the class searched for; NODE: its node id (of any class), or "" for the nearest node of
 that class. X Y Z: where the search saw it (map frame = memory frame). ORIGINAL:
 the memory the search started from; when given, the node kept is one it had (the
 change detection may already have added the found object as a new node: that
@@ -46,6 +46,8 @@ def main() -> int:
     nodes = sg.object_nodes
     cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
     near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
+    if node in nodes and d["node_centroids"].get(node) is not None and node not in cands:
+        cands.append(node)          # the planner's node for the target, whatever the memory calls it
     if not cands:
         # the memory may know the object under another name (a stool mapped as "ottoman", a basket as
         # "shoe"). A node of another class is never moved: at 0.46 m the nearest one was a sofa (room_0

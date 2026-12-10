@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from scene_graph.storage.serializer import load_scene_graph
@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 _CALL_RE = re.compile(
     r'CALL:\s*(?:[\w.]+\.)?tool_navigate_to_receptacle\(\s*(?:receptacle_id\s*=\s*)?["\']([^"\']+)["\']\s*\)'
 )
-_THOUGHT_RE = re.compile(r'THOUGHT:\s*(.*?)(?:\nCALL:|\Z)', re.DOTALL)
+_THOUGHT_RE = re.compile(r'THOUGHT:\s*(.*?)(?:\nMATCHES:|\nCALL:|\Z)', re.DOTALL)
+_MATCHES_RE = re.compile(r'^\W*MATCHES:\s*(.*)$', re.MULTILINE)
 
 
 @dataclass
@@ -40,6 +41,7 @@ class TaskPlan:
     navigation_target: list[float] | None
     thought: str
     raw_response: str
+    target_ids: list[str] = field(default_factory=list)     # nodes that are the target itself (parse_matches())
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -64,6 +66,16 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
     thought = thought_match.group(1).strip() if thought_match else ""
 
     return thought, receptacle_id
+
+
+def parse_matches(response: str, node_ids, answer: str) -> list[str]:
+    """The nodes the model says are the requested object itself, not a place it may be at. Empty when it names
+    none, when the line is missing, or when its own answer is not among them (then the two lines disagree and
+    the answer may be only a place)."""
+    m = _MATCHES_RE.search(response)
+    ids = [i for i in re.findall(r"[^,\[\]\"'`]+", m.group(1)) if i.strip()] if m else []
+    ids = [i.strip() for i in ids if i.strip() in set(node_ids)]
+    return list(dict.fromkeys(ids)) if answer in ids else []
 
 
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
@@ -112,7 +124,8 @@ def plan(
     # a node the robot cannot walk to (no stored centroid, e.g. floor_0) is no answer either
     valid_ids = {k for k in scene_graph.object_nodes if k not in set(searched) and node_centroids.get(k) is not None}
     if searched:    # looking for a missing object: walls, windows, doors are no place to search
-        structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"}
+        structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector",
+                      "light switch", "light bulb", "bulletin board", "mirror", "painting"}
         valid_ids = {k for k in valid_ids if scene_graph.object_nodes[k].node_class.lower() not in structural} or valid_ids
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
@@ -161,4 +174,5 @@ def plan(
         navigation_target=centroid,
         thought=thought,
         raw_response=response,
+        target_ids=parse_matches(response, valid_ids, receptacle_id),
     )
