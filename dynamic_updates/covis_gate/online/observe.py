@@ -63,6 +63,8 @@ OBSERVE_DEFAULTS = {
                                        # on a GPU another job kept at 100 % (2026-10-23) two workers made a window 2x slower
     "detect_window": 6,
     "detect_max_windows": 4,
+    "detect_window_budget_s": 0.0,     # > 0: detect_max_windows counts the windows of the last this many seconds, so a
+                                       # long session keeps detecting; 0: those since the last decision (per place)
     "region_same_m": 0.10,             # a region within this of an earlier trigger is the same region
     "embed_every": 5,
     "embed_growth": 1.5,
@@ -112,6 +114,33 @@ def _unit(v) -> np.ndarray:
     return v / max(float(np.linalg.norm(v)), 1e-8)
 
 
+class NearbyMap:
+    """The memory's voxels, for "is any remaining memory voxel within r of these points": tree() holds only the voxels
+    that can answer it, those in the points' boxes grown by r. A tree over all of room_0's 6.6 M voxels took most of
+    the 7 s of every decision, and the change check waited for it. The answers are the same."""
+
+    def __init__(self, pts: np.ndarray, owner: np.ndarray):
+        order = np.argsort(pts[:, 0], kind="stable")
+        self.pts, self.owner = pts[order], owner[order]
+
+    def tree(self, queries: list, r: float, without_owners: list):
+        from scipy.spatial import cKDTree
+
+        keep = np.zeros(len(self.pts), bool)
+        r = r + 1e-6
+        for q in queries:
+            if not len(q):
+                continue
+            lo, hi = q.min(0) - r, q.max(0) + r
+            a, b = np.searchsorted(self.pts[:, 0], [lo[0], hi[0]])
+            s = self.pts[a:b, 1:]
+            keep[a:b] |= np.all((s >= lo[1:]) & (s <= hi[1:]), axis=1)
+        idx = np.flatnonzero(keep)
+        if len(without_owners):
+            idx = idx[~np.isin(self.owner[idx], without_owners)]
+        return cKDTree(self.pts[idx])
+
+
 class ObservationManager:
     def __init__(self, model, engine, worker, ocfg: dict, K: np.ndarray, metadata: dict, source_dir: Path | None = None):
         self.m, self.engine, self.worker, self.cfg, self.K = model, engine, worker, ocfg, K
@@ -127,6 +156,7 @@ class ObservationManager:
         self.done_regions: list[np.ndarray] = []
         self.done_centres: list[int] = []
         self.windows_used = 0
+        self._window_times: list[float] = []  # when each window was submitted (detect_window_budget_s)
         self.log: list[dict] = []
         self._n_ev = 0
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="observe")   # loading results, region extraction
@@ -140,6 +170,12 @@ class ObservationManager:
         self.novelty = N.NovelGeometry(model.pts, lo, hi, model.map.resolution, np.asarray(model.map.voxel_num),
                                        ocfg, engine.dev)
         engine.callbacks.append(self._on_evidence)
+        from scipy.spatial import cKDTree
+
+        # the memory does not change during a session: its objects' points and trees once, not in every decision
+        self._mem_obj_pts = [model.pts[model.owner == n] for n in range(model.n_obj)]
+        self._mem_trees = [cKDTree(p) for p in self._mem_obj_pts]
+        self._nearby = NearbyMap(model.pts, model.owner)
         h, w = metadata["h"], metadata["w"]
         v, u = np.mgrid[0:h, 0:w]
         self._rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1]], -1).astype(np.float32)
@@ -225,8 +261,16 @@ class ObservationManager:
                 centre = int(self.engine.best_frame[i]) if self.engine.best_frame[i] >= 0 else now_idx
                 self._schedule(centre, f"absent {e['object']}", now_idx)
 
+    def _windows_spent(self) -> int:
+        span = self.cfg.get("detect_window_budget_s", 0.0)
+        if span <= 0:
+            return self.windows_used
+        now = time.perf_counter()
+        self._window_times = [t for t in self._window_times if now - t < span]
+        return len(self._window_times)
+
     def _schedule(self, centre: int, why: str, now_idx: int):
-        if self.windows_used + len(self.triggers) + len(self.ready) >= self.cfg["detect_max_windows"]:
+        if self._windows_spent() + len(self.triggers) + len(self.ready) >= self.cfg["detect_max_windows"]:
             return
         if any(abs(centre - c) < self.cfg["detect_window"] for c in self.done_centres):
             return
@@ -285,6 +329,7 @@ class ObservationManager:
                   self.worker.submit(d, f"obs{jid}", self.root / "sg"))
         self.jobs.append(job)
         self.windows_used += len(ts)
+        self._window_times += [time.perf_counter()] * len(ts)
         self.log.append({"event": "submit", "job": jid, "why": t["why"], "windows": len(ts), "frames": job.frames,
                          "prepare_s": round(time.perf_counter() - t0, 3), "t": round(time.perf_counter() - self.engine.t_start, 2)})
         logger.info(f"[observe] job {jid} submitted ({t['why']}): keyframes {job.frames[0]}..{job.frames[-1]}")
@@ -438,16 +483,14 @@ class ObservationManager:
     # ── §8.2 ──
     def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None,
                   near: list | None = None) -> dict:
-        from scipy.spatial import cKDTree
-
         m = self.m
         if observed is None:
             with self._lock:
                 observed = list(self.observed)
         self.observed_used = observed
-        absent_rows = np.isin(m.owner, [n for n in range(m.n_obj) if labels[n] == "absent"])
-        remaining_tree = cKDTree(m.pts[~absent_rows])
-        mem_obj_pts = [m.pts[m.owner == n] for n in range(m.n_obj)]
+        remaining_tree = self._nearby.tree([o.pts for o in observed], dcfg["novelty_distance_m"],
+                                           [n for n in range(m.n_obj) if labels[n] == "absent"])
+        mem_obj_pts = self._mem_obj_pts
         objs = []
         for o in observed:
             d = dict(o.raw)
@@ -457,7 +500,8 @@ class ObservationManager:
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
-                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near)
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near,
+                            mem_trees=self._mem_trees)
         self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
