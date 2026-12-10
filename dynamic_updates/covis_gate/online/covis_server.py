@@ -44,10 +44,12 @@ def rename_vocab(memory: str) -> list:
     names = set(EXTRA_CLASSES) | {"stool", "vase", "ottoman", "bed", "side table", "coffee table", "plant pot"}
     path = REPO_ROOT / "outputs" / "scene_graphs" / f"{memory}.json"
     if path.exists():
-        nodes = json.loads(path.read_text())
-        nodes = nodes if isinstance(nodes, list) else nodes.get("nodes", [])
-        names |= {n["node_class"] for n in nodes if isinstance(n, dict) and n.get("node_class")}
-    return sorted(names - {"floor", "wall", "ceiling", "person"})
+        todo = [json.loads(path.read_text())]          # the support tree: a node holds its children
+        while todo:
+            n = todo.pop()
+            names.add(n["node_class"])
+            todo += n.get("children", [])
+    return sorted(names - {"floor", "wall", "ceiling", "person", "unknown"})
 
 
 class Server:
