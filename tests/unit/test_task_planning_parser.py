@@ -85,3 +85,35 @@ def test_a_request_with_a_detail_keeps_only_the_answer():
     assert one_if_detailed("go to the vase", vases, "vase_0", cls) == vases
     assert one_if_detailed("find me a coffee table", tables, "coffee table_0", cls) == tables
     assert one_if_detailed("go to the gold vase", [], "vase_0", cls) == []
+
+
+def test_other_names_takes_only_words_of_the_room_in_the_models_order():
+    from task_planning.planner import other_names
+
+    class Says:
+        def __init__(self, text):
+            self.text = text
+
+        def generate(self, *_, **__):
+            return self.text
+
+    cls = {"handbag_0": "handbag", "bowl_0": "bowl", "bowl_1": "bowl", "door_0": "door"}
+    assert other_names("go to the basket", cls, Says("NAMES: handbag, bucket, bowl")) == ["handbag_0", "bowl_0", "bowl_1"]
+    assert other_names("go to the laptop", cls, Says("NAMES: none")) == []
+    assert other_names("go to the laptop", cls, Says("I do not know")) == []
+
+
+def test_looks_like_keeps_a_node_only_when_the_word_fits_its_appearance():
+    import numpy as np
+
+    from task_planning.planner import looks_like
+
+    class Words:
+        vec = {"basket": [0.9, 0.1], "laptop": [0.0, 1.0], "bag": [1.0, 0.0], "cup": [0.5, 0.5]}
+
+        def embed_text(self, words):
+            return np.array([self.vec[w] for w in words])
+
+    node = {"handbag_0": np.array([1.0, 0.0]), "x_0": None}
+    assert looks_like("go to the basket", ["handbag_0", "x_0"], node, Words(), ["bag", "cup", "laptop"], top=2) == ["handbag_0"]
+    assert looks_like("go to the laptop", ["handbag_0"], node, Words(), ["bag", "cup", "basket"], top=2) == []

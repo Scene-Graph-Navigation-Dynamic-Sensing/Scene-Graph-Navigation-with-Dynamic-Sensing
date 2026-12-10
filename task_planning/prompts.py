@@ -66,6 +66,21 @@ answer is just a likely place. The object, never the furniture it stands on]
 CALL: tool_navigate_to_receptacle("rec_id")
 """
 
+# Asked only when no object carries the requested name (planner.other_names()).
+NAMES_PROMPT = """An object detector gives every object in a room one word. From an odd view it uses the word of
+another thing that looks much the same. You get the object a person asks for and the words used in this room.
+Which of these words could be the detector's name for that very object?
+
+Only words for things of about the same shape, size and build, that a person could mistake for it in a blurry
+photo (asked for a footstool: "ottoman"; for a rucksack: "suitcase"; for a tumbler: "jar").
+Not things found next to it or used with it, not furniture it may stand on, and not things of the same purpose
+that look different (asked for a television: not "remote control").
+
+Answer with one line and nothing else, the likeliest word first:
+NAMES: word, word
+or, when none fits:
+NAMES: none"""
+
 USER_TEMPLATE = """Target Object: '{user_request}'
 Room JSON Data (Active Scene Memory):
 {room_json}

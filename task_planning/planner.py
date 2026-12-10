@@ -11,14 +11,17 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import numpy as np
+
 from scene_graph.storage.serializer import load_scene_graph
 from task_planning.clip_tool import make_clip_similarity_tool
 from task_planning.gemini_client import GeminiClient
 from task_planning.object_search import mark_searched
-from task_planning.prompts import SYSTEM_PROMPT, USER_TEMPLATE
+from task_planning.prompts import NAMES_PROMPT, SYSTEM_PROMPT, USER_TEMPLATE
 from task_planning.scene_memory import build_room_json
 
 logger = logging.getLogger(__name__)
+VOCAB_FILE = Path(__file__).resolve().parents[1] / "configs" / "vocab" / "indoor_objects.txt"
 
 # Gemini's exact echo format varies in practice (seen both, not hypothetical):
 #   default_api.tool_navigate_to_receptacle("forklift_0")   -- namespaced, positional
@@ -91,6 +94,39 @@ def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) ->
     return ids if plain or len(ids) < 2 else [answer]
 
 
+def other_names(command: str, classes: dict, gemini_client: GeminiClient) -> list[str]:
+    """The nodes whose class may be the detector's wrong word for the requested object, likeliest word first
+    ([] when none). Its own question, about names only: with the room's layout in front of it the model sent the
+    robot to "a likely place" for room_0's basket, which the memory calls a handbag, in 10 of 10 requests, and the
+    search then refused the basket as a handbag from 1 m away (tests U3_basket, M4_basket, 2026-12-10)."""
+    words = sorted({c.lower() for c in classes.values()})
+    query = _VERB_RE.sub("", command.splitlines()[0]).strip() or command
+    answer = gemini_client.generate(NAMES_PROMPT, f"Asked for: {query}\nWords in this room: {', '.join(words)}", temperature=0.0)
+    m = re.search(r"NAMES:\s*(.*)", answer)
+    names = [w.strip(" .\"'`[]").lower() for w in m.group(1).split(",")] if m else []
+    return [k for w in names if w in words for k in sorted(classes) if classes[k].lower() == w]
+
+
+def looks_like(command: str, ids: list[str], node_embeddings: dict, embedder, vocab: list[str], top: int = 20) -> list[str]:
+    """Of ids, the nodes whose stored appearance has the request among its top words of the vocabulary. The second
+    check on other_names(), which names something for nearly every request. In room_0 (246 words, 2026-12-10) the
+    basket's node (a "handbag") has "basket" 11th, but "umbrella" 36th and "laptop" 133rd; the filing cabinet has
+    "microwave" 94th. One room, so top is a first value."""
+    query = _VERB_RE.sub("", command.splitlines()[0]).strip() or command
+    query = re.sub(r"^(the|a|an|my|some|any)\s+", "", query.lower())
+    text = np.asarray(embedder.embed_text([query] + [w for w in vocab if w != query]), dtype=np.float32)
+    kept = []
+    for k in ids:
+        if node_embeddings.get(k) is None:
+            continue
+        s = text @ np.asarray(node_embeddings[k], dtype=np.float32) / np.linalg.norm(text, axis=1)
+        rank = int((s[1:] > s[0]).sum()) + 1
+        logger.info(f"{k}: {query!r} is word {rank} of {len(s)} for its appearance")
+        if rank <= top:
+            kept.append(k)
+    return kept
+
+
 def rank_by_look(command: str, node_embeddings: dict, embedder_factory, classes: dict, most: int = 10) -> str:
     """The nodes whose stored appearance is nearest the request's words, as prompt text ("" without embeddings).
     Given with every request rather than as a tool: the model skipped the tool and took the first of room_0's
@@ -155,15 +191,14 @@ def plan(
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
+    def _build_text_embedder():
+        # the query must be embedded in the space the graph's node embeddings are in (YOLOE's text tower for
+        # a graph built with semantic_decoding.embedding "yoloe", CLIP's otherwise)
+        from semantic_decoding.yoloe_embedder import text_embedder
+        return text_embedder(semantic_decoding_cfg, data.get("embedding_space", "clip"))
+
     looks = ""
     if semantic_decoding_cfg is not None:
-        space = data.get("embedding_space", "clip")
-
-        def _build_text_embedder():
-            # the query must be embedded in the space the graph's node embeddings are in (YOLOE's text tower for
-            # a graph built with semantic_decoding.embedding "yoloe", CLIP's otherwise)
-            from semantic_decoding.yoloe_embedder import text_embedder
-            return text_embedder(semantic_decoding_cfg, space)
         looks = rank_by_look(command, {k: e for k, e in node_embeddings.items() if k in valid_ids}, _build_text_embedder,
                              {k: n.node_class for k, n in scene_graph.object_nodes.items()})
 
@@ -185,6 +220,19 @@ def plan(
             asked = (f"{command}\n(Do not answer {bad.group(1)}: it {why}. Answer the id of another receptacle "
                      f"that is not marked searched.)")
 
+    classes = {k: n.node_class for k, n in scene_graph.object_nodes.items()}
+    target_ids = one_if_detailed(command, parse_matches(response, valid_ids, receptacle_id), receptacle_id, classes)
+    if not target_ids and not searched:     # nothing has that name: perhaps under another word
+        target_ids = other_names(command, {k: classes[k] for k in valid_ids}, gemini_client)
+        if target_ids and semantic_decoding_cfg is not None:
+            vocab = [w.strip().lower() for w in VOCAB_FILE.read_text().splitlines() if w.strip() and w[0] != "#"]
+            target_ids = looks_like(command, target_ids, node_embeddings, _build_text_embedder(), sorted(set(vocab)))
+        if target_ids:
+            receptacle_id = target_ids[0]
+            target_ids = [k for k in target_ids if classes[k] == classes[receptacle_id]]
+            thought += f" [nothing is called that; {receptacle_id} may be it under another name]"
+            logger.info(f"no object has the requested name; taking {', '.join(target_ids)} for it")
+
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:
         logger.warning(
@@ -200,6 +248,5 @@ def plan(
         navigation_target=centroid,
         thought=thought,
         raw_response=response,
-        target_ids=one_if_detailed(command, parse_matches(response, valid_ids, receptacle_id), receptacle_id,
-                                   {k: n.node_class for k, n in scene_graph.object_nodes.items()}),
+        target_ids=target_ids,
     )
