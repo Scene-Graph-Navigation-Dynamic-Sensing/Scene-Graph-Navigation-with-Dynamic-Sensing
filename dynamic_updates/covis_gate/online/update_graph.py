@@ -227,6 +227,15 @@ class GraphWorker:
         self.built_signature = None
         self.history: list[dict] = []
         self.t0 = time.perf_counter()
+        self.live: tuple | None = None      # (scene name, sg_dir): every finished build is saved there (go_live)
+        self._live_save = None              # (future, the build's history entry)
+        self.live_versions: list[dict] = []
+
+    def go_live(self, scene_name: str, sg_dir):
+        """From now on save every finished build under scene_name, replacing the version before (atomically), without
+        waiting for it: whoever plans next reads the newest graph while the session goes on. Every version is built
+        from the memory and the decisions so far, so a later one can take an earlier decision back."""
+        self.live = (scene_name, str(sg_dir))
 
     @staticmethod
     def signature(final: dict, assoc: dict | None) -> str:
@@ -236,7 +245,9 @@ class GraphWorker:
 
     def request(self, final: dict, assoc: dict | None):
         sig = self.signature(final, assoc)
-        if sig == self.built_signature or (self.running and self.running[1] == sig) or (self.waiting and self.waiting[4] == sig):
+        # what the worker will end on; compared with that only, so decisions that went A -> B -> A end on A, not on B
+        latest = self.waiting[4] if self.waiting else self.running[1] if self.running else self.built_signature
+        if sig == latest:
             return
         rows = assoc["rows"] if assoc else []
         moved = assoc["moved"] if assoc else {}
@@ -245,7 +256,17 @@ class GraphWorker:
         self.poll()
 
     def poll(self):
-        """Collect a finished build and start the waiting request."""
+        """Collect a finished build (and, live, its save) and start the waiting request."""
+        if self._live_save and self._live_save[0].done():
+            fut, entry = self._live_save
+            self._live_save = None
+            try:
+                fut.result()
+                self.live_versions.append({**entry, "version": len(self.live_versions) + 1, "saved_at": time.time()})
+            except Exception:  # noqa: BLE001 -- a live version that failed must not stop the session
+                import logging
+
+                logging.getLogger("covis_gate").exception("[graph] live save failed")
         if self.running and self.running[0].done():
             fut, sig, t_sub = self.running
             self.running = None
@@ -255,18 +276,20 @@ class GraphWorker:
                 self.history.append({**{k: res[k] for k in ("removed", "moved", "added", "seconds")},
                                      "latency_s": round(time.perf_counter() - t_sub, 2),
                                      "t_since_start": round(time.perf_counter() - self.t0, 2)})
+                if self.live:       # queued before the next build, which replaces the built graph in the process
+                    self._live_save = (self.pool.submit(_graph_save, *self.live), self.history[-1])
             except Exception:  # noqa: BLE001 -- a preview that failed must not stop the session
                 import logging
 
                 logging.getLogger("covis_gate").exception("[graph] build failed")
-        if self.running is None and self.waiting is not None and self.ready.done():
+        if self.running is None and self._live_save is None and self.waiting is not None and self.ready.done():
             final, rows, moved, observed, sig = self.waiting
             self.waiting = None
             self.running = (self.pool.submit(_graph_build, final, rows, moved, observed), sig, time.perf_counter())
 
     def wait(self, timeout: float = 180.0):
         end = time.perf_counter() + timeout
-        while (self.running or self.waiting) and time.perf_counter() < end:
+        while (self.running or self.waiting or self._live_save) and time.perf_counter() < end:
             self.poll()
             time.sleep(0.05)
 
