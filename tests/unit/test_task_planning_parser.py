@@ -74,3 +74,14 @@ def test_rank_by_look_drops_the_verb_and_puts_the_best_match_first():
     assert Text.asked == ["the gold vase"]
     assert out.splitlines()[1].strip().startswith("vase_1 (vase)") and "floor_0" not in out
     assert rank_by_look("go to x", {}, Text, {}) == ""
+
+
+def test_a_request_with_a_detail_keeps_only_the_answer():
+    from task_planning.planner import one_if_detailed
+
+    cls = {"vase_0": "vase", "vase_1": "vase", "coffee table_0": "coffee table", "coffee table_1": "coffee table"}
+    vases, tables = ["vase_1", "vase_0"], ["coffee table_0", "coffee table_1"]
+    assert one_if_detailed("go to the gold vase", vases, "vase_0", cls) == ["vase_0"]
+    assert one_if_detailed("go to the vase", vases, "vase_0", cls) == vases
+    assert one_if_detailed("find me a coffee table", tables, "coffee table_0", cls) == tables
+    assert one_if_detailed("go to the gold vase", [], "vase_0", cls) == []

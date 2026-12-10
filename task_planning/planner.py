@@ -82,6 +82,15 @@ _VERB_RE = re.compile(r"^\s*(please\s+)?(go|walk|navigate|move|drive)\s+to\s+|^\
                       r"(find|get|fetch|bring|take|locate|look for|search for)\s+(me\s+)?", re.IGNORECASE)
 
 
+def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) -> list[str]:
+    """The matched nodes, or only the answer when the request says more than the kind of object ("the gold
+    vase", "the pot next to the flowers"): the model once listed all three of room_0's vases for "the gold
+    vase", and the search then took the white one (2026-12-10). "The stool" keeps every stool."""
+    words = set(re.findall(r"[a-z0-9]+", _VERB_RE.sub("", command.lower()))) - {"the", "a", "an", "any", "some", "my"}
+    plain = len(words) <= 1 or words <= set(classes[answer].lower().split())
+    return ids if plain or len(ids) < 2 else [answer]
+
+
 def rank_by_look(command: str, node_embeddings: dict, embedder_factory, classes: dict, most: int = 10) -> str:
     """The nodes whose stored appearance is nearest the request's words, as prompt text ("" without embeddings).
     Given with every request rather than as a tool: the model skipped the tool and took the first of room_0's
@@ -164,7 +173,7 @@ def plan(
     for attempt in (1, 2):
         try:
             thought, receptacle_id, response = ground(
-                room_json, asked, gemini_client, valid_ids, looks=looks,
+                room_json, asked, gemini_client, valid_ids, looks=looks, temperature=0.0,
                 allowed={k: scene_graph.object_nodes[k].node_class for k in valid_ids} if searched else None)
             break
         except ValueError as e:
@@ -191,5 +200,6 @@ def plan(
         navigation_target=centroid,
         thought=thought,
         raw_response=response,
-        target_ids=parse_matches(response, valid_ids, receptacle_id),
+        target_ids=one_if_detailed(command, parse_matches(response, valid_ids, receptacle_id), receptacle_id,
+                                   {k: n.node_class for k, n in scene_graph.object_nodes.items()}),
     )
