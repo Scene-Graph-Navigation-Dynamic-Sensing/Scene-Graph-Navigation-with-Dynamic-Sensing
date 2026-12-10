@@ -55,3 +55,22 @@ def test_missing_call_line_raises():
 def test_hallucinated_receptacle_id_raises():
     response = 'THOUGHT: made this up.\nCALL: tool_navigate_to_receptacle("nonexistent_99")'
     assert _raises(lambda: parse_response(response, valid_receptacle_ids={"desk_0", "shelf_1"}))
+
+
+def test_rank_by_look_drops_the_verb_and_puts_the_best_match_first():
+    import numpy as np
+
+    from task_planning.planner import rank_by_look
+
+    class Text:
+        asked = []
+
+        def embed_text(self, texts):
+            self.asked += texts
+            return np.array([[1.0, 0.0]])
+
+    emb = {"vase_0": np.array([0.0, 1.0]), "vase_1": np.array([1.0, 0.1]), "floor_0": None}
+    out = rank_by_look("go to the gold vase", emb, Text, {"vase_0": "vase", "vase_1": "vase", "floor_0": "floor"})
+    assert Text.asked == ["the gold vase"]
+    assert out.splitlines()[1].strip().startswith("vase_1 (vase)") and "floor_0" not in out
+    assert rank_by_look("go to x", {}, Text, {}) == ""

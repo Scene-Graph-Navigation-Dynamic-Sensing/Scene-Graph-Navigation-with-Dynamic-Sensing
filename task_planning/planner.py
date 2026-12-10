@@ -78,19 +78,36 @@ def parse_matches(response: str, node_ids, answer: str) -> list[str]:
     return list(dict.fromkeys(ids)) if answer in ids else []
 
 
-def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
+_VERB_RE = re.compile(r"^\s*(please\s+)?(go|walk|navigate|move|drive)\s+to\s+|^\s*(please\s+)?"
+                      r"(find|get|fetch|bring|take|locate|look for|search for)\s+(me\s+)?", re.IGNORECASE)
+
+
+def rank_by_look(command: str, node_embeddings: dict, embedder_factory, classes: dict, most: int = 10) -> str:
+    """The nodes whose stored appearance is nearest the request's words, as prompt text ("" without embeddings).
+    Given with every request rather than as a tool: the model skipped the tool and took the first of room_0's
+    three vases, and the call itself failed in google-genai (2026-12-10)."""
+    ids = [k for k, e in node_embeddings.items() if e is not None and k in classes]
+    if not ids:
+        return ""
+    query = _VERB_RE.sub("", command.splitlines()[0]).strip() or command
+    scores = make_clip_similarity_tool(node_embeddings, embedder_factory)(ids, query)["scores"]
+    return (f'LOOKS LIKE THE REQUEST ("{query}"):\n'
+            + "\n".join(f"  {k} ({classes[k]}): {s:.3f}" for k, s in list(scores.items())[:most]))
+
+
+def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, looks: str = "",
            temperature: float | None = None, allowed: dict | None = None) -> tuple[str, str, str]:
     """Asks Gemini which object or receptacle of `room_json` the command
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
-    if not tools:   # else the model may answer with a get_clip_similarity call it cannot make
-        user_prompt += "\n(get_clip_similarity is not available here: decide from the JSON alone.)"
+    if looks:
+        user_prompt += "\n" + looks
     if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise
         user_prompt += ("\nThe target was NOT found at the places already searched: treat it as missing (rule 3). "
                         "Answer with exactly one of these ids (id: class), the most likely place left:\n"
                         + ", ".join(f"{k}: {c}" for k, c in sorted(allowed.items())))
-    response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, tools=tools, temperature=temperature)
+    response = gemini_client.generate(SYSTEM_PROMPT, user_prompt, temperature=temperature)
     thought, target_id = parse_response(response, valid_ids)
     return thought, target_id, response
 
@@ -104,10 +121,9 @@ def plan(
     searched: tuple[str, ...] = (),
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
-    section (same NOVIC checkpoint used elsewhere) -- only used to lazily
-    build a NOVICDecoder if Gemini actually calls the get_clip_similarity
-    tool (see task_planning/clip_tool.py); a query that never needs visual
-    disambiguation never loads it. Pass None to disable the tool entirely.
+    section -- its text model, in the graph's embedding space, ranks the
+    objects by how much they look like the request (rank_by_look()). Pass
+    None to plan from the names alone.
     with_relations=False gives Gemini the names-only room JSON (the baseline).
     searched: ids the robot already visited without finding the target
     (task_planning/object_search.py). They are marked in the room JSON and
@@ -130,7 +146,7 @@ def plan(
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
-    tools = None
+    looks = ""
     if semantic_decoding_cfg is not None:
         space = data.get("embedding_space", "clip")
 
@@ -139,7 +155,8 @@ def plan(
             # a graph built with semantic_decoding.embedding "yoloe", CLIP's otherwise)
             from semantic_decoding.yoloe_embedder import text_embedder
             return text_embedder(semantic_decoding_cfg, space)
-        tools = [make_clip_similarity_tool(node_embeddings, _build_text_embedder)]
+        looks = rank_by_look(command, {k: e for k, e in node_embeddings.items() if k in valid_ids}, _build_text_embedder,
+                             {k: n.node_class for k, n in scene_graph.object_nodes.items()})
 
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan
@@ -147,7 +164,7 @@ def plan(
     for attempt in (1, 2):
         try:
             thought, receptacle_id, response = ground(
-                room_json, asked, gemini_client, valid_ids, tools=tools,
+                room_json, asked, gemini_client, valid_ids, looks=looks,
                 allowed={k: scene_graph.object_nodes[k].node_class for k in valid_ids} if searched else None)
             break
         except ValueError as e:
