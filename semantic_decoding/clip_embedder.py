@@ -37,6 +37,9 @@ def _serialized(method):
 
 class CLIPEmbedder:
     def __init__(self, novic_dir: str, checkpoint_path: str, device: str = "cuda", embedding_batch_size: int = 8):
+        if os.environ.get("SGN_NO_CLIP"):
+            raise RuntimeError("SGN_NO_CLIP is set: this run must not load CLIP / NOVIC (use a graph and a config "
+                               "with semantic_decoding.embedding 'yoloe')")
         if isinstance(embedding_batch_size, bool) or not isinstance(embedding_batch_size, int) or embedding_batch_size < 1:
             raise ValueError("embedding_batch_size must be an integer greater than zero")
         if not (checkpoint_path and os.path.exists(checkpoint_path)):

@@ -62,6 +62,9 @@ class NOVICDecoder:
         device: str = "cuda",
         embedding_batch_size: int = 8,
     ):
+        if os.environ.get("SGN_NO_CLIP"):
+            raise RuntimeError("SGN_NO_CLIP is set: this run must not load CLIP / NOVIC (use a graph and a config "
+                               "with semantic_decoding.embedding 'yoloe')")
         if isinstance(embedding_batch_size, bool) or not isinstance(embedding_batch_size, int):
             raise ValueError("embedding_batch_size must be an integer greater than zero")
         if embedding_batch_size < 1:
