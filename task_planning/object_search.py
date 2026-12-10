@@ -60,12 +60,16 @@ EXTRA_CLASSES = (
 #   moved_margin     min_margin once every remembered place of the target was seen without it: a moved
 #                    target looks less like its memory. From two room_0 looks (2026-12-09): the vase on
 #                    the floor -0.02..+0.04 (one poor crop -0.08), other crops named "vase" -0.10 or less
-#                    but for one at -0.035. YOLOE's value is CLIP's scaled, not measured.
+#                    but for one at -0.035.
+# YOLOE's min_margin and moved_margin are measured on room_0 (2026-12-10, one object, three looks): the vase
+# on the floor from 1 m, whole in view, -0.005..+0.044, cut off by the image edge -0.07..-0.05; its look-alikes
+# (two white vases, the flowers) -0.078 or less. The value carried over from CLIP (0.062) rejected the right vase
+# from 1 m: other vases in the memory narrow the margin. 0 means: nearer the target than any other node.
 SEARCH_PARAMS = {
     "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05,
              "moved_margin": -0.05},
-    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.062, "strong_margin": 0.116,
-              "moved_margin": -0.10},
+    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.0, "strong_margin": 0.116,
+              "moved_margin": -0.03},
 }
 
 
