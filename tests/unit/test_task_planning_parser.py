@@ -117,3 +117,24 @@ def test_looks_like_keeps_a_node_only_when_the_word_fits_its_appearance():
     node = {"handbag_0": np.array([1.0, 0.0]), "x_0": None}
     assert looks_like("go to the basket", ["handbag_0", "x_0"], node, Words(), ["bag", "cup", "laptop"], top=2) == ["handbag_0"]
     assert looks_like("go to the laptop", ["handbag_0"], node, Words(), ["bag", "cup", "basket"], top=2) == []
+
+
+def test_colour_text_is_given_only_when_the_request_names_a_colour():
+    from types import SimpleNamespace as NS
+    from unittest import mock
+
+    from task_planning.planner import colour_text
+
+    floor = NS(node_id="floor_0")
+    nodes = {"vase_0": NS(node_class="vase", parent=floor, parent_relation="on"),
+             "vase_1": NS(node_class="vase", parent=floor, parent_relation="on")}
+    data = {"scene_graph": NS(object_nodes=nodes), "voxel_map": {},
+            "instance_objects": [{"class_id": "vase_0", "indexes": [1, 2]}, {"class_id": "vase_1", "indexes": [3, 99]}]}
+    vmap = NS(indexes_colors_mapping_dict={1: [200, 150, 100], 2: [200, 150, 100], 3: [200, 200, 200]})
+    with mock.patch("navigation.voxel_map.PersistedVoxelMap.from_dict", return_value=vmap):
+        text = colour_text("go to the white pot on the floor", data, {"vase_0", "vase_1"})
+        assert "vase_0 (vase), on floor_0: hue 30, saturation 0.50, brightness 0.78" in text
+        assert "vase_1 (vase), on floor_0: hue 0, saturation 0.00" in text      # voxel 99 has no colour: left out
+        assert "vase_0" not in colour_text("go to the white pot", data, {"vase_1"})
+        assert colour_text("go to the stool", data, {"vase_0"}) == ""
+        assert colour_text("go to the whiteboard", data, {"vase_0"}) == ""

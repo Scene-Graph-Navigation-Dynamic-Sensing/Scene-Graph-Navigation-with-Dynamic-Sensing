@@ -66,6 +66,16 @@ answer is just a likely place. The object, never the furniture it stands on]
 CALL: tool_navigate_to_receptacle("rec_id")
 """
 
+# Added to the user prompt only when the request names a colour (planner.colour_text()).
+COLOUR_NOTE = """PLACE AND MEASURED COLOUR of each object (median of its surface, under warm room light: a white
+object looks slightly tinted). For this request choose in this order, and say each step in THOUGHT:
+  a. List the objects of the requested kind, by any of its names (a pot may be called "vase").
+  b. If the request names a place, drop every one that is not at that place. Use the place given here.
+  c. Compare the colours of those left with each other: among them the lowest saturation is the whitest or greyest,
+     a higher one is more coloured (gold, brown, red...).
+  d. Only if two are left with nearly the same colour, take the more plausible one for the request.
+"""
+
 # Asked only when no object carries the requested name (planner.other_names()).
 NAMES_PROMPT = """An object detector gives every object in a room one word. From an odd view it uses the word of
 another thing that looks much the same. You get the object a person asks for and the words used in this room.

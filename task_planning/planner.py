@@ -5,6 +5,7 @@ scene_graph/storage/serializer.py.
 """
 from __future__ import annotations
 
+import colorsys
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ from scene_graph.storage.serializer import load_scene_graph
 from task_planning.clip_tool import make_clip_similarity_tool
 from task_planning.gemini_client import GeminiClient
 from task_planning.object_search import mark_searched
-from task_planning.prompts import NAMES_PROMPT, SYSTEM_PROMPT, USER_TEMPLATE
+from task_planning.prompts import COLOUR_NOTE, NAMES_PROMPT, SYSTEM_PROMPT, USER_TEMPLATE
 from task_planning.scene_memory import build_room_json
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,10 @@ _CALL_RE = re.compile(
 )
 _THOUGHT_RE = re.compile(r'THOUGHT:\s*(.*?)(?:\nMATCHES:|\nCALL:|\Z)', re.DOTALL)
 _MATCHES_RE = re.compile(r'^\W*MATCHES:\s*(.*)$', re.MULTILINE)
+
+_COLOUR_RE = re.compile(
+    r"\b(white|black|gr[ae]y|silver|gold|golden|yellow|orange|red|pink|purple|violet|blue|green|brown|beige|cream|"
+    r"colou?red|colou?rful)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -140,6 +145,29 @@ def rank_by_look(command: str, node_embeddings: dict, embedder_factory, classes:
             + "\n".join(f"  {k} ({classes[k]}): {s:.3f}" for k, s in list(scores.items())[:most]))
 
 
+def colour_text(command: str, data: dict, ids) -> str:
+    """For a request that names a colour: each object's place and the median colour of its voxels, as prompt text
+    ("" for any other request, whose prompt stays as it was). The appearance scores hardly tell colours apart:
+    for "the white pot on the floor" room_0's gold vase scored best, and the model took it although the JSON had
+    the place right (2026-12-10)."""
+    if not _COLOUR_RE.search(command.splitlines()[0]) or data.get("voxel_map") is None:
+        return ""
+    from navigation.voxel_map import PersistedVoxelMap
+    colours = PersistedVoxelMap.from_dict(data["voxel_map"]).indexes_colors_mapping_dict
+    nodes, lines = data["scene_graph"].object_nodes, []
+    for obj in data.get("instance_objects", []):
+        k = obj["class_id"]
+        rgb = [colours[i] for i in np.asarray(obj["indexes"]).tolist() if i in colours]
+        if k not in ids or k not in nodes or not rgb:
+            continue
+        rgb = np.asarray(rgb, dtype=float)[:, :3]
+        h, s, v = colorsys.rgb_to_hsv(*(np.median(rgb, axis=0) / (255 if rgb.max() > 1.5 else 1)))
+        n = nodes[k]
+        place = f"{n.parent_relation or 'at'} {n.parent.node_id}" if n.parent is not None else "place unknown"
+        lines.append(f"  {k} ({n.node_class}), {place}: hue {h * 360:.0f}, saturation {s:.2f}, brightness {v:.2f}")
+    return COLOUR_NOTE + "\n".join(lines) if lines else ""
+
+
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, looks: str = "",
            temperature: float | None = None, allowed: dict | None = None) -> tuple[str, str, str]:
     """Asks Gemini which object or receptacle of `room_json` the command
@@ -197,8 +225,10 @@ def plan(
         from semantic_decoding.yoloe_embedder import text_embedder
         return text_embedder(semantic_decoding_cfg, data.get("embedding_space", "clip"))
 
-    looks = ""
-    if semantic_decoding_cfg is not None:
+    # a request with a colour gets the measured colours INSTEAD of the appearance scores: with both, the model
+    # chose the white pot by place and colour and then went back to the gold vase for its score (1 of 10 answers)
+    looks = colour_text(command, data, valid_ids)
+    if not looks and semantic_decoding_cfg is not None:
         looks = rank_by_look(command, {k: e for k, e in node_embeddings.items() if k in valid_ids}, _build_text_embedder,
                              {k: n.node_class for k, n in scene_graph.object_nodes.items()})
 
