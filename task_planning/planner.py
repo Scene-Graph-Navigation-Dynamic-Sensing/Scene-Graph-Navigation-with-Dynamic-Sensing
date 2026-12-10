@@ -5,7 +5,6 @@ scene_graph/storage/serializer.py.
 """
 from __future__ import annotations
 
-import colorsys
 import json
 import logging
 import re
@@ -14,11 +13,12 @@ from pathlib import Path
 
 import numpy as np
 
+from scene_graph.storage.missing_objects import node_colours
 from scene_graph.storage.serializer import load_scene_graph
 from task_planning.clip_tool import make_clip_similarity_tool
 from task_planning.gemini_client import GeminiClient
 from task_planning.object_search import mark_searched
-from task_planning.prompts import COLOUR_NOTE, NAMES_PROMPT, SYSTEM_PROMPT, USER_TEMPLATE
+from task_planning.prompts import COLOUR_NOTE, MISSING_NOTE, NAMES_PROMPT, SYSTEM_PROMPT, USER_TEMPLATE
 from task_planning.scene_memory import build_room_json
 
 logger = logging.getLogger(__name__)
@@ -76,14 +76,15 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
     return thought, receptacle_id
 
 
-def parse_matches(response: str, node_ids, answer: str) -> list[str]:
+def parse_matches(response: str, node_ids, answer: str, missing=()) -> list[str]:
     """The nodes the model says are the requested object itself, not a place it may be at. Empty when it names
     none, when the line is missing, or when its own answer is not among them (then the two lines disagree and
-    the answer may be only a place)."""
+    the answer may be only a place). missing: ids of missing objects; they have no place, so the answer is only a
+    place to look for them."""
     m = _MATCHES_RE.search(response)
     ids = [i for i in re.findall(r"[^,\[\]\"'`]+", m.group(1)) if i.strip()] if m else []
-    ids = [i.strip() for i in ids if i.strip() in set(node_ids)]
-    return list(dict.fromkeys(ids)) if answer in ids else []
+    ids = list(dict.fromkeys(i.strip() for i in ids if i.strip() in set(node_ids) | set(missing)))
+    return ids if answer in ids else [i for i in ids if i in set(missing)]
 
 
 _VERB_RE = re.compile(r"^\s*(please\s+)?(go|walk|navigate|move|drive)\s+to\s+|^\s*(please\s+)?"
@@ -95,6 +96,8 @@ def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) ->
     vase", "the pot next to the flowers"): the model once listed all three of room_0's vases for "the gold
     vase", and the search then took the white one (2026-12-10). "The stool" keeps every stool."""
     words = set(re.findall(r"[a-z0-9]+", _VERB_RE.sub("", command.lower()))) - {"the", "a", "an", "any", "some", "my"}
+    if answer not in ids and ids:       # missing objects only: the answer is a place to look for them
+        answer = ids[0]
     plain = len(words) <= 1 or words <= set(classes[answer].lower().split())
     return ids if plain or len(ids) < 2 else [answer]
 
@@ -152,20 +155,30 @@ def colour_text(command: str, data: dict, ids) -> str:
     the place right (2026-12-10)."""
     if not _COLOUR_RE.search(command.splitlines()[0]) or data.get("voxel_map") is None:
         return ""
-    from navigation.voxel_map import PersistedVoxelMap
-    colours = PersistedVoxelMap.from_dict(data["voxel_map"]).indexes_colors_mapping_dict
     nodes, lines = data["scene_graph"].object_nodes, []
-    for obj in data.get("instance_objects", []):
-        k = obj["class_id"]
-        rgb = [colours[i] for i in np.asarray(obj["indexes"]).tolist() if i in colours]
-        if k not in ids or k not in nodes or not rgb:
+    for k, (h, s, v) in node_colours(data).items():
+        if k not in ids or k not in nodes:
             continue
-        rgb = np.asarray(rgb, dtype=float)[:, :3]
-        h, s, v = colorsys.rgb_to_hsv(*(np.median(rgb, axis=0) / (255 if rgb.max() > 1.5 else 1)))
         n = nodes[k]
         place = f"{n.parent_relation or 'at'} {n.parent.node_id}" if n.parent is not None else "place unknown"
-        lines.append(f"  {k} ({n.node_class}), {place}: hue {h * 360:.0f}, saturation {s:.2f}, brightness {v:.2f}")
-    return COLOUR_NOTE + "\n".join(lines) if lines else ""
+        lines.append(f"  {k} ({n.node_class}), {place}: hue {h:.0f}, saturation {s:.2f}, brightness {v:.2f}")
+    for r in data.get("missing_objects") or []:
+        if r["colour"] is not None:
+            h, s, v = r["colour"]
+            lines.append(f"  {r['id']} ({r['class']}), MISSING, may be at any place: hue {h:.0f}, saturation {s:.2f}, "
+                         f"brightness {v:.2f}")
+    keep = " Keep every MISSING one: it may be there now." if data.get("missing_objects") else ""
+    return COLOUR_NOTE.format(keep=keep) + "\n".join(lines) if lines else ""
+
+
+def missing_text(data: dict) -> str:
+    """The memory's missing objects as prompt text, "" when it has none."""
+    lines = []
+    for r in data.get("missing_objects") or []:
+        was = [f"was {r['relation'] or 'at'} {r['support']}"] if r["support"] else []
+        was += [f"was next to {n}" for n in r["next_to"]]
+        lines.append(f"  {r['id']} ({r['class']}): {', '.join(was) or 'old place unknown'}")
+    return MISSING_NOTE.format(lines="\n".join(lines)) if lines else ""
 
 
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, looks: str = "",
@@ -228,9 +241,13 @@ def plan(
     # a request with a colour gets the measured colours INSTEAD of the appearance scores: with both, the model
     # chose the white pot by place and colour and then went back to the gold vase for its score (1 of 10 answers)
     looks = colour_text(command, data, valid_ids)
+    missing = {r["id"]: r for r in data.get("missing_objects") or []}
+    classes = {k: n.node_class for k, n in scene_graph.object_nodes.items()} | {k: r["class"] for k, r in missing.items()}
+    node_embeddings = node_embeddings | {k: r["embedding"] for k, r in missing.items()}
     if not looks and semantic_decoding_cfg is not None:
-        looks = rank_by_look(command, {k: e for k, e in node_embeddings.items() if k in valid_ids}, _build_text_embedder,
-                             {k: n.node_class for k, n in scene_graph.object_nodes.items()})
+        looks = rank_by_look(command, {k: e for k, e in node_embeddings.items() if k in valid_ids or k in missing},
+                             _build_text_embedder, classes)
+    looks = "\n".join(t for t in (looks, missing_text(data)) if t)
 
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan
@@ -245,22 +262,24 @@ def plan(
             bad = re.search(r"receptacle_id '([^']+)'", str(e))
             if attempt == 2 or not bad:
                 raise
-            why = "was already searched" if bad.group(1) in set(searched) else "is not a place the robot can go to"
+            why = ("was already searched" if bad.group(1) in set(searched) else
+                   "is missing, so it belongs in MATCHES, not in CALL" if bad.group(1) in missing else
+                   "is not a place the robot can go to")
             logger.warning(f"{bad.group(1)!r} {why}; asking again")
             asked = (f"{command}\n(Do not answer {bad.group(1)}: it {why}. Answer the id of another receptacle "
                      f"that is not marked searched.)")
 
-    classes = {k: n.node_class for k, n in scene_graph.object_nodes.items()}
-    target_ids = one_if_detailed(command, parse_matches(response, valid_ids, receptacle_id), receptacle_id, classes)
+    target_ids = one_if_detailed(command, parse_matches(response, valid_ids, receptacle_id, missing), receptacle_id, classes)
     if not target_ids and not searched:     # nothing has that name: perhaps under another word
-        target_ids = other_names(command, {k: classes[k] for k in valid_ids}, gemini_client)
+        target_ids = other_names(command, {k: classes[k] for k in [*valid_ids, *missing]}, gemini_client)
         if target_ids and semantic_decoding_cfg is not None:
             vocab = [w.strip().lower() for w in VOCAB_FILE.read_text().splitlines() if w.strip() and w[0] != "#"]
             target_ids = looks_like(command, target_ids, node_embeddings, _build_text_embedder(), sorted(set(vocab)))
         if target_ids:
-            receptacle_id = target_ids[0]
-            target_ids = [k for k in target_ids if classes[k] == classes[receptacle_id]]
-            thought += f" [nothing is called that; {receptacle_id} may be it under another name]"
+            first = target_ids[0]
+            target_ids = [k for k in target_ids if classes[k] == classes[first]]
+            receptacle_id = next((k for k in target_ids if k not in missing), receptacle_id)   # else the likely place
+            thought += f" [nothing is called that; {first} may be it under another name]"
             logger.info(f"no object has the requested name; taking {', '.join(target_ids)} for it")
 
     centroid = node_centroids.get(receptacle_id)

@@ -48,8 +48,10 @@ logger = logging.getLogger("verify_target")
 
 def load_graph(scene_graph_pkl):
     """(node id -> lower-case class, node id -> centroid in the map frame,
-    node id -> image embedding, embedding space "clip" / "yoloe") of a saved
-    scene graph (dovsg must be importable)."""
+    node id -> image embedding, embedding space "clip" / "yoloe", ids of the
+    missing objects) of a saved scene graph (dovsg must be importable). A
+    missing object (scene_graph/storage/missing_objects.py) has a class and an
+    embedding but no centroid."""
     from scene_graph.storage.serializer import load_scene_graph
     d = load_scene_graph(scene_graph_pkl)
     node_class = {k: n.node_class.strip().lower() for k, n in d["scene_graph"].object_nodes.items()}
@@ -57,7 +59,12 @@ def load_graph(scene_graph_pkl):
                  if v is not None}
     embeddings = {k: np.asarray(v, dtype=np.float32) for k, v in (d.get("node_embeddings") or {}).items()
                   if v is not None}
-    return node_class, centroids, embeddings, d["embedding_space"]
+    missing = {r["id"]: r for r in d.get("missing_objects") or []}
+    for k, r in missing.items():
+        node_class[k] = r["class"].strip().lower()
+        if r["embedding"] is not None:
+            embeddings[k] = np.asarray(r["embedding"], dtype=np.float32)
+    return node_class, centroids, embeddings, d["embedding_space"], set(missing)
 
 
 def load_views(rec_dir: Path, names: list[str]):
@@ -255,7 +262,7 @@ def main() -> int:
         frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
 
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
-    node_class, centroids, embeddings, space = load_graph(args.scene_graph)
+    node_class, centroids, embeddings, space, missing = load_graph(args.scene_graph)
     sp = search_params(space)
     for k in ("min_prob", "weak_prob", "strong_margin"):
         if getattr(args, k) is None:
@@ -271,9 +278,9 @@ def main() -> int:
     # passes the name test too, and the instance test tells it from the others of that name
     aliases = sorted({node_class[n].strip().lower() for n in chosen} - {target})
     classes = [c for c in classes if c not in aliases]
-    gone = is_target.any() and all(i in set(args.searched) for i, t in zip(ids, is_target) if t)
+    gone = is_target.any() and all(i in set(args.searched) | missing for i, t in zip(ids, is_target) if t)
     if gone:
-        logger.info(f"every remembered target instance was searched without it: margin {sp['moved_margin']}")
+        logger.info(f"every remembered target instance was searched without it or is missing: margin {sp['moved_margin']}")
     if not args.no_instance_match and is_target.any():
         memory = (np.stack([embeddings[i] for i in ids]), is_target)
         logger.info(f"instance match against {', '.join(i for i, t in zip(ids, is_target) if t)}")

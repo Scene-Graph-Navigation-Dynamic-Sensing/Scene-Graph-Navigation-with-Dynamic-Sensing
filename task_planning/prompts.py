@@ -70,10 +70,23 @@ CALL: tool_navigate_to_receptacle("rec_id")
 COLOUR_NOTE = """PLACE AND MEASURED COLOUR of each object (median of its surface, under warm room light: a white
 object looks slightly tinted). For this request choose in this order, and say each step in THOUGHT:
   a. List the objects of the requested kind, by any of its names (a pot may be called "vase").
-  b. If the request names a place, drop every one that is not at that place. Use the place given here.
+  b. If the request names a place, drop every one that is not at that place. Use the place given here.{keep}
   c. Compare the colours of those left with each other: among them the lowest saturation is the whitest or greyest,
      a higher one is more coloured (gold, brown, red...).
   d. Only if two are left with nearly the same colour, take the more plausible one for the request.
+"""
+
+# Added to the user prompt only when the memory has missing objects (planner.missing_text()).
+MISSING_NOTE = """MISSING OBJECTS. They are in this room, but the robot saw that they are no longer where they were, and
+nobody knows where they are now. They are not in the JSON:
+{lines}
+Compare the request with them as well as with the objects in the JSON:
+  - A place or a neighbour in the request may be where the object WAS ("the book next to the lamp") or where it is
+    now. So neither rules a missing object out.
+  - An object in the JSON whose colour or other detail does not fit the request is not the requested one, also when
+    it is the only one of its kind at that place. A missing object that fits is the better answer.
+  - When the requested object is a missing one, put its id in MATCHES. In CALL give the id, from the JSON, of the most
+    likely place to look for it now: a missing id is no place to go to.
 """
 
 # Asked only when no object carries the requested name (planner.other_names()).

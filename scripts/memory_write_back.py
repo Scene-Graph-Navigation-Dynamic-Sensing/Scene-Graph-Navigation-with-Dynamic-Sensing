@@ -13,6 +13,10 @@ the memory the search started from; when given, the node kept is one it had (the
 change detection may already have added the found object as a new node: that
 duplicate, within 0.5 m of X Y Z, is dropped).
 
+Objects that ORIGINAL had and SRC has not are kept in DST as "missing_objects"
+(scene_graph/storage/missing_objects.py). When the found target is one of them,
+it gets its node back, under its old id, at X Y Z.
+
 Not only the node's centroid moves: its voxels (and their colours) are shifted
 to the new place, it is re-parented onto the floor (the sim's object mover puts
 objects on the floor only) and its next-to edges are dropped. So the change
@@ -34,6 +38,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from navigation.voxel_map import PersistedVoxelMap  # noqa: E402
 from scene_graph.builder.relation_updates import shift_objects  # noqa: E402
+from scene_graph.storage.missing_objects import missing_after, node_colours, put_back  # noqa: E402
 from scene_graph.storage.serializer import as_full_payload, build_voxel_map_snapshot, load_scene_graph  # noqa: E402
 
 
@@ -44,6 +49,16 @@ def main() -> int:
     d = load_scene_graph(src)                   # a change file (update) comes back whole: its base applied
     sg = d["scene_graph"]
     nodes = sg.object_nodes
+    o = load_scene_graph(Path(original)) if original else d
+    missing = d.get("missing_objects") or []
+    if original:
+        first = PersistedVoxelMap.from_dict(o["voxel_map"])
+        missing = missing_after(o, d, first, keep=node)
+        d["node_colours"] = {k: c for k, c in node_colours(o, first).items() if k in nodes}
+    d["missing_objects"] = missing
+    rec = next((r for r in missing if r["id"] == node), None)
+    if rec is not None:
+        return found_again(d, rec, xyz, src, dst, target, set(o["scene_graph"].object_nodes))
     cands = [k for k, n in nodes.items() if n.node_class.lower() == target.lower() and d["node_centroids"].get(k) is not None]
     near = lambda c: np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2])  # noqa: E731
     if node in nodes and d["node_centroids"].get(node) is not None and node not in cands:
@@ -55,23 +70,19 @@ def main() -> int:
         others = [k for k in nodes if d["node_centroids"].get(k) is not None]
         k = min(others, key=near, default=None)
         where = f"{k} ({nodes[k].node_class}) {near(k):.2f} m away" if k else "no node"
-        # the task itself succeeded: a memory with no node for the target is not an error
-        print(f"no {target} node in {src} (nearest: {where}); memory not updated")
+        # the task itself succeeded: a memory with no node for the target is not an error. The room's other
+        # changes are saved all the same
+        pickle.dump(as_full_payload(d), open(dst, "wb"))
+        print(f"no {target} node in {src} (nearest: {where}): its place in the memory not updated; "
+              f"the other changes saved to {dst}{missing_note(d)}")
         return 0
     known = cands
     if original:
-        o = load_scene_graph(Path(original))["scene_graph"].object_nodes
-        known = [c for c in cands if c in o] or cands
+        known = [c for c in cands if c in o["scene_graph"].object_nodes] or cands
     k = node if node in cands else min(known, key=near)
     dropped = [c for c in cands if c != k and c not in known and near(c) < 0.5]
     for c in dropped:       # the change detection's new node for the same object
-        n = nodes[c]
-        if n.parent is not None:
-            n.parent.children.pop(c, None)
-        nodes.pop(c, None)
-        d["node_centroids"].pop(c, None)
-        (d.get("node_embeddings") or {}).pop(c, None)
-        d["instance_objects"] = [x for x in d["instance_objects"] if x["class_id"] != c]
+        drop_node(d, c)
     old = np.asarray(d["node_centroids"][k], dtype=float)
 
     # voxels: shifted by (new place - their centroid), so the object keeps its shape
@@ -95,17 +106,51 @@ def main() -> int:
         sg.next_to = [e for e in sg.next_to if k not in (e.get("a"), e.get("b"))]
 
     d["node_centroids"][k] = [float(v) for v in xyz]     # plain floats: the task plan is written as JSON
+    return save(d, k, old, xyz, bool(shifted), dropped, src, dst)
+
+
+def drop_node(d: dict, c: str) -> None:
+    n = d["scene_graph"].object_nodes.pop(c)
+    if n.parent is not None:
+        n.parent.children.pop(c, None)
+    d["node_centroids"].pop(c, None)
+    (d.get("node_embeddings") or {}).pop(c, None)
+    d["instance_objects"] = [x for x in d["instance_objects"] if x["class_id"] != c]
+
+
+def found_again(d: dict, rec: dict, xyz, src: str, dst: str, target: str, known: set) -> int:
+    """The target is a missing object: its node again, where it was found."""
+    names = {target.lower(), rec["class"].lower()}
+    dropped = [c for c, n in d["scene_graph"].object_nodes.items()
+               if c not in known and n.node_class.lower() in names and d["node_centroids"].get(c) is not None
+               and np.linalg.norm(np.asarray(d["node_centroids"][c][:2]) - xyz[:2]) < 0.5]
+    for c in dropped:       # the change detection's new node for it
+        drop_node(d, c)
+    vmap = PersistedVoxelMap.from_dict(d["voxel_map"])
+    placed = put_back(d, rec, xyz, vmap)
+    d["voxel_map"] = build_voxel_map_snapshot(vmap)
+    d["missing_objects"] = [r for r in d["missing_objects"] if r["id"] != rec["id"]]
+    old = rec["last_place"] if rec["last_place"] is not None else xyz
+    return save(d, rec["id"], old, xyz, placed, dropped, src, dst)
+
+
+def missing_note(d: dict) -> str:
+    return f"; missing: {', '.join(r['id'] for r in d['missing_objects'])}" if d.get("missing_objects") else ""
+
+
+def save(d: dict, k: str, old, xyz, shifted: bool, dropped: list, src: str, dst: str) -> int:
+    root = d["scene_graph"].root
     note = d.setdefault("memory_updates", [])
     old_notes = Path(dst.replace(".pkl", "_updates.json"))
     if not note and old_notes.exists():     # a change-detection output does not carry the history: from the last save
         note.extend(json.loads(old_notes.read_text()))
     note.append({"node": k, "from": [round(float(v), 3) for v in old], "to": [round(float(v), 3) for v in xyz],
-                 "voxels_moved": bool(shifted), "parent": root.node_id, "duplicates_dropped": dropped,
+                 "voxels_moved": shifted, "parent": root.node_id, "duplicates_dropped": dropped,
                  "time": time.strftime("%Y-%m-%d %H:%M:%S"), "by": "sim_go_to.sh --dynamic"})
     pickle.dump(as_full_payload(d), open(dst, "wb"))       # a full memory of its own (the next search's base)
     json.dump(note, open(dst.replace(".pkl", "_updates.json"), "w"), indent=1)
     print(f"memory from {Path(src).name}: {k} moved {note[-1]['from']} -> {note[-1]['to']} (voxels {'moved' if shifted else 'not moved'}, "
-          f"on {root.node_id}); saved {dst}")
+          f"on {root.node_id}); saved {dst}{missing_note(d)}")
     return 0
 
 

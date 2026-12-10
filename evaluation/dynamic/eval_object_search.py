@@ -153,7 +153,7 @@ def main() -> int:
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
     from scripts.verify_target import frame_target_probs, load_graph, load_models
 
-    node_class, _, _, space = load_graph(args.scene_graph)
+    node_class, _, _, space, _ = load_graph(args.scene_graph)
     graph_classes = set(node_class.values())
     sp = search_params(space)
     models = load_models(cfg, space)

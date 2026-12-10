@@ -60,7 +60,8 @@ def target_changes(summary: dict, scene: dict, target: str, target_nodes=()) -> 
     cents = scene.get("node_centroids", {})
     t = target.lower()
     mem = [k for k in labels if (k in target_nodes if target_nodes else k.rsplit("_", 1)[0].lower() == t)]
-    names = {t} | {k.rsplit("_", 1)[0].lower() for k in mem}
+    # (a target that is missing has no label, but its class still names a new sighting of it)
+    names = {t} | {k.rsplit("_", 1)[0].lower() for k in [*mem, *target_nodes]}
     added = [k for k in final.get("added", []) if k in nodes and any(n in nodes[k].node_class.lower() for n in names)]
     # a removal once committed stays: later far views of the empty place can push the belief back up
     # (seen in room_0: the sideboard from 3 m read as "present" again), the target is still not there
