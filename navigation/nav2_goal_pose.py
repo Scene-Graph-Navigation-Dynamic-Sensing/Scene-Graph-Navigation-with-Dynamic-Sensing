@@ -79,9 +79,11 @@ def load_nav2_map(yaml_path):
     return img > 250, res, origin
 
 
-def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3):
+def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3,
+              avoid=None, avoid_m: float = 0.8):
     """A free pose about stop_distance from goal_xy with clearance m to the nearest
-    non-free cell, nearest robot_xy, facing the goal. None when there is none."""
+    non-free cell, nearest robot_xy, facing the goal. None when there is none.
+    avoid: (x, y) of a goal the robot could not reach; nothing within avoid_m of it is picked."""
     from scipy.ndimage import distance_transform_edt
     clear = distance_transform_edt(free) * res
     best = None
@@ -92,6 +94,8 @@ def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, cleara
             x, y = goal_xy[0] + r * math.cos(a), goal_xy[1] + r * math.sin(a)
             c, rw = int((x - origin[0]) / res), int((y - origin[1]) / res)
             if not (0 <= rw < free.shape[0] and 0 <= c < free.shape[1]) or clear[rw, c] < clearance:
+                continue
+            if avoid is not None and math.hypot(x - avoid[0], y - avoid[1]) < avoid_m:
                 continue
             d = math.hypot(x - robot_xy[0], y - robot_xy[1])
             if best is None or d < best[0]:
@@ -137,11 +141,17 @@ def main() -> int:
         g = map_pose_to_sim((goal[0], goal[1], 0.0), T) if goal else None
         if goal:
             end = map_pose_to_sim(tuple(plan["waypoints"][-1]), T)
-            if math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
+            avoid = os.environ.get("NAV2_AVOID_GOAL")      # "x y" (sim frame): the goal the last walk did not reach
+            avoid = tuple(float(v) for v in avoid.split()[:2]) if avoid else None
+            if avoid or math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
                 robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
-                ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance)
+                ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance,
+                                 avoid=avoid)
+                if ring is None and avoid:
+                    return 1        # no other side to stand on
                 if ring is not None:
-                    print(f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
+                    print("another side of the target" if avoid else
+                          f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
                           "goal picked on a ring in the Nav2 map", file=sys.stderr)
                     pose = ring
         moved = safe_pose(free, res, origin, pose, g[:2] if g else None, clearance)

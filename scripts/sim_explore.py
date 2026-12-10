@@ -284,6 +284,47 @@ def escape(map_yaml: str | None, too_close: float = 0.25, want: float = 0.32) ->
     return rc == 0
 
 
+def turn_to(a: float, may_move: bool = True) -> tuple[int, bool]:
+    """Turn the Go2 to heading a (sim frame) with scripts/sim_turn.py (in C_SHARED). (exit code, moved): moved
+    when a blocked turn made it walk to a spot with more room first, only with may_move."""
+    def turn(h):
+        return docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {math.atan2(math.sin(h), math.cos(h)):.3f} 40",
+                      timeout=70)
+    # turning needs more room than planning: the body's corners sweep ~0.41 m (0.72 x 0.38 m);
+    # pressed against a wall the turn one way does not move at all (room_0, 2026-12-07)
+    escape(os.environ.get("NAV2_MAP_YAML"), too_close=0.45, want=0.45)
+    rc, moved = turn(a), False
+    if rc and may_move:     # against something the map may not show: to a spot with more room
+        moved = True
+        if escape(os.environ.get("NAV2_MAP_YAML"), too_close=9.0, want=0.6):
+            rc = turn(a)
+    if rc:      # blocked one way: the long way round, in 3 equal steps (sim_turn turns the short way)
+        _, _, _, now = robot_pose()
+        err = math.atan2(math.sin(a - now), math.cos(a - now))
+        rest = -math.copysign(2 * math.pi - abs(err), err)
+        for j in range(1, 4):
+            rc = turn(now + rest * j / 3)
+            if rc:
+                break
+        print(f"   turn blocked, the other way round: exit {rc}")
+    return rc, moved
+
+
+def face(gx: float, gy: float) -> int:
+    """Turn in place to the point (sim frame); again when the turn moved the robot. 0 when facing it."""
+    rc, may_move = 3, True
+    for _ in range(2):
+        x, y, _, yaw = robot_pose()
+        a = math.atan2(gy - y, gx - x)
+        if abs(math.atan2(math.sin(a - yaw), math.cos(a - yaw))) < 0.2:
+            return 0
+        rc, moved = turn_to(a, may_move)
+        may_move = may_move and not moved
+        if rc:
+            break
+    return rc
+
+
 # navigate_to_pose_w_replanning_and_recovery.xml of Nav2 Humble with time and speed for a slow sim
 BT_XML = """<root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">

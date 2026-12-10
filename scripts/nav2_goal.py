@@ -9,7 +9,7 @@ Runs inside the sim container with the system python (rclpy):
 The pose is in Nav2's global frame (map = the sim frame). Exit 0 when Nav2
 reports SUCCEEDED, 2 when it rejects, aborts or cancels the goal, 3 when
 TIMEOUT_S wall seconds pass first (the goal is cancelled), 4 when the robot
-gets no NAV2_PROGRESS_M (0.25) m nearer the goal in NAV2_STALL_S (40) sim
+gets no NAV2_PROGRESS_M (0.25) m nearer the goal in NAV2_STALL_S (25) sim
 seconds (cancelled too), 1 when no navigate_to_pose server answers.
 scripts/sim_explore.py --nav2 uses it.
 
@@ -43,7 +43,7 @@ def main() -> int:
     goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
     goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
     progress_m = float(os.environ.get("NAV2_PROGRESS_M", 0.25))
-    stall_s = float(os.environ.get("NAV2_STALL_S", 40))
+    stall_s = float(os.environ.get("NAV2_STALL_S", 25))
     best = {"d": math.inf, "t": None}      # nearest distance_remaining so far and when (sim time)
 
     def on_feedback(msg):

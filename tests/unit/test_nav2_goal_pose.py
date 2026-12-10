@@ -44,3 +44,11 @@ def test_safe_pose_moves_off_the_wall_and_keeps_facing_the_goal():
     assert x >= 1.4 and math.isclose(y, 2.5, abs_tol=0.05)
     assert math.cos(yaw - math.pi) > 0.99
     assert safe_pose(free, 0.05, (0.0, 0.0), (3.0, 2.5, 0.3), (0.5, 2.5), 0.45) == (3.0, 2.5, 0.3)
+
+
+def test_ring_pose_avoids_the_side_that_did_not_work():
+    free = np.ones((100, 100), bool)
+    first = ring_pose(free, 0.05, (0.0, 0.0), (2.5, 2.5), (4.5, 2.5), 1.0)
+    other = ring_pose(free, 0.05, (0.0, 0.0), (2.5, 2.5), (4.5, 2.5), 1.0, avoid=first[:2])
+    assert np.hypot(other[0] - first[0], other[1] - first[1]) >= 0.8
+    assert abs(np.hypot(other[0] - 2.5, other[1] - 2.5) - 1.0) < 1e-6
