@@ -234,7 +234,8 @@ def visible_nodes(centroids: dict, views: list, K, image_size, max_range: float 
     stand) were visible in some view. Without (2), a chair whose top shows
     over a table would count as searched while the floor next to it, where
     the target may now be, was hidden. A node within near m (floor plane)
-    of the robot counts as seen too: the robot stood right at it."""
+    of the robot counts as seen too, hidden or not, when the camera was turned
+    towards it: a look-around stopped by furniture has not seen what is behind it."""
     if not centroids:
         return set()
     ids = list(centroids)
@@ -247,7 +248,9 @@ def visible_nodes(centroids: dict, views: list, K, image_size, max_range: float 
     seen = set()
     for pose, depth in views:
         dist = np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
-        seen.update(ids[k] for k in np.flatnonzero(dist < near))
+        bearing = np.arctan2(pts[:, 1] - pose[1], pts[:, 0] - pose[0]) - pose[2]
+        facing = np.abs(np.arctan2(np.sin(bearing), np.cos(bearing))) <= np.arctan2(image_size[0] / 2, K[0])
+        seen.update(ids[k] for k in np.flatnonzero((dist < near) & (facing | (dist < 0.3))))
         centre_seen |= _visible(pts, pose, depth, K, image_size, max_range, slack, margin)
         ring_seen |= _visible(ring, pose, depth, K, image_size, max_range, slack, margin)
     ring_count = ring_seen.reshape(len(ids), RING_DIRS).sum(axis=1)
