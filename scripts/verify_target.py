@@ -39,7 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize_clusters,
+from task_planning.object_search import (nearest_view, candidate_classes, drop_rejected, instance_margin, localize_clusters,
                                          localize_views, neighbour_frames, obstacle_points, search_params,
                                          target_found, target_probs, visible_nodes)
 
@@ -122,10 +122,19 @@ def load_models(cfg: dict, space: str = "clip"):
     return detector, decoder, sd_cfg.get("crop_mode", "bbox")
 
 
+def on_object(depth: np.ndarray, box_mask) -> tuple:
+    """(depth kept on the detection's mask only, its box), for localize(): behind a thin object the box holds
+    mostly background (room_0, 2026-12-10: the vase 4.9 m away was placed on the wall, 1.35 m behind it)."""
+    box, mask = box_mask
+    if mask is None or mask.shape != depth.shape or not (depth[mask] > 0).any():
+        return depth, box
+    return np.where(mask, depth, 0), box
+
+
 def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
                        logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None):
-    """(target probability per kept crop, their boxes, number of detections,
+    """(target probability per kept crop, their (box, mask), number of detections,
     probabilities from the name alone) for one RGB frame.
     class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
@@ -138,9 +147,9 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
 
     dets = detector.detect(rgb)
     if getattr(decoder, "space", None) == "yoloe":       # each detection's own YOLOE embedding
-        kept = [(d.embedding, d.bbox) for d in dets]
+        kept = [(d.embedding, (d.bbox, d.mask)) for d in dets]
     else:
-        kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
+        kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), (d.bbox, d.mask)) for d in dets]
         kept = [(c, b) for c, b in kept if c.size]
     if not kept:
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
@@ -155,7 +164,7 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
         if strong_margin is not None and strong_margin >= 0:
             probs = np.where(margin >= strong_margin, np.maximum(probs, min_prob), probs)
         probs = probs.astype(np.float32)
-    return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets), raw
+    return probs, [(np.asarray(b, dtype=float), m) for _, (b, m) in kept], len(dets), raw
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -189,6 +198,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="places (map frame, 'x,y,z;x,y,z') looked at from close by and found not to be the target: "
                         "a target seen there does not count")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
+    p.add_argument("--max_found_range", type=float, default=3.0,
+                   help="seen only from further away than this (m): a candidate to look at from close by, not found")
     p.add_argument("--strong_margin", type=float, default=None,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
                         "its name scores (negative: off)")
@@ -267,9 +278,9 @@ def main() -> int:
                        "best_target_prob": float(probs.max()) if len(probs) else 0.0})
         if f.name in views:
             pose, depth = views[f.name]
-            hits += [(f.name, pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
-            raw_hits += [(pose, depth, b) for p, b in zip(raw, boxes) if p >= args.min_prob]
-            weak_hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.weak_prob]
+            hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            raw_hits += [(pose, *on_object(depth, b)) for p, b in zip(raw, boxes) if p >= args.min_prob]
+            weak_hits += [(pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
     # nothing certain, but the target came close in a frame: score the frames next to it, which the even
@@ -282,7 +293,7 @@ def main() -> int:
         for name in neighbour_frames([f.name for f in all_frames], soft):
             rgb = np.asarray(Image.open(by_name[name]).convert("RGB"))
             probs, boxes, _, _ = frame_target_probs(rgb, class_text, *models, **score_args)
-            near_hits += [(*views[name], b) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            near_hits += [(views[name][0], *on_object(views[name][1], b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
                "instance_match": memory is not None,
                "min_prob": args.min_prob, "min_frames": args.min_frames}
@@ -306,7 +317,13 @@ def main() -> int:
                 found = summary["found"] = False
                 summary["not_found_why"] = "seen only at places already rejected from close by"
             groups = kept
-            if groups and groups[0][1] >= args.min_frames:
+            if groups and groups[0][1] >= args.min_frames and (
+                    dist := nearest_view(groups[0][0], hits, K=K)) > args.max_found_range:
+                # the robot has to walk there anyway: look again from close by before calling it found
+                found = summary["found"] = False
+                summary["not_found_why"] = f"seen from {dist:.1f} m only"
+                one_view = [(p, n, f"seen in {n} frames from {dist:.1f} m") for p, n in groups]
+            elif groups and groups[0][1] >= args.min_frames:
                 summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ groups[0][0] + Ti[:3, 3]]
                 summary["target_frames"] = groups[0][1]
             elif groups:

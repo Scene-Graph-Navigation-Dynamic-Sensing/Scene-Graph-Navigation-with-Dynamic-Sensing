@@ -240,3 +240,15 @@ def test_a_node_behind_the_robot_is_not_seen_by_standing_next_to_it():
     x, y, yaw = POSE[:3]
     at = lambda d: (x + d * np.cos(yaw), y + d * np.sin(yaw), 0.1)  # noqa: E731
     assert visible_nodes({"front": at(0.9), "behind": at(-0.9)}, [(POSE, depth)], K, (1280, 720)) == {"front"}
+
+
+def test_depth_on_the_mask_places_a_thin_object_in_front_of_the_wall():
+    from scripts.verify_target import on_object
+
+    depth = np.full((720, 1280), 4.3)       # the wall
+    mask = np.zeros((720, 1280), bool)
+    mask[300:500, 638:643] = True           # a thin neck, 3.2 m away
+    depth[mask] = 3.2
+    box = np.array([600.0, 300.0, 680.0, 500.0])
+    wall, vase = localize([(POSE, depth, box)], K), localize([(POSE, *on_object(depth, (box, mask)))], K)
+    assert abs(np.hypot(*(wall - vase)[:2]) - 1.1) < 1e-6

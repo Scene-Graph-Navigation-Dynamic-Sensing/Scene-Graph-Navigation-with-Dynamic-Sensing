@@ -420,6 +420,20 @@ write_back() {
 # takes the nearest of the class)
 one_target() { [[ ${#TARGET_NODES[@]} -ne 1 ]] || echo "${TARGET_NODES[0]}"; }
 
+# the first candidate of a look's verify.json not within 0.5 m of a rejected one: "x y z|why", or empty
+next_candidate() {
+    python - "$1" "${REJECTED[@]:-}" <<'EOF'
+import json, sys
+import numpy as np
+v = json.load(open(sys.argv[1]))
+rej = [np.array(x.split(","), float) for x in sys.argv[2:] if x]
+cands = v.get("candidates") or ([{"xyz": v["candidate_xyz"], "why": v.get("candidate_why", "")}] if v.get("candidate_xyz") else [])
+for c in cands:
+    if not any(np.linalg.norm(np.array(c["xyz"][:2]) - r[:2]) < 0.5 for r in rej):
+        print(" ".join(map(str, c["xyz"])) + "|" + c["why"]); break
+EOF
+}
+
 # --dynamic, every memory place searched: explore the room and check its frames for the target
 explore_fallback() {
     echo "== every place in memory searched: exploring the room (up to ${SEARCH_EXPLORE_ROUNDS:-6} rounds)"
@@ -473,9 +487,11 @@ EOF
         PENDING+=("${EDIRS[@]}"); RECS+=("${EDIRS[@]}")
         ATTEMPT=$((ATTEMPT + 1)); memory_update
     fi
+    # a sighting the frame check was not sure of (from far away, or in one frame) is a place to look at too
+    [[ -n $XYZ || -n $DYN_GOAL ]] || DYN_GOAL=$(next_candidate "$SHARED/$DYN_RUN/explore_verify.json" 2> /dev/null | cut -d'|' -f1) || true
     if [[ -z $XYZ && -n $DYN_GOAL ]]; then
         # the frames did not show it, the change detection saw a new instance: look there
-        echo "   the memory update saw the \"$TARGET\" at map $DYN_GOAL: looking there"
+        echo "   the \"$TARGET\" may be at map $DYN_GOAL: looking there"
         GOAL_ARGS=(--goal_xyz $DYN_GOAL); STOP_ARGS=(--stop_distance "${SEARCH_CONFIRM_DIST:-1.5}")
         if walk_to; then
             STOP_ARGS=(); look_and_verify 0
@@ -586,19 +602,6 @@ echo "== check: is the \"$TARGET\" at $NODE?"
 SPIN=${SEARCH_SPIN_DEG:-360}
 look_and_verify $SPIN; RC=$VRC
 SEEN_JSON=$SHARED/$LOOK/verify.json
-# the first candidate of a look's verify.json not within 0.5 m of a rejected one: "x y z|why", or empty
-next_candidate() {
-    python - "$1" "${REJECTED[@]:-}" <<'EOF'
-import json, sys
-import numpy as np
-v = json.load(open(sys.argv[1]))
-rej = [np.array(x.split(","), float) for x in sys.argv[2:] if x]
-cands = v.get("candidates") or ([{"xyz": v["candidate_xyz"], "why": v.get("candidate_why", "")}] if v.get("candidate_xyz") else [])
-for c in cands:
-    if not any(np.linalg.norm(np.array(c["xyz"][:2]) - r[:2]) < 0.5 for r in rej):
-        print(" ".join(map(str, c["xyz"])) + "|" + c["why"]); break
-EOF
-}
 if [[ $RC -eq 3 ]]; then
     # the target may be in view but not certain (a name match whose crops did not look like the
     # remembered instance, or a weak detection far away): walk to SEARCH_CONFIRM_DIST m from it,

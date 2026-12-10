@@ -270,6 +270,9 @@ def localize(detections: list, K, mount=GO2_LEFT_CAMERA, max_range: float = 6.0)
         cx_, cy_, hw, hh = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 4, (y2 - y1) / 4
         patch = depth[int(max(cy_ - hh, 0)):int(cy_ + hh) + 1, int(max(cx_ - hw, 0)):int(cx_ + hw) + 1]
         patch = patch[(patch > 0) & (patch < max_range)]
+        if patch.size == 0:     # depth kept on the object's mask only, and the mask misses the box's centre
+            patch = depth[int(max(y1, 0)):int(y2) + 1, int(max(x1, 0)):int(x2) + 1]
+            patch = patch[(patch > 0) & (patch < max_range)]
         if patch.size == 0:
             continue
         pts.append(camera_points_to_world(cx_, cy_, float(np.median(patch)), pose, K, mount))
@@ -313,6 +316,14 @@ def localize_views(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_CAME
         else:
             groups.append(([p], {fid}))
     return sorted(((np.median(np.array(pts), axis=0), len(frames)) for pts, frames in groups), key=lambda t: -t[1])
+
+
+def nearest_view(point, detections: list, radius: float = 0.5, K=None) -> float:
+    """The shortest floor-plane distance from which one of the detections = (frame id, pose, depth, bbox)
+    within radius of point was made."""
+    d = [np.hypot(point[0] - pose[0], point[1] - pose[1]) for _, pose, depth, box in detections
+         if (p := localize([(pose, depth, box)], K)) is not None and np.hypot(*(p[:2] - point[:2])) < radius]
+    return float(min(d, default=np.inf))
 
 
 def drop_rejected(groups: list, rejected: list, radius: float = 0.5) -> list:
