@@ -24,6 +24,7 @@ home:
   vase_45: [-0.57, 1.73]
   pot_43: [3.50, 1.07]
   plant_stand_55: [3.87, 1.00]
+  flowers: [3.87, 1.00]
   basket_75: [2.36, 2.72]
   stool_39: [1.81, 1.53]
   stool_41: [1.77, 0.65]
@@ -34,7 +35,7 @@ home:
 targets:
   vase: [vase_45]
   pot: [pot_43]
-  plant: [plant_stand_55]
+  plant: [flowers]         # not movable: plant_stand_55 is only the 8 cm base under them (M3_plant, 2026-12-10)
   basket: [basket_75]
   stool: [stool_39, stool_41]
 
@@ -54,7 +55,7 @@ runs:
 
   - {id: M1_vase,   task: go to the gold vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
   - {id: M2_pot,    task: go to the white pot next to the flowers,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
-  - {id: M3_plant,  task: go to the plant,  target: plant,  moves: {plant_stand_55: [2.90, 1.60], vase_45: [4.48, 1.88], basket_75: [2.23, -0.27]}}
+  - {id: U4_plant,  task: go to the plant,  target: plant,  moves: {vase_45: [4.48, 1.88], basket_75: [2.23, -0.27]}}
   - {id: M4_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
   - {id: M5_stool,  task: go to the stool,  target: stool,  moves: {stool_39: [4.84, 0.45], stool_41: [0.50, 2.60], vase_45: [4.48, 1.88], plant_stand_55: [0.90, 1.20]}}
 
