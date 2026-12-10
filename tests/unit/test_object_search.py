@@ -252,3 +252,15 @@ def test_depth_on_the_mask_places_a_thin_object_in_front_of_the_wall():
     box = np.array([600.0, 300.0, 680.0, 500.0])
     wall, vase = localize([(POSE, depth, box)], K), localize([(POSE, *on_object(depth, (box, mask)))], K)
     assert abs(np.hypot(*(wall - vase)[:2]) - 1.1) < 1e-6
+
+
+def test_a_detection_counts_where_the_memory_update_saw_the_target():
+    from scripts.verify_target import backed_by_memory
+
+    depth = np.full((720, 1280), 2.0)
+    d = (POSE, depth, np.array([600.0, 300.0, 680.0, 500.0]))
+    here = localize([d], K)
+    far = here + np.array([1.0, 0.0, 0.0])
+    assert backed_by_memory([0.1], [0.02], [d], [here], K, 0.5)[0] == 0.5      # named "toy", looks like the vase
+    assert backed_by_memory([0.1], [-0.09], [d], [here], K, 0.5)[0] < 0.5      # a look-alike
+    assert backed_by_memory([0.1], [0.02], [d], [far], K, 0.5)[0] < 0.5        # the update saw it elsewhere

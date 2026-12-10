@@ -125,10 +125,35 @@ newest() {
     echo "$n"
 }
 
+# turn to the plan's target (arg 1) when the robot is within arg 3 m of the pose arg 2 ("x y yaw", sim frame), or of
+# the target itself when arg 2 is empty. Fails when it is further away (a blocked turn is not a failure)
+face_target() {
+    python - "$@" "$ALIGN" <<'PY'
+import json, math, sys
+from navigation.nav2_goal_pose import map_pose_to_sim
+from scripts.sim_explore import face, robot_pose
+plan, pose, max_d, align = sys.argv[1:5]
+g = json.load(open(plan)).get("goal_xyz")
+if not g:
+    sys.exit(1)
+g = map_pose_to_sim((g[0], g[1], 0.0), json.load(open(align))["transform"])
+at = [float(v) for v in pose.split()] if pose else g
+x, y, _, _ = robot_pose()
+if math.hypot(at[0] - x, at[1] - y) > float(max_d):
+    sys.exit(1)
+rc = face(g[0], g[1])
+if rc:
+    print(f"   could not turn to the target (exit {rc})")
+PY
+}
+
+# walk_once: 97 = Nav2 worked at the goal and did not get there: once more to another side of the target;
+# 98 = look from here; 99 = back up and plan again
 walk_to() {
-    local TRY
+    local TRY AVOID_GOAL="" LAST_GOAL=""
     for TRY in 1 2; do
-        walk_once && return 0 || { local R=$?; [[ $R -eq 99 && $TRY -eq 1 ]] || return $((R == 99 || R == 98 ? 0 : R)); }
+        walk_once && return 0 || { local R=$?; [[ ( $R -eq 99 || $R -eq 97 ) && $TRY -eq 1 ]] || return $((R >= 97 && R <= 99 ? 0 : R)); }
+        if [[ $R -eq 97 ]]; then echo "   trying another side of the target"; AVOID_GOAL=$LAST_GOAL; continue; fi
         echo "follower stalled: backing up ${SEARCH_BACKUP_M:-0.5} m and re-planning"
         local BK=backup_$(date +%Y%m%d_%H%M%S)
         cp "$REPO/scripts/sim_camera_recorder.py" "$SHARED/"
@@ -174,8 +199,16 @@ walk_once() {
     if [[ -n $NAV2 ]]; then
         local STOPD=1.0 A PREV="" GP T0
         for A in "${FOLLOWER_ARGS[@]}" "${STOP_ARGS[@]}"; do [[ $PREV == --stop_distance ]] && STOPD=$A; PREV=$A; done
-        GP=$(python -m navigation.nav2_goal_pose "$NP" "$ALIGN" "$STOPD" "$SHARED/${NAV2_RUN}_nav2/map.yaml")
+        GP=$(NAV2_AVOID_GOAL="${AVOID_GOAL:-}" python -m navigation.nav2_goal_pose "$NP" "$ALIGN" "$STOPD" "$SHARED/${NAV2_RUN}_nav2/map.yaml") \
+            || { echo "no other side of the target to stand on; looking from here"; return 98; }
         echo "== 4/4 Nav2 goal (sim x y yaw): $GP, ${STOPD} m short of the target"
+        LAST_GOAL=$GP
+        cp "$REPO/scripts/sim_turn.py" "$SHARED/"
+        # already there (Nav2's own tolerance is 0.3 m): only turn. Nav2 worked 202 s at a goal 0.18 m away and
+        # left the robot facing away from the vase 1.1 m from it (room_0, 2026-12-10)
+        if face_target "$NP" "$GP" 0.35; then
+            echo "   already at the goal: turned to the target"; return 0
+        fi
         T0=$(date +%s.%N)
         RC=0
         local WREC=""
@@ -195,13 +228,16 @@ walk_once() {
         echo "   nav2 walk: exit $RC in $DT s"
         [[ $RC -eq 0 ]] && return 0
         [[ $SEARCH -gt 1 ]] || exit $RC
+        if face_target "$NP" "" 2.5; then
+            echo "Nav2 did not get there (exit $RC), but the target is within 2.5 m: turned to it, looking from here"; return 98
+        fi
         # a goal Nav2 worked at for its whole timeout is not retried: the same goal again cost another
         # timeout (room_0 test R1_vase, 2026-12-09: 259 s + 311 s to one goal it never reached)
         if [[ $RC -eq 4 ]]; then     # nav2_goal.py: no progress (pushed against something); the same goal again won't help
-            echo "Nav2 made no progress (exit 4); looking from here, not retrying"; return 98
+            echo "Nav2 made no progress (exit 4); not the same goal again"; return 97
         fi
         if python -c "import sys; sys.exit(float(sys.argv[1]) < 0.9 * float(sys.argv[2]))" "$DT" "${NAV2_GOAL_TIMEOUT:-240}"; then
-            echo "Nav2 did not get there in its timeout (exit $RC); looking from here, not retrying"; return 98
+            echo "Nav2 did not get there in its timeout (exit $RC); not the same goal again"; return 97
         fi
         echo "Nav2 did not get there (exit $RC); looking from here"; return 99
     fi
@@ -287,38 +323,17 @@ look_and_verify() {
            /usr/bin/python3 -u $C_SHARED/sim_camera_recorder.py --out $C_SHARED/$LOOK --depth > $C_SHARED/$LOOK/recorder.log 2>&1"
         sleep 3
         python - "$SPIN" <<'EOF' || true
-import math, os, sys
-from scripts.sim_explore import ROS, C_SHARED, docker, escape, robot_pose
+import math, sys
+from scripts.sim_explore import robot_pose, turn_to
 _, _, _, yaw = robot_pose()
 n = max(1, math.ceil(float(sys.argv[1]) / 90))
-def turn(a):
-    return docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {math.atan2(math.sin(a), math.cos(a)):.3f} 40", timeout=70)
-
-moved = False
+may_move = True         # to a spot with more room, once per look
 for k in range(1, n + 1):
-    # turning needs more room than planning: the body's corners sweep ~0.41 m (0.72 x 0.38 m);
-    # pressed against a wall the turn one way does not move at all (room_0, 2026-12-07)
-    escape(os.environ.get("NAV2_MAP_YAML"), too_close=0.45, want=0.45)
-    a = yaw + k * math.radians(float(sys.argv[1])) / n
-    a = math.atan2(math.sin(a), math.cos(a))
-    rc = turn(a)
-    if rc and not moved:    # against something the map may not show: to a spot with more room, once per look
-        moved = True
-        if escape(os.environ.get("NAV2_MAP_YAML"), too_close=9.0, want=0.6):
-            rc = turn(a)
-    if rc:      # blocked one way: the long way round, in 3 equal steps (sim_turn turns the short way)
-        _, _, _, now = robot_pose()
-        err = math.atan2(math.sin(a - now), math.cos(a - now))
-        rest = -math.copysign(2 * math.pi - abs(err), err)
-        for j in range(1, 4):
-            h = now + rest * j / 3
-            rc = turn(h)
-            if rc:
-                break
-        print(f"   turn {k}/{n}: blocked, the other way round: exit {rc}")
-        if rc:      # no way round (room_0 test M3_plant, 2026-12-09: 10 min of blocked turns at one place)
-            print("   stopping the look here: only what was in view counts as seen")
-            break
+    rc, moved = turn_to(yaw + k * math.radians(float(sys.argv[1])) / n, may_move)
+    may_move = may_move and not moved
+    if rc:      # no way round (room_0 test M3_plant, 2026-12-09: 10 min of blocked turns at one place)
+        print(f"   turn {k}/{n} blocked: stopping the look here: only what was in view counts as seen")
+        break
 EOF
         sleep 2
         docker exec "$CONTAINER" pkill -INT -f "[s]im_camera_recorder.py --out $C_SHARED/$LOOK" || true
@@ -333,7 +348,8 @@ EOF
     python scripts/verify_target.py --frames_dir "$SHARED/$LOOK/frames" --target "$TARGET" --scene_graph "$SG0" \
         --max_frames "$([[ $SPIN == 0 ]] && echo 16 || echo "${SEARCH_LOOK_FRAMES:-32}")" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" \
-        --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" > /dev/null
+        --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" \
+        --seen_at="$SEEN_AT" --check_place="${2:-}" > /dev/null
     VRC=$?
     set -e
     [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
@@ -390,6 +406,9 @@ memory_update() {
     # (the server keeps what it was sent; without it every update needs all recordings again)
     [[ $URC -ne 0 || -z ${SRV_PID:-} ]] || { archive_recordings "${RECS[@]}"; RECS=(); }
     [[ $URC -eq 0 ]] || return 0
+    SEEN_AT=$(python -c "
+import json,sys; u=json.load(open(sys.argv[1]))
+print(';'.join(','.join(f'{v:.3f}' for v in c[:3]) for c in list(u.get('moved_to',{}).values())+list(u.get('target_added',{}).values())))" "$UJ")
     SG=outputs/scene_graphs/$NAME.pkl; ROOM=$NAME
     DYN_GOAL=$(python - "$UJ" "${REJECTED[@]:-}" <<'EOF'
 import json, sys, numpy as np
@@ -420,9 +439,9 @@ write_back() {
 # takes the nearest of the class)
 one_target() { [[ ${#TARGET_NODES[@]} -ne 1 ]] || echo "${TARGET_NODES[0]}"; }
 
-# the first candidate of a look's verify.json not within 0.5 m of a rejected one: "x y z|why", or empty
+# the first candidate of a look's verify.json not within 0.5 m of a rejected one or one tried from this place: "x y z|why", or empty
 next_candidate() {
-    python - "$1" "${REJECTED[@]:-}" <<'EOF'
+    python - "$1" "${REJECTED[@]:-}" "${TRIED[@]:-}" <<'EOF'
 import json, sys
 import numpy as np
 v = json.load(open(sys.argv[1]))
@@ -476,7 +495,7 @@ EOF
     local NCHK=$(( N < ${SEARCH_EXPLORE_FRAMES:-160} ? N : ${SEARCH_EXPLORE_FRAMES:-160} ))
     echo "   checking $NCHK of $N exploration frames for the \"$TARGET\""
     python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$NCHK" \
-        --alignment "$ALIGN" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
+        --alignment "$ALIGN" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --seen_at="$SEEN_AT" --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" \
           "$SHARED/$DYN_RUN/explore_verify.json" 2>/dev/null || true)
     # the exploration's recordings (with depth) to the change detection as well: new geometry it saw
@@ -507,7 +526,7 @@ EOF
 }
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
-REJECTED=() STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
+REJECTED=() TRIED=() SEEN_AT="" STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
@@ -606,6 +625,7 @@ if [[ $RC -eq 3 ]]; then
     # the target may be in view but not certain (a name match whose crops did not look like the
     # remembered instance, or a weak detection far away): walk to SEARCH_CONFIRM_DIST m from it,
     # facing it, and look again; up to SEARCH_MAX_CANDIDATES of them, best first
+    TRIED=()
     for _ in $(seq 1 "${SEARCH_MAX_CANDIDATES:-2}"); do
         C=$(next_candidate "$SEEN_JSON"); [[ -n $C ]] || break
         CAND=${C%%|*}
@@ -614,9 +634,16 @@ if [[ $RC -eq 3 ]]; then
         STOP_ARGS=(--stop_distance "${SEARCH_CONFIRM_DIST:-1.5}")
         RC2=0; walk_to || RC2=$?
         STOP_ARGS=()
-        [[ $RC2 -ne 0 ]] || { look_and_verify 0; RC=$VRC; }
+        [[ $RC2 -ne 0 ]] || { look_and_verify 0 "${CAND// /,}"; RC=$VRC; }
         [[ $RC -eq 0 ]] && break
-        echo "   not the \"$TARGET\" from there either"; REJECTED+=("${CAND// /,}"); RC=3
+        RC=3; TRIED+=("${CAND// /,}")
+        # ruled out only when the camera saw the place: once the robot faced away from it, and the search then
+        # ignored the real vase for the rest of the run (room_0, 2026-12-10)
+        if [[ $RC2 -eq 0 ]] && python -c "import json,sys; sys.exit(not json.load(open(sys.argv[1])).get('place_in_view', True))" "$SHARED/$LOOK/verify.json"; then
+            echo "   not the \"$TARGET\" from there either"; REJECTED+=("${CAND// /,}")
+        else
+            echo "   that place was not in view: not ruled out"
+        fi
     done
 fi
 if [[ $RC -eq 0 ]]; then

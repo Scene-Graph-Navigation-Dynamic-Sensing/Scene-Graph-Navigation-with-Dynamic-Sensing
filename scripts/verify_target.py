@@ -39,8 +39,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (nearest_view, candidate_classes, drop_rejected, instance_margin, localize_clusters,
-                                         localize_views, neighbour_frames, obstacle_points, search_params,
+from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize, localize_clusters,
+                                         localize_views, nearest_view, neighbour_frames, obstacle_points, search_params,
                                          target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
@@ -131,9 +131,26 @@ def on_object(depth: np.ndarray, box_mask) -> tuple:
     return np.where(mask, depth, 0), box
 
 
+def backed_by_memory(probs, margins, dets: list, seen_at: list, K, min_prob: float, radius: float = 0.5):
+    """probs with a detection within radius m (floor plane) of a place where the memory update saw the target
+    (seen_at) raised to min_prob when it looks more like the target instance than like any other node, whatever
+    its name scores: the update already named the object there. dets: (pose, depth, bbox) per detection.
+    room_0, 2026-12-10: the vase on the floor, seen from 1 m, was a "toy" in 3 of 4 frames (margin +0.017 to
+    +0.032), where the update had just added a vase; the white pot's margin is -0.088 or less."""
+    probs = np.array(probs, dtype=np.float32)
+    for i, (m, d) in enumerate(zip(margins, dets)):
+        if m < 0 or probs[i] >= min_prob:
+            continue
+        p = localize([d], K)
+        if p is not None and any(np.hypot(*(p[:2] - s[:2])) < radius for s in seen_at):
+            probs[i] = min_prob
+    return probs
+
+
 def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
-                       logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None):
+                       logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None,
+                       margins: list | None = None):
     """(target probability per kept crop, their (box, mask), number of detections,
     probabilities from the name alone) for one RGB frame.
     class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
@@ -160,6 +177,8 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
     probs = raw
     if memory is not None:
         margin = instance_margin(emb, *memory)
+        if margins is not None:
+            margins.extend(margin)
         probs = np.where(margin >= min_margin, raw, 0.0)
         if strong_margin is not None and strong_margin >= 0:
             probs = np.where(margin >= strong_margin, np.maximum(probs, min_prob), probs)
@@ -197,6 +216,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--rejected", default="",
                    help="places (map frame, 'x,y,z;x,y,z') looked at from close by and found not to be the target: "
                         "a target seen there does not count")
+    p.add_argument("--seen_at", default="",
+                   help="places (map frame, 'x,y,z;x,y,z') where the memory update saw the target: a detection there "
+                        "that matches the remembered instance counts whatever its name scores")
+    p.add_argument("--check_place", default="",
+                   help="a place (map frame, 'x,y,z'): writes place_in_view, whether the camera saw it")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--max_found_range", type=float, default=3.0,
                    help="seen only from further away than this (m): a candidate to look at from close by, not found")
@@ -258,6 +282,10 @@ def main() -> int:
     if args.alignment:
         T = np.asarray(json.loads(Path(args.alignment).read_text())["map_to_sim"], dtype=float)
 
+    def places(text):       # map frame 'x,y,z;...' -> points in the sim frame
+        return [T[:3, :3] @ np.array(r.split(","), dtype=float) + T[:3, 3] for r in text.split(";") if r]
+    seen_at = places(args.seen_at)
+
     models = load_models(cfg, space)
     if models is None:
         return 1
@@ -269,8 +297,11 @@ def main() -> int:
     soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        near = []
-        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, **score_args)
+        near, margins = [], []
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, margins=margins, **score_args)
+        if seen_at and margins and f.name in views:
+            probs = backed_by_memory(probs, margins, [(views[f.name][0], *on_object(views[f.name][1], b)) for b in boxes],
+                                     seen_at, K, args.min_prob)
         soft[f.name] = near[0] if near else 0.0
         per_frame.append(probs)
         raw_frames.append(raw)
@@ -307,8 +338,10 @@ def main() -> int:
         summary["seen_nodes"] = sorted(visible_nodes(sim_centroids, list(views.values()), K, size))
         Ti = np.linalg.inv(T)
         one_view = []
-        rejected = [T[:3, :3] @ np.array(r.split(","), dtype=float) + T[:3, 3]
-                    for r in args.rejected.split(";") if r]
+        rejected = places(args.rejected)
+        if args.check_place:    # its own point only, hidden does not count: a place not seen is not ruled out
+            summary["place_in_view"] = bool(visible_nodes({"p": places(args.check_place)[0]}, list(views.values()), K, size,
+                                                          near=0.0, ring_min=0))
         if found:
             # min_frames frames must see the target at one place, not each a different look-alike
             groups = localize_views(hits, K)
