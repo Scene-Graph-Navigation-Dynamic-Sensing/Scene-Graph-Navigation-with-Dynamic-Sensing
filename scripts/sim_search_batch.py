@@ -272,7 +272,7 @@ def parse_log(lines):
                 pass
         if m := re.search(r"memory now: removed (\[.*?\]) \| moved (\[.*?\]) \| added (\[.*?\])", body):
             out["removed"], out["moved"], out["added"] = m.groups()
-        if m := re.match(r'FOUND "[^"]+" (from (\S+) \(place (\d+)\)|while exploring) at map ([-\d.]+) ([-\d.]+)', body):
+        if m := re.match(r'FOUND "[^"]+" (from (.+?) \(place (\d+)\)|while exploring) at map ([-\d.]+) ([-\d.]+)', body):
             out["found_by"] = f"{m.group(2)}@place{m.group(3)}" if m.group(2) else "exploration"
             out["found_xy"] = (float(m.group(4)), float(m.group(5)))
             found_t = _clock(ln)
