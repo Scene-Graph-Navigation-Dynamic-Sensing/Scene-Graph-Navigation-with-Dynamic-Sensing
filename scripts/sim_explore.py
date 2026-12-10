@@ -236,8 +236,14 @@ class Nav2:
 
     def go(self, x: float, y: float, yaw: float, timeout: float = 240) -> int:
         escape(os.environ.get("NAV2_MAP_YAML"))
-        return docker(ROS + f"source {NAV2_WS}; /usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
-                      f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60)
+        # the walked trail of all goals of this Nav2 run, beside its map
+        trail = Path(os.environ["NAV2_MAP_YAML"]).parent / "trail.txt" if os.environ.get("NAV2_MAP_YAML") else None
+        env = f"NAV2_TRAIL={str(trail).replace(str(SHARED), C_SHARED, 1)} " if trail else ""
+        rc = docker(ROS + f"source {NAV2_WS}; {env}/usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
+                    f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60, quiet=False)
+        if rc == 4:
+            drive_free(os.environ.get("NAV2_MAP_YAML"), trail)
+        return rc
 
     def stop(self) -> None:
         docker(NAV2_KILL)
@@ -282,6 +288,35 @@ def escape(map_yaml: str | None, too_close: float = 0.25, want: float = 0.32) ->
     print(f"   escape: {clear[r, c]:.2f} m from an obstacle at ({x:.2f}, {y:.2f}); walked to ({nx:.2f}, {ny:.2f}) "
           f"(target {best[0]:.2f}, {best[1]:.2f}, exit {rc})")
     return rc == 0
+
+
+def drive_free(map_yaml: str | None, trail: Path | None, min_m: float = 0.25) -> bool:
+    """After a stuck walk: drive straight, without turning, out of the spot. Back along the walked trail
+    first, then to the other sides, until the robot is min_m away from where it was stuck. Nav2's own
+    spin and back-up did not free it ("Collision Ahead"), and escape() only knows the saved map."""
+    from navigation.nav2_goal_pose import load_nav2_map, ways_out
+    pts = []
+    if trail is not None and trail.exists():
+        pts = [tuple(map(float, ln.split())) for ln in trail.read_text().splitlines() if len(ln.split()) == 2]
+    clear_at = None
+    if map_yaml and Path(map_yaml).exists():
+        from scipy import ndimage
+        free, res, origin = load_nav2_map(map_yaml)
+        clear = ndimage.distance_transform_edt(free) * res
+
+        def clear_at(px, py):
+            r, c = int((py - origin[1]) / res), int((px - origin[0]) / res)
+            return float(clear[r, c]) if 0 <= r < clear.shape[0] and 0 <= c < clear.shape[1] else 0.0
+    x, y, _, yaw = robot_pose()
+    for tx, ty, name in ways_out((x, y, yaw), pts, clear_at):
+        rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {tx:.3f} {ty:.3f} 25", timeout=50)
+        nx, ny, _, _ = robot_pose()
+        moved = math.hypot(nx - x, ny - y)
+        print(f"   drive free ({name}): from ({x:.2f}, {y:.2f}) to ({nx:.2f}, {ny:.2f}), {moved:.2f} m (exit {rc})")
+        if moved >= min_m:
+            return True
+    print("   drive free: no way out")
+    return False
 
 
 def turn_to(a: float, may_move: bool = True) -> tuple[int, bool]:

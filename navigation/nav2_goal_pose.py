@@ -129,6 +129,31 @@ def safe_pose(free, res, origin, pose, goal_xy, clearance: float = 0.45, search_
     return x, y, math.atan2(gy - y, gx - x)
 
 
+def ways_out(pose, trail, clear_at=None, back_m: float = 0.5, side_m: float = 0.4):
+    """Points to drive a stuck robot to, best first: [(x, y, name), ...].
+
+    pose: (x, y, yaw); trail: [(x, y), ...] it walked, oldest first; clear_at(x, y): metres to the nearest
+    obstacle of the map, or None. First the trail's newest point at least back_m away (the robot
+    came from there, so it is free), unless the trail is too far off to be where it came from.
+    Then back, left, right and forward of the body, the one with most room in the map first."""
+    x, y, yaw = pose
+    out = []
+    for tx, ty in reversed(list(trail)):
+        d = math.hypot(tx - x, ty - y)
+        if d >= back_m:
+            if d <= 2 * back_m:
+                out.append((tx, ty, "the way it came"))
+            break
+    sides = []
+    for name, a in (("back", math.pi), ("left", math.pi / 2), ("right", -math.pi / 2), ("forward", 0.0)):
+        sx, sy = x + side_m * math.cos(yaw + a), y + side_m * math.sin(yaw + a)
+        room = clear_at(sx, sy) if clear_at else 1.0
+        if room >= 0.2:                 # nearer, the body (0.38 m wide) does not fit
+            sides.append((min(room, 1.0), sx, sy, name))
+    sides.sort(key=lambda s: -s[0])     # stable: equal room keeps back, left, right, forward
+    return out + [(sx, sy, name) for _, sx, sy, name in sides]
+
+
 def main() -> int:
     plan = json.load(open(sys.argv[1]))
     T = json.load(open(sys.argv[2]))["transform"]
