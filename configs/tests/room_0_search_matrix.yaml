@@ -6,11 +6,12 @@
 #
 # Movable objects (./sim_objects.sh list): basket_75, chair_73, chair_74, plant_stand_55, pot_43,
 # stool_39, stool_41, vase_45. Room bounds: x [-0.9, 6.9], y [-1.2, 3.5].
-# The memory has its own names for them: the vase is vase_0, the stools are ottoman_0 / ottoman_1,
-# and the basket is shoe_0. The pot and the plant stand on the coffee table and have no node of
-# their own. So the pot and plant runs test a target that is not in memory.
+# The memory explore_room_0_v2 (YOLOE embeddings, no CLIP, 2026-12-10) holds three vases: the gold one
+# on the side cabinet (vase_45), the white one on the coffee table (pot_43) and a white one on a side
+# table that cannot be moved. "Go to the vase" fits all three, so the vase and pot tasks say which one,
+# by colour or by the place the memory has it at. The plant is a flower there, the basket a handbag.
 
-scene: explore_room_0
+scene: explore_room_0_v2
 search_places: 5
 timeout_s: 2400            # per task; on timeout explore_tests/stop_task.sh stops it
 success_radius_m: 0.5      # FOUND point to the target's true place, xy
@@ -47,22 +48,22 @@ targets:
 # made). The 2026-12-09 campaign lost moves this way: (1.38, -0.42) and (1.18, -0.42) are too near
 # the spawn, (5.31, 2.16) hits chair_73 for the basket, and (2.23, -0.27) hits table_27 for the vase.
 runs:
-  - {id: U1_vase,   task: go to the vase,   target: vase,   moves: {stool_41: [4.84, 0.45], plant_stand_55: [2.90, 1.60]}}
+  - {id: U1_vase,   task: go to the gold vase,   target: vase,   moves: {stool_41: [4.84, 0.45], plant_stand_55: [2.90, 1.60]}}
   - {id: U2_stool,  task: go to the stool,  target: stool,  moves: {basket_75: [0.50, 2.60], chair_74: [5.38, -0.22]}}
   - {id: U3_basket, task: go to the basket, target: basket, moves: {pot_43: [2.50, 1.50], stool_41: [4.84, 0.45]}}
 
-  - {id: M1_vase,   task: go to the vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: M2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: M1_vase,   task: go to the gold vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
+  - {id: M2_pot,    task: go to the white pot on the coffee table,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: M3_plant,  task: go to the plant,  target: plant,  moves: {plant_stand_55: [2.90, 1.60], vase_45: [4.48, 1.88], basket_75: [2.23, -0.27]}}
   - {id: M4_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
   - {id: M5_stool,  task: go to the stool,  target: stool,  moves: {stool_39: [4.84, 0.45], stool_41: [0.50, 2.60], vase_45: [4.48, 1.88], plant_stand_55: [0.90, 1.20]}}
 
-  - {id: R1_vase,   task: go to the vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
-  - {id: R2_pot,    task: go to the pot,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
+  - {id: R1_vase,   task: go to the gold vase,   target: vase,   moves: {vase_45: [5.31, 2.16], basket_75: [2.23, -0.27], plant_stand_55: [0.90, 1.20]}}
+  - {id: R2_pot,    task: go to the white pot on the coffee table,    target: pot,    moves: {pot_43: [2.23, -0.02], stool_39: [0.60, 2.50], chair_74: [5.38, -0.22]}}
   - {id: R3_basket, task: go to the basket, target: basket, moves: {basket_75: [5.31, 2.41], pot_43: [2.50, 1.50], stool_41: [0.60, 2.50]}}
 
   - {id: N1_laptop, task: go to the laptop, target: null, label: laptop, moves: {vase_45: [4.48, 1.88]}}
 
-  - {id: C1_vase,   chain: C, task: go to the vase, target: vase, moves: {vase_45: [2.23, -0.02], pot_43: [0.90, 1.20]}}
-  - {id: C2_pot,    chain: C, task: go to the pot,  target: pot}
-  - {id: C3_vase,   chain: C, task: go to the vase, target: vase}
+  - {id: C1_vase,   chain: C, task: go to the gold vase, target: vase, moves: {vase_45: [2.23, -0.02], pot_43: [0.90, 1.20]}}
+  - {id: C2_pot,    chain: C, task: go to the white pot on the coffee table,  target: pot}
+  - {id: C3_vase,   chain: C, task: go to the gold vase, target: vase}

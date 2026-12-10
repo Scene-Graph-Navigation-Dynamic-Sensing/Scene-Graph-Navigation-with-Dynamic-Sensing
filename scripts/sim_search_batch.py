@@ -48,9 +48,9 @@ MEMORY_LOG = MOVE_LOGS / "20261207_134159_16efb73f.json"   # its 'before' = the 
 EXTERNAL = "/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation"
 
 ENV = {
-    "CUDA_VISIBLE_DEVICES": "1", "SEARCH_SERVER_GPU": "2", "SEARCH_DETECT_GPU": "2", "SEARCH_EMBED_GPU": "1",
-    "SEARCH_SERVER_CONFIG": str(TESTS / "explore_room_0_yoloe.yaml"), "HF_HUB_OFFLINE": "1",
-    "NAV2_GRID": str(TESTS / "pipe1/grid.npz"), "SEARCH_CONFIG": str(TESTS / "explore_room_0.yaml"),
+    "CUDA_VISIBLE_DEVICES": "1", "SEARCH_SERVER_GPU": "2", "SEARCH_DETECT_GPU": "2", "HF_HUB_OFFLINE": "1",
+    "NAV2_GRID": str(TESTS / "pipe1/grid.npz"),
+    "SGN_NO_CLIP": "1",                                    # YOLOE embeddings only: loading CLIP is an error
     "SEARCH_RAW_ROOT": str(HDD / "datasets/raw"),
 }
 FIELDS = ["id", "chain", "task", "target", "start", "outcome", "success", "exit", "found_by", "found_xy",
@@ -405,6 +405,7 @@ def main():
 
     M = yaml.safe_load(open(a.matrix))
     SCENE = M["scene"]
+    ENV["SEARCH_CONFIG"] = ENV["SEARCH_SERVER_CONFIG"] = str(TESTS / f"{SCENE}.yaml")   # the config that built the memory
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     if a.rescore:
         return rescore(M, out)
