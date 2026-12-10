@@ -113,6 +113,10 @@ class Server:
         self.startup_s = round(time.time() - t, 1)
         logger.info(f"[startup] memory {self.model.load_s}s, engine {self.engine.setup_s}s, detector ready ({self.startup_s}s in all)")
         self.publisher = UG.GraphWorker(REPO_ROOT, args.config, args.memory, ccfg["save_changes_only"])
+        if args.live_name:
+            self.publisher.go_live(args.live_name, self.model.sg_dir)
+        self._changed = False           # a removal was committed or taken back since the last live request
+        self._live_written = 0
         self.next_idx, self.last_idx, self.batches = 0, 0, 0
         self.n_timings = 0
 
@@ -124,7 +128,10 @@ class Server:
         self.batches += 1
         load_s = time.perf_counter() - t
         t = time.perf_counter()
-        for kf in frames:
+        for i, kf in enumerate(frames):
+            while self.args.push_rate > 0 and time.perf_counter() < t + i / self.args.push_rate:
+                self.idle()             # replay: the robot has not taken this keyframe yet
+                time.sleep(0.01)
             kf.idx += self.next_idx
             kf.name = f"r{self.batches:03d}_{kf.name}"
             kf.t_arrival = time.perf_counter()
@@ -132,13 +139,50 @@ class Server:
             for e in rec["events"]:
                 logger.info(f"[frame {e['frame']:4d}] {e['object']}: {e['previous']} -> {e['label']} "
                             f"(P {e['P']}, coverage {e['coverage']}, {e['evidence_frames']} evidence frames)")
-            self.publisher.poll()
             self.manager.on_events(rec["events"], kf.idx)
-            self.manager.step(kf.idx)
+            self._changed |= any("absent" in (e["label"], e["previous"]) for e in rec["events"])
             self.last_idx = kf.idx
+            self.idle()
         if frames:
             self.next_idx = self.last_idx + 1
         return {"keyframes": len(frames), "load_s": round(load_s, 2), "push_s": round(time.perf_counter() - t, 2)}
+
+    def _decisions(self) -> tuple[list, dict | None, dict]:
+        """(labels, association, final label per memory object) with what is known now. The engine is not changed."""
+        m, eng, man = self.model, self.engine, self.manager
+        weak = [n for n, c in enumerate(m.names) if eng.coverage[n] < self.ccfg["weak_max_coverage"]
+                and eng.committed.get(c, {}).get("label") != "present"]
+        near = [n for n in range(len(m.names)) if n not in weak and eng.coverage[n] < self.ccfg["near_max_coverage"]]
+        labels = list(eng.labels)
+        # a removal needs P well under the absent line: room_0's sofa_4 (static) flipped absent / present four
+        # times and ended "absent" at P 0.15; the objects really gone ended at P 0.0003
+        for n in range(len(m.names)):
+            if labels[n] == "absent" and eng.sol["P"][n] > self.ccfg["remove_max_p"]:
+                labels[n] = "deferred"
+        assoc = man.associate(labels, self.ccfg, weak=weak, near=near) if man.observed else None
+        return labels, assoc, self.UG.decisions(m, labels, assoc)
+
+    def _live_update(self, jobs: list):
+        """--live_name: a new graph version when a detection window finished, or a removal changed and no window is
+        on its way. Built and saved in the graph process; nothing here waits for it."""
+        if jobs or (self._changed and self.manager.settled()):
+            self._changed = False
+            t = time.perf_counter()
+            _, assoc, final = self._decisions()
+            self.publisher.request(final, assoc)
+            logger.info(f"[live] keyframe {self.last_idx}: graph requested after "
+                        f"{'job ' + ', '.join(str(j.id) for j in jobs) if jobs else 'a removal'} "
+                        f"(decided in {time.perf_counter() - t:.2f}s)")
+        self.publisher.poll()
+        versions = self.publisher.live_versions
+        if len(versions) > self._live_written:
+            self._live_written = len(versions)
+            v = versions[-1]
+            logger.info(f"[live] version {v['version']} saved at keyframe {self.last_idx}: removed {v['removed']}, "
+                        f"moved {list(v['moved'])}, added {v['added']} (build {v['seconds']}s)")
+            tmp = self.args.dir / "live.json.tmp"
+            tmp.write_text(json.dumps({"scene": self.args.live_name, "keyframe": self.last_idx, **v}, default=str))
+            tmp.rename(self.args.dir / "live.json")
 
     def decide(self, name: str) -> dict:
         m, eng, man, UG = self.model, self.engine, self.manager, self.UG
@@ -161,18 +205,8 @@ class Server:
                 break
         jobs_wait_s = time.perf_counter() - t_wait
         t_up = time.perf_counter()
-        weak = [n for n, c in enumerate(m.names) if eng.coverage[n] < self.ccfg["weak_max_coverage"]
-                and eng.committed.get(c, {}).get("label") != "present"]
-        near = [n for n in range(len(m.names)) if n not in weak and eng.coverage[n] < self.ccfg["near_max_coverage"]]
-        labels = list(eng.labels)
-        # a removal needs P well under the absent line: room_0's sofa_4 (static) flipped absent / present four
-        # times and ended "absent" at P 0.15; the objects really gone ended at P 0.0003
-        for n, c in enumerate(m.names):
-            if labels[n] == "absent" and eng.sol["P"][n] > self.ccfg["remove_max_p"]:
-                labels[n] = "deferred"
+        labels, assoc, final = self._decisions()
         eng.labels[:] = labels
-        assoc = man.associate(labels, self.ccfg, weak=weak, near=near) if man.observed else None
-        final = UG.decisions(m, eng.labels, assoc)
         self.publisher.request(final, assoc)
         self.publisher.wait()
         saved = self.publisher.save(name, m.sg_dir)
@@ -219,8 +253,11 @@ class Server:
 
     def idle(self):
         """Between requests: let running detection jobs finish and graph builds run."""
-        self.manager.step(self.last_idx)
-        self.publisher.poll()
+        jobs = self.manager.step(self.last_idx)
+        if self.args.live_name:
+            self._live_update(jobs)
+        else:
+            self.publisher.poll()
 
     def close(self):
         self.engine.close()
@@ -234,6 +271,10 @@ def main():
     ap.add_argument("--memory", required=True)
     ap.add_argument("--memory_data", help="data/processed folder of the memory's frames when not named like the memory")
     ap.add_argument("--dir", required=True, type=Path, help="request / answer folder")
+    ap.add_argument("--live_name", help="update the graph during the session: a new version of outputs/scene_graphs/<live_name> "
+                                        "after every detection window, described in DIR/live.json")
+    ap.add_argument("--push_rate", type=float, default=0.0,
+                    help="replays: take a recording's keyframes at this many per second, as a walking robot would (0: at once)")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = ap.parse_args()
     sys.setswitchinterval(0.0002)
