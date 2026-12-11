@@ -214,8 +214,10 @@ def _write_json_tree(out_dir: Path, scene_name: str, scene_graph, node_embedding
                      instance_objects) -> Path:
     tree = scene_graph_to_tree(scene_graph, node_embeddings, node_centroids, node_naming_info(instance_objects))
     json_path = out_dir / f"{scene_name}.json"
-    with open(json_path, "w") as f:
+    tmp = json_path.with_name(json_path.name + ".tmp")      # as _write_pickle: never half a file
+    with open(tmp, "w") as f:
         json.dump(tree, f, indent=2)
+    tmp.replace(json_path)
     return json_path
 
 

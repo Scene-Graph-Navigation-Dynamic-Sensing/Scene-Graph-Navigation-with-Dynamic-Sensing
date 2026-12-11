@@ -55,7 +55,7 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
 
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
               n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None,
-              near: list | None = None) -> dict:
+              near: list | None = None, mem_trees: list | None = None) -> dict:
     """obs_parent_obs[u]: id (in the new video's graph) of what new-video object u stands on / is in, or None.
     It becomes a memory id through the "explains" matches (the root, the floor, keeps its id).
     receptacles_of[i]: memory object i's receptacle counts.
@@ -67,11 +67,12 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     old place from the side the robot looks from, and its own voxels next to the old place read as "present"
     (room_0's chair, 0.8 m: committed present from 30 % of its voxels). Such an object is matched as moved
     (s >= delta_weak) only to a new object within near_margin_m of its old box.
+    mem_trees: cKDTree of each mem_obj_pts, when the caller keeps them between calls.
     Returns rows per new-video object and the moved pairs."""
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial import cKDTree
 
-    trees = [cKDTree(p) for p in mem_obj_pts]
+    trees = mem_trees if mem_trees is not None else [cKDTree(p) for p in mem_obj_pts]
     mem_emb = np.stack([_embedding(o) for o in memory_objects])
     rows, explained_by = [], {}
     for u, (o, pts) in enumerate(zip(obs_objects, obs_pts)):
