@@ -283,7 +283,7 @@ def escape(map_yaml: str | None, too_close: float = 0.25, want: float = 0.32) ->
     if best is None:
         print(f"   escape: {clear[r, c]:.2f} m from an obstacle and no straight way out")
         return False
-    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {best[0]:.3f} {best[1]:.3f} 60", timeout=90)
+    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {best[0]:.3f} {best[1]:.3f} 60", timeout=90, quiet=False)
     nx, ny, _, _ = robot_pose()
     print(f"   escape: {clear[r, c]:.2f} m from an obstacle at ({x:.2f}, {y:.2f}); walked to ({nx:.2f}, {ny:.2f}) "
           f"(target {best[0]:.2f}, {best[1]:.2f}, exit {rc})")
@@ -309,7 +309,7 @@ def drive_free(map_yaml: str | None, trail: Path | None, min_m: float = 0.25) ->
             return float(clear[r, c]) if 0 <= r < clear.shape[0] and 0 <= c < clear.shape[1] else 0.0
     x, y, _, yaw = robot_pose()
     for tx, ty, name in ways_out((x, y, yaw), pts, clear_at):
-        rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {tx:.3f} {ty:.3f} 25", timeout=50)
+        rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {tx:.3f} {ty:.3f} 30", timeout=60, quiet=False)
         nx, ny, _, _ = robot_pose()
         moved = math.hypot(nx - x, ny - y)
         print(f"   drive free ({name}): from ({x:.2f}, {y:.2f}) to ({nx:.2f}, {ny:.2f}), {moved:.2f} m (exit {rc})")
