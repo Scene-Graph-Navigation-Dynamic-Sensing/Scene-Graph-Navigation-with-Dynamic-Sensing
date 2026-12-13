@@ -96,3 +96,13 @@ def test_planner_turns_the_tool_off_for_a_graph_without_yoloe_embeddings(monkeyp
     client, result = _plan_with_space(monkeypatch, space)
     assert client.tools is None
     assert result.receptacle_id == "mug_2"
+
+
+def test_tool_annotations_are_real_types_for_automatic_function_calling():
+    # google-genai checks each argument with isinstance(value, annotation) before calling the tool: string
+    # annotations (from `from __future__ import annotations`) made every Gemini call of the tool fail
+    import inspect
+    tool, _ = _fixture()
+    params = inspect.signature(tool).parameters
+    assert params["candidate_ids"].annotation == list[str]
+    assert params["query"].annotation is str

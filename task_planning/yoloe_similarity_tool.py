@@ -12,9 +12,12 @@ google-genai's automatic function calling introspects a plain Python
 callable's signature and docstring to build the tool schema the model sees
 (GenerateContentConfig.tools accepts callables directly) -- both matter here,
 not just for humans reading this file.
-"""
-from __future__ import annotations
 
+No `from __future__ import annotations` here: it turns the tool's annotations
+into strings, and google-genai (1.42) checks each argument with
+isinstance(value, annotation) before calling the tool, which raises on a
+string -- every call then failed and Gemini only saw an error.
+"""
 import logging
 from typing import Callable
 
