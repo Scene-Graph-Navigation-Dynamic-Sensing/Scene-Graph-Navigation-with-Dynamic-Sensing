@@ -11,9 +11,9 @@ inside another receptacle).
 
 You have access to two tools:
 - tool_navigate_to_receptacle(receptacle_id: str) -- your final answer.
-- get_clip_similarity(candidate_ids: list[str], query: str) -- returns real
+- get_yoloe_similarity(candidate_ids: list[str], query: str) -- returns real
   visual-similarity scores (computed locally, not guessed) between `query`
-  and each candidate object/receptacle's actual stored appearance embedding.
+  and each candidate object's stored YOLOE appearance embedding.
 
 RULES FOR REASONING:
 1. If the target is EXPLICITLY present in the JSON -- either as a receptacle
@@ -26,10 +26,10 @@ RULES FOR REASONING:
 2. If more than one object of the matching class exists anywhere in the JSON, and
    the request has a distinguishing visual detail your view of the scene (class
    names only) can't resolve on its own (colour, material, size, "the one near X",
-   etc.), call get_clip_similarity FIRST, passing those candidate objects' own ids
+   etc.), call get_yoloe_similarity FIRST, passing those candidate objects' own ids
    and the full request text as query. Use the returned scores to pick the
    best-matching object, then call tool_navigate_to_receptacle on THAT object's id.
-   If get_clip_similarity isn't decisive either, say so in THOUGHT and pick the
+   If get_yoloe_similarity isn't decisive either, say so in THOUGHT and pick the
    most plausible one for typical human use.
 3. If the target is MISSING entirely (no matching object or receptacle anywhere),
    infer its most logical resting place from the available receptacles and common

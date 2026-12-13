@@ -140,10 +140,9 @@ class NOVICDecoder:
     def embed_text(self, texts: list[str]) -> np.ndarray:
         """Text-side embedding, in the same CLIP-family space as embed_crops()'s
         image embeddings (NOVIC's embedder is a CLIP model; this just calls its
-        text tower instead of its vision tower). Used by
-        task_planning/clip_tool.py to score candidate objects against a
-        natural-language query via cosine similarity -- not used anywhere in
-        the main detect/tag/fuse pipeline. Returns (N, F) float32 array.
+        text tower instead of its vision tower). Not used by
+        the task planner (its similarity tool works in YOLOE's text space,
+        task_planning/yoloe_similarity_tool.py). Returns (N, F) float32 array.
         """
         if not texts:
             return np.empty((0, 0), dtype=np.float32)
