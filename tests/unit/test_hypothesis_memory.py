@@ -108,3 +108,34 @@ def test_appeared_region_smaller_than_target_is_not_penalised():
            "appeared_1": {"kind": "appeared", "centroid": [1, 0, 0], "size_m": 1.5, "P": 0.8, "support": "floor_0"}}
     r = HM.rank_candidates("lamp", {}, hyp)
     assert [c["id"] for c in r] == ["appeared_0", "appeared_1"] and r[0]["score"] == pytest.approx(0.8 * 0.5)
+
+
+def test_named_candidate_at_a_vanished_place_is_searched_last():
+    named = {"vase_0": {"class": "vase", "centroid": [1.0, 0.0, 0.8]},
+             "vase_1": {"class": "vase", "centroid": [4.0, 0.0, 0.8]},
+             "table_0": {"class": "table", "centroid": [1.0, 0.1, 0.4]}}
+    hyps = [{"id": "vanished_region_0", "kind": "vanished", "centroid": [1.05, 0.0, 0.85], "size_m": 0.3, "P": 0.02},
+            {"id": "unknown_3", "kind": "anonymous", "centroid": [6.0, 0.0, 0.5], "size_m": 0.3, "P": 0.9}]
+    gone = HM.vanished_places(hyps)
+    assert [g["id"] for g in gone] == ["vanished_region_0"]
+    plain = HM.rank_candidates("vase", named, {}, receptacle_prior={"table_0": 0.3})
+    assert plain[0]["id"] == "vase_0"                       # tie broken by insertion order: the stale one first
+    ranked = HM.rank_candidates("vase", named, {}, receptacle_prior={"table_0": 0.3}, vanished=gone)
+    ids = [c["id"] for c in ranked]
+    assert ids[0] == "vase_1" and ranked[ids.index("vase_0")]["seen_gone"] == "vanished_region_0"
+    assert "seen_gone" not in ranked[ids.index("table_0")]  # the receptacle under it is still there
+    assert ids.index("vase_0") > ids.index("table_0")       # searched last, but still listed
+
+    # seen this visit (covis: present or moved): not demoted
+    ranked = HM.rank_candidates("vase", named, {}, receptacle_prior={"table_0": 0.3}, vanished=gone, fresh={"vase_0"})
+    assert ranked[0]["id"] == "vase_0" and "seen_gone" not in ranked[0]
+
+
+def test_fresh_ids_reads_the_last_visit(tmp_path):
+    p = tmp_path / "s_dynamism.json"
+    p.write_text(json.dumps({"visits": [{"t_days": 1.0}, {"t_days": 2.0}], "objects": {
+        "lamp_1": {"history": [{"t": 1.0, "outcome": "present"}, {"t": 2.0, "outcome": "moved"}]},
+        "vase_0": {"history": [{"t": 2.0, "outcome": "deferred"}]},
+        "cup_0": {"history": [{"t": 1.0, "outcome": "present"}]}}}))
+    assert HM.fresh_ids(p) == {"lamp_1"}
+    assert HM.fresh_ids(tmp_path / "missing.json") == set()

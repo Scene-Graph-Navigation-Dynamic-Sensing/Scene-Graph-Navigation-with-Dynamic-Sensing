@@ -72,6 +72,30 @@ def as_nodes(hypotheses: list[dict], min_P_present: float = 0.3) -> dict[str, di
     return out
 
 
+def vanished_places(hypotheses: list[dict], max_P: float = 0.3) -> list[dict]:
+    """Places the new visit saw through, where something the memory held is now gone: [{"centroid", "size_m", "P"}]
+    for each vanished hypothesis (or anonymous one judged absent) with P < max_P. rank_candidates uses them to
+    stop sending the robot to a remembered object that is no longer there."""
+    return [{"id": h["id"], "centroid": h["centroid"], "size_m": h.get("size_m", 0.0), "P": h.get("P") or 0.0}
+            for h in hypotheses if h["kind"] == "vanished" and (h.get("P") or 0.0) < max_P]
+
+
+def fresh_ids(dynamism_path: Path) -> set[str]:
+    """Named objects the last visit saw (outcome present or moved, from covis's <scene>_dynamism.json): fresh
+    evidence that their place in the graph is current, so a vanished place next to them is something else."""
+    path = Path(dynamism_path)
+    if not path.exists():
+        return set()
+    d = json.loads(path.read_text())
+    t = max((v.get("t_days", 0.0) for v in d.get("visits", [])), default=None)
+    out = set()
+    for i, o in d.get("objects", {}).items():
+        h = o.get("history") or []
+        if h and h[-1].get("outcome") in ("present", "moved") and (t is None or h[-1].get("t") == t):
+            out.add(i)
+    return out
+
+
 def add_to_room_json(room_json: dict, nodes: dict[str, dict], root_id: str = "floor_0") -> dict:
     """room_json with each as_nodes() entry listed in its support's "contains" (the root when the support is not
     a receptacle there): {"id", "class": "unknown object", "relation": "on", "status": ...}. Returns a new dict."""
@@ -180,7 +204,9 @@ def class_match(target: str, cls: str) -> float:
 def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, dict], robot_xy=None,
                     similarity: Callable[[list[str]], dict] | None = None, receptacle_prior: dict | None = None,
                     searched: Iterable[str] = (), size_extra: dict | None = None, distance_scale_m: float = 5.0,
-                    unknown_semantic: float = 0.5, kind_weight: dict | None = None) -> list[dict]:
+                    unknown_semantic: float = 0.5, kind_weight: dict | None = None,
+                    vanished: list[dict] = (), vanish_radius_m: float = 0.3, vanish_floor: float = 0.05,
+                    fresh: Iterable[str] = ()) -> list[dict]:
     """Places to search for `target`, best first.
 
     named:       {id: {"class", "centroid", "P" (optional, default 1)}} the scene graph's objects
@@ -190,7 +216,11 @@ def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, d
                  that probability, and an appeared / anonymous thing on it gets it as a bonus
     Score = P x semantic x size fit x support bonus x kind weight / (1 + distance / distance_scale_m). Named objects
     have size fit 1 and weight 1 (their class says what they are); hypotheses have semantic `unknown_semantic` unless
-    similarity scores them, and the KIND_WEIGHT of their kind."""
+    similarity scores them, and the KIND_WEIGHT of their kind.
+    vanished:    vanished_places() output: a named candidate within max(vanish_radius_m, half the region's size) of
+                 a place the new visit saw through is probably the stale memory of something that has gone; its score
+                 is multiplied by that place's P (at least vanish_floor), so it is searched last, not never. Objects
+                 in `fresh` (fresh_ids(): seen this visit, or moved by covis to where it saw them) are never demoted."""
     kw = {**KIND_WEIGHT, **(kind_weight or {})}
     done = set(searched)
     prior = size_prior(target, size_extra)
@@ -203,6 +233,14 @@ def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, d
             return 0.0
         return float(np.linalg.norm(np.asarray(c[:2], float) - np.asarray(robot_xy[:2], float)))
 
+    fresh_set = set(fresh)
+
+    def stale(c):
+        c = np.asarray(c, float)
+        near = [v for v in vanished
+                if np.linalg.norm(np.asarray(v["centroid"], float) - c) <= max(vanish_radius_m, 0.5 * v["size_m"])]
+        return min(near, key=lambda v: v["P"]) if near else None
+
     for i, n in named.items():
         if i in done:
             continue
@@ -212,8 +250,12 @@ def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, d
         if sem == 0.0 and i not in rp:
             continue
         s = n.get("P", 1.0) * max(sem, rp.get(i, 0.0)) / (1 + dist(n["centroid"]) / distance_scale_m)
+        # a receptacle under a vanished thing is still there; an object seen this visit is where the graph says
+        gone = stale(n["centroid"]) if sem > 0 and i not in fresh_set else None
+        if gone is not None:
+            s *= max(gone["P"], vanish_floor)
         out.append({"id": i, "kind": "named" if sem > 0 else "receptacle", "class": n["class"], "score": s,
-                    "centroid": n["centroid"]})
+                    "centroid": n["centroid"], **({"seen_gone": gone["id"]} if gone is not None else {})})
     for i, h in hypotheses.items():
         if i in done:
             continue

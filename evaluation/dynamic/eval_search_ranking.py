@@ -9,6 +9,9 @@ Places are ranked with task_planning/hypothesis_memory.rank_candidates over the 
   named      named objects of the target's class, then every non-structural object as a possible receptacle
              (uniform receptacle prior): what a planner that knows only recognised objects can do (B3-like)
   +hyp       the same plus the anonymous / appeared hypotheses, scored by P x size fit (no similarity, no LLM)
+  +vanished  +hyp, and a named candidate at a place the new visit saw through (a vanished hypothesis) is searched
+             last: its score is multiplied by that place's P (rank_candidates(vanished=...)), unless covis
+             saw it this visit (present or moved: fresh_ids of <scene>_dynamism.json)
 
 A place is a hit when it lies within max(R, half the target's size) of the target's new centre. Reported:
 success within k places (k = 1, 3, 5, 10). (No mean rank: the lists differ in length, so a miss has no fair rank.)
@@ -95,14 +98,20 @@ def main() -> int:
         objs = S.graph_objects(upd, shift_z)
         named = {c: {"class": o["class"], "centroid": o["centroid"]} for c, o in objs.items()}
         rec_prior = {c: 0.3 for c, o in objs.items() if o["class"].lower() not in STRUCTURAL}
-        hyps = HM.as_nodes([{**h, "centroid": h["c"].tolist()} for h in SH.load_hypotheses(upd, shift_z)])
+        raw = [{**h, "centroid": h["c"].tolist()} for h in SH.load_hypotheses(upd, shift_z)]
+        hyps, gone = HM.as_nodes(raw), HM.vanished_places(raw)
+        fresh = HM.fresh_ids(REPO_ROOT / "outputs" / "scene_graphs" / f"{upd}_dynamism.json")
         src = args.bench / "raw" / f"{ep.name}_memory"
         for t in episode_targets(ep, src if src.exists() else None):
             R = max(args.radius, 0.5 * t["size"])
             r_named = HM.rank_candidates(t["class"], named, {}, receptacle_prior=rec_prior)
             r_hyp = HM.rank_candidates(t["class"], named, hyps, receptacle_prior=rec_prior)
+            r_van = HM.rank_candidates(t["class"], named, hyps, receptacle_prior=rec_prior, vanished=gone,
+                                       fresh=fresh)
             rows.append({"episode": ep.name, **{k: t[k] for k in ("gt", "class", "change")}, "size_m": round(t["size"], 3),
                          "named_rank": first_hit(r_named, t["centre"], R), "hyp_rank": first_hit(r_hyp, t["centre"], R),
+                         "van_rank": first_hit(r_van, t["centre"], R),
+                         "demoted": [c["id"] for c in r_van if c.get("seen_gone")],
                          "named_len": len(r_named), "hyp_len": len(r_hyp),
                          "hyp_top": [c["id"] for c in r_hyp[:3]]})
 
@@ -113,11 +122,14 @@ def main() -> int:
              f"{len({r['episode'] for r in rows})} episodes)", "",
              "| ranking | " + " | ".join(f"found within {k}" for k in KS) + " |",
              "|---|" + "---:|" * len(KS)]
-    for name, col in (("named objects only", "named_rank"), ("+ hypotheses", "hyp_rank")):
+    for name, col in (("named objects only", "named_rank"), ("+ hypotheses", "hyp_rank"),
+                      ("+ hypotheses + vanished", "van_rank")):
         lines.append(f"| {name} | " + " | ".join(SH.pct(succ(col, k), len(rows)) for k in KS) + " |")
-    lines += ["", "| episode | target | change | size | named rank | +hyp rank | +hyp top 3 |", "|---|---|---|---:|---:|---:|---|"]
+    lines += ["", "| episode | target | change | size | named rank | +hyp rank | +vanished rank | demoted | +hyp top 3 |",
+              "|---|---|---|---:|---:|---:|---:|---|---|"]
     lines += [f"| {r['episode']} | {r['class']}_{r['gt']} | {r['change']} | {r['size_m']} | {r['named_rank'] or '-'} | "
-              f"{r['hyp_rank'] or '-'} | {', '.join(r['hyp_top'])} |" for r in rows]
+              f"{r['hyp_rank'] or '-'} | {r['van_rank'] or '-'} | {', '.join(r['demoted']) or '-'} | "
+              f"{', '.join(r['hyp_top'])} |" for r in rows]
     args.out.write_text("\n".join(lines) + "\n")
     args.out.with_suffix(".json").write_text(json.dumps(rows, indent=1))
     print("\n".join(lines))

@@ -115,9 +115,31 @@ def score_episode(ep: Path, memory: str, updated: str, memory_source: Path | Non
                      "named": named.get(gid) if named else None, "old_place_hyp": old_hyp,
                      "either": bool(v or a or (named or {}).get(gid))})
     # a hypothesis near any change's old or new place is not false, even if another change "used" it
-    places = [np.asarray(n["obb"]["center"], float) for g in changed for n in (gt_mem.get(g), gt_new.get(g)) if n]
-    false = [h for h in hyps if h["kind"] in ("vanished", "appeared")
-             and not any(np.linalg.norm(h["c"] - p) <= radius for p in places)]
+    # (each place with the same radius as recall uses: the change's half size, at least `radius`)
+    def place(n):
+        return np.asarray(n["obb"]["center"], float), max(radius, 0.5 * max(n["obb"]["extent"]))
+
+    def at(h, places):
+        return any(np.linalg.norm(h["c"] - c) <= r for c, r in places)
+
+    places = [place(n) for g in changed for n in (gt_mem.get(g), gt_new.get(g)) if n]
+    false = [h for h in hyps if h["kind"] in ("vanished", "appeared") and not at(h, places)]
+    # A memory recording spans several world states: an object moved or taken away while it was being recorded can
+    # leave a stale copy in the memory map, which the new visit then rightly finds gone (or finds the object where the
+    # memory never saw it). Such hypotheses are not false; they are reported apart and do not count toward recall.
+    during = []
+    if memory_source:
+        src = json.loads((memory_source / "source.json").read_text())
+        mem_start = min(src["frames"])
+        d_events = [e for e in json.loads((ep / "events.json").read_text())["events"]
+                    if e["type"] != "light" and mem_start < e["frame"] < mem_end]
+        d_ids = {str(o) for e in d_events for o in e["objects"]}
+        d_places = []
+        for k in sorted(set(src["states"]) | {new_state}):
+            gk = gt_mem if k == mem_state else (gt_new if k == new_state else S.load_state(ep, k)[0])
+            d_places += [place(gk[g]) for g in d_ids if g in gk]
+        during = [h for h in false if at(h, d_places)]
+        false = [h for h in false if all(h is not d for d in during)]
     # M1 coverage: countable ground-truth objects the memory graph does not hold, with an anonymous object nearby
     unheld = [g for g, n in gt_mem.items() if n.get("kind") == "countable" and g not in held]
     covered = [g for g in unheld
@@ -127,6 +149,8 @@ def score_episode(ep: Path, memory: str, updated: str, memory_source: Path | Non
             "counts": {k: sum(h["kind"] == k for h in hyps) for k in ("anonymous", "vanished", "appeared")},
             "rows": rows, "false": [{"id": h["id"], "kind": h["kind"], "centroid": np.round(h["c"], 2).tolist(),
                                      "size_m": h["size_m"]} for h in false],
+            "during_memory": [{"id": h["id"], "kind": h["kind"], "centroid": np.round(h["c"], 2).tolist(),
+                               "size_m": h["size_m"]} for h in during],
             "m1_unheld_countable": len(unheld), "m1_covered": len(covered)}
 
 
@@ -158,9 +182,11 @@ def table(results: list[dict]) -> list[str]:
         labels[lab] = labels.get(lab, 0) + 1
     lines += ["", f"Vanish diagnosis, objects not in memory that left their place: {len(gone)}; an anonymous object at "
               f"the old place for {len(have)} (coverage); its decision: {labels or 'none'} (absent = caught)."]
+    n_during = sum(len(r.get("during_memory", [])) for r in results)
     lines += ["", f"False hypotheses (vanished / appeared near no change): {n_false} over {n_ep} episode(s) "
               f"({n_false / max(n_ep, 1):.1f} per episode); of {hyps_ch} change hypotheses, precision "
-              f"{pct(hyps_ch - n_false, hyps_ch)}.",
+              f"{pct(hyps_ch - n_false, hyps_ch)}. Of the rest, {n_during} sit at a change made while the memory "
+              f"was being recorded (a stale copy in the memory map; not false, not counted in recall).",
               f"M1 coverage: countable objects not in memory with an anonymous object nearby: "
               f"{pct(sum(r['m1_covered'] for r in results), sum(r['m1_unheld_countable'] for r in results))}."]
     return lines
@@ -211,6 +237,9 @@ def main() -> int:
               f"{'-' if r['named'] is None else ('yes' if r['named'] else 'no')} | "
               + (f"{r['old_place_hyp']['id']} {r['old_place_hyp']['label']} P {r['old_place_hyp']['P']} "
                  f"cov {r['old_place_hyp']['coverage']}" if r.get("old_place_hyp") else "-") + " |" for r in res["rows"]]
+    if res.get("during_memory"):
+        lines += ["", "At a change made during the memory recording: " + "; ".join(
+            f"{f['id']} ({f['kind']}, {f['size_m']} m) at {f['centroid']}" for f in res["during_memory"])]
     if res["false"]:
         lines += ["", "False hypotheses: " + "; ".join(f"{f['id']} ({f['kind']}, {f['size_m']} m) at {f['centroid']}"
                                                       for f in res["false"])]
