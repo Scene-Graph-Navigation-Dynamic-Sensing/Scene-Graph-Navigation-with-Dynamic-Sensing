@@ -94,6 +94,7 @@ def plan(
     searched: tuple[str, ...] = (),
     hypotheses: bool = False,
     compact_relevant: int | None = None,
+    hypothesis_kinds: tuple[str, ...] = ("appeared",),
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section -- only used to lazily load YOLOE's text model
@@ -108,7 +109,10 @@ def plan(
     are not accepted as the answer.
     hypotheses: also list the scene's recognition-free hypotheses
     (<scene>_hypotheses.json, task_planning/hypothesis_memory.py) as
-    navigable "unknown object" entries (prompt rule 8).
+    navigable "unknown object" entries (prompt rule 8), only hypothesis_kinds:
+    by default what appeared since the last visit. All anonymous objects
+    (~180 in an Infinigen living room) would make the room JSON ~14x longer;
+    they are for the search ranking (hypothesis_memory.rank_candidates).
     compact_relevant: send the compact prompt (hypothesis_memory.compact_prompt)
     with only this many objects, the best by YOLOE similarity to the command
     (all objects when the graph has no YOLOE embeddings), instead of the
@@ -123,7 +127,7 @@ def plan(
     hyp_nodes = {}
     if hypotheses:
         from task_planning import hypothesis_memory as HM
-        hyp_nodes = HM.as_nodes(HM.load_hypotheses(scene_graph_path))
+        hyp_nodes = HM.as_nodes(HM.load_hypotheses(scene_graph_path, kinds=hypothesis_kinds))
         room_json = HM.add_to_room_json(room_json, hyp_nodes, scene_graph.root.node_id)
         node_centroids = {**node_centroids, **{k: n["centroid"] for k, n in hyp_nodes.items()}}
     if searched:
@@ -159,7 +163,8 @@ def plan(
             from semantic_decoding.yoloe_embedder import YOLOEEmbedder
             sim = make_yoloe_similarity_tool(node_embeddings, lambda: YOLOEEmbedder.from_config(semantic_decoding_cfg))
             relevant = HM.relevant_ids(sim(list(node_embeddings), command)["scores"], k=compact_relevant)
-        room_text = HM.compact_prompt(room_json, relevant, HM.load_hypotheses(scene_graph_path) if hypotheses else [])
+        changes = HM.load_hypotheses(scene_graph_path, kinds=("vanished", "appeared")) if hypotheses else []
+        room_text = HM.compact_prompt(room_json, relevant, changes)
 
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan
