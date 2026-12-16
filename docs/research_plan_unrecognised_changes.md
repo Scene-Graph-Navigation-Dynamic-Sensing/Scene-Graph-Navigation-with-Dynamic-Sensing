@@ -1,0 +1,224 @@
+# Research plan: changes the detector never recognised
+
+**Working title:** *Recognition-free change hypotheses for language-driven object search in changing scenes*
+
+Status: v2, 2026-12-16. Replanned against `main` at `3647a9d` (PR #11 merged). Final evaluation: 2027-04-27.
+Related: `research_papers_2026/` (papers and notes), `research_papers_2026/PAPER_GOALS.md`.
+
+---
+
+## 0. What `main` gives us (3647a9d), and what changed from plan v1
+
+| Part | State on `main` | What it means for this plan |
+|---|---|---|
+| Front end | YOLOE-26x prompt-free (`yoloe_clean`): masks, names and 512-d embeddings in one pass. Naming and fusion use YOLOE's own embedding (`sim_threshold` 0.439). | **The Infinigen benchmark we used for E0 was built on 2026-12-02 with the old front end** (`bench_code` @ `59b8180`: Mask2Former panoptic, CLIP embeddings). The "20 of 26 changed objects not in memory" figure is a Mask2Former number. It must be measured again with YOLOE (Phase 0b). |
+| Planner tool (PR #11) | `get_yoloe_similarity` (`task_planning/yoloe_similarity_tool.py`): the command is embedded with YOLOE's text tower and compared with the stored node embeddings. The tool is **off** for graphs whose `embedding_space` is not `"yoloe"`. An id without an embedding gets `null`. | The semantic score in M6 reuses this tool. Hypothesis nodes can carry a YOLOE embedding, or `null` when they have none. The benchmark graphs (CLIP) must be rebuilt, or the tool is off for them. |
+| Live update (PR #9) | covis runs online (`covis_gate/online/engine.py`): per-keyframe voxel evidence on the GPU, belief, Chow decisions, relocalisation. | M2 and M3 are built into the online engine, not the batch path. |
+| New geometry | `covis_gate/online/novelty.py` already finds **new geometry without recognition**: points more than 5 cm from every memory voxel, seen in at least 3 keyframes, clustered with DBSCAN. | **M3 is half-built.** Today a region is used only to tell the detector where to look (`novel_trigger_*`). Additions happen only for *detections* that are "unexplained" (`decide.py`). A region the detector does not name is dropped. The change: keep it as an `appeared` hypothesis. |
+| Absence evidence | `evidence.py`: hit, through and occluded counts per memory **object**. Background voxels are used only as a certifier (P = 1). | M2 is still needed. An unrecognised object sits inside the background, so its removal is never tested. |
+| 3D tracker | `tracking_3d/` and `unified_sg/` are on `main` (IDF1 0.96), but **not wired into the mapping pipeline**. Only `relations/` imports its DINOv3 features. | M4 must not depend on the tracker merge. Promote hypotheses with `decide.py`'s association (0.3 shape + 0.7 cosine). Use the tracker later, if it is merged in time. |
+| Object search | `task_planning/object_search.py`: mark places searched, turn on the spot, verify, write back. `evaluation/dynamic/eval_object_search.py` checks this offline on Infinigen. | M6 extends the candidate list. E2 extends the offline check. |
+
+---
+
+## 1. The gap
+
+### 1.1 In the literature
+2026 work on keeping a scene graph useful in a changing scene follows two lines that don't meet.
+
+| Line | Examples | What it does | What it assumes |
+|---|---|---|---|
+| Object search with memory of moved objects | O-STaR (2611.39028), HSGNav (2611.10547), IGV-RRT (2603.21887), PSG-Nav (ICML 2026), CMAR-search (ICRA 2026), SSMG-Nav (ICRA 2026), Predictive STSG (RA-L 2026) | Belief over where an object is. An LLM or VLM ranks the places to search. | It learns that the world changed **only from recognised detections**: the target, or another named object seen in passing. |
+| Geometric change detection | Khronos (RSS 2024), "Objects Can Move" (ICCV 2023), DSG (2609.00619), OASIS-Map (2607.14899) | Finds changes from geometry, without needing to recognise the object. | Stops at keeping the map correct. **Never feeds a search planner or an LLM.** |
+
+**Gap:** a change the open-vocabulary detector does not recognise is invisible to every language-driven search method. Our own pipeline has the same blind spot. It finds the new geometry (`novelty.py`), then drops it when no detection explains it.
+
+### 1.2 In our own data
+- **Old front end (Mask2Former, 2026-12-02):** memory held 95 of 219 countable objects (43%); 20 of 26 changed objects were not in memory.
+- **Real video, Mask2Former:** the iron put on the desk was never added (`reports/update_detector_test_2026-11-27.md`). YOLOE did add it.
+- **Current front end:** not yet measured on Infinigen. On Replica, YOLOE finds 52 of 72 objects versus 50 of 72 for Mask2Former, so the gap shrinks a little. It does not close: 28% of Replica objects are still missed.
+
+### 1.3 Why our system is placed to do this
+- covis already has recognition-free evidence for both directions: through-counts for absence, and novelty regions for new geometry.
+- The work is in **keeping** that evidence when no detection explains it, **representing** it so an LLM and a search policy can use it, and **evaluating** it against search methods that use detections only.
+
+---
+
+## 2. Research questions and hypotheses
+
+| | Research question | Hypothesis (falsifiable) | Decision rule |
+|---|---|---|---|
+| RQ1a | How big is the unrecognised share with the current YOLOE front end? | **H1a:** at least 30% of changed objects are not in the YOLOE memory graph. | Under 15%: the gap is small in simulation. Re-weight towards the real robot (noisy depth, harder scenes) and the "weak detection" plan B (section 9). |
+| RQ1b | How much of that change can depth observe? | **H1b:** at least 50% of changed objects not in memory are geometrically observable. | Under 30%: no-go. Plan B. *Mask2Former benchmark: 76%, GO (section 11).* |
+| RQ2 | Can recognition-free evidence detect these changes reliably? | **H2:** recall of at least 50% on observable unrecognised changes, at most 1 false change per episode, and no drop in recall on recognised changes. | Precision under 0.5 or more than 3 false changes per episode: tighten filters before RQ3. |
+| RQ3 | Do anonymous hypotheses improve object search after changes? | **H3:** at least 20 points higher success for targets moved or added without being recognised, with path length on unchanged targets at most 1.3×. | Paired test (section 6.4). |
+| RQ4 | Can a prompt built around changes stay small? | **H4:** at most 50% of the tokens of the full Room JSON, accuracy within 3 points on the 98 grounding queries, and sublinear growth with graph size. | — |
+
+---
+
+## 3. Method (built on `main` 3647a9d)
+
+### M1. Clutter layer: anonymous objects in the memory
+- Voxels in no object node are split into **structure** (floor, walls, large support planes, which are already fitted) and **clutter** (the rest, resting on a support).
+- Each clutter cluster above a minimum size (start at 5 cm, in line with `min_added_voxels`) becomes `unknown_k`, with its size, support parent, best crop and a YOLOE embedding.
+- The embedding comes from the best low-confidence YOLOE detection overlapping the cluster; it is `null` if there is none. This is the field PR #11's tool reads.
+- Where: `object_fusion/postprocess.py` (after fusion), then `scene_graph/builder` for the support parent.
+
+### M2. Vanish evidence for anonymous objects
+- Add the `unknown_k` nodes to the object list that `evidence.gather` and `online/gpu_evidence.py` evaluate, and take them out of the background certifier groups.
+- The same log-odds, co-visibility gate and Chow rule apply. The cost grows linearly with the number of extra nodes, against about 5 ms per keyframe today.
+
+### M3. Keep unexplained novelty regions (appear evidence)
+- In `online/observe.py`, a novelty region that no detection explains after the detector window becomes an `appeared` hypothesis, instead of being dropped.
+- It records size, support, P (from the region's frame support), the keyframe that saw it best, and a YOLOE embedding of that crop if any low-confidence detection overlaps.
+- `min_added_voxels` and `min_support_share` stay as noise filters.
+
+### M4. Memory representation and promotion
+- **Named nodes** keep what they have, plus P and the time last seen.
+- **Hypothesis nodes:** `{id, kind: anonymous|appeared|vanished, size_m, on, P, embedding|null, guesses: [(name, score)], last_seen, crop}`.
+- **Promotion:** a later detection matched to a hypothesis by `decide.py`'s association (0.3 shape + 0.7 cosine, or shape only when the embedding is `null`) turns it into a named node.
+- **Saving:** through the existing change files (`save_scene_graph_changes`).
+- If the 3D tracker is merged, its relocation test replaces the association here.
+
+### M5. Change-centric compact prompt
+The LLM gets three parts:
+1. **Stable summary:** receptacles, each with a count of what it holds.
+2. **Relevant subgraph:** top-k nodes by `get_yoloe_similarity` scores, computed *before* the LLM call, not as a tool the LLM may call. Add their parents and side relations.
+3. **Change list since the last visit,** including hypotheses: "unknown ~12 cm object appeared on `shelf_1`".
+
+Serialise one line per entry. `prompts.py` gets a rule for hypothesis entries: a possible place for a missing target, never a confirmed match.
+
+### M6. Search policy that uses the hypotheses
+- **Candidates:**
+  - (a) named instances of the target class;
+  - (b) hypotheses that fit the target's size (an LLM size prior per class) and score well on `get_yoloe_similarity` (a `null` score counts as neutral, not zero);
+  - (c) the LLM's commonsense receptacles (rule 3).
+- **Score:** P × semantic match × size fit ÷ path cost.
+- **On arrival:** close-range **text-prompted** YOLOE with the target name (`yoloe_text_weights`, already in the config).
+  - found: the hypothesis is promoted;
+  - not found: it is marked "not the target". `object_search.mark_searched` already handles this for ids.
+
+---
+
+## 4. Data
+
+| Set | Use | Status |
+|---|---|---|
+| Infinigen dynamic episodes | Main benchmark | 7 rendered. **Rebuild the memory, covis and DoVSG outputs with `main` 3647a9d** (Phase 0b). Render at least 24 more with varied scenes and seeds (Phase 1); the 6 living-room episodes share one scene. |
+| Infinigen, perception oracle | Ground-truth instance masks in place of YOLOE, to separate perception error from method error | Masks exist |
+| Infinigen, noisy depth | Ground-truth depth plus ZED-like noise σ(z) ≈ σ₀ + k z², and Depth Anything V3 depth | Write the noise model |
+| Replica + Isaac Sim | Search loop (15 tasks) with scripted moves after mapping | Search loop exists |
+| Replica grounding set | H4: 98 queries, plus merged scenes for scaling | Exists |
+| Real: desk videos + Go2 / ZED 2i | About 10 scripted change trials | Desk videos exist |
+
+---
+
+## 5. Experiments (testing method)
+
+- **E0 — Observability (H1b).** Done once on the Mask2Former benchmark: 76%. Repeat on the YOLOE rebuild with the same script, `evaluation/dynamic/eval_change_observability.py`. Its "in memory" split comes from `score_infinigen_update.py`.
+- **E0b — Gap size (H1a).** From the rebuilt benchmark: the share of changed objects not in memory, and memory coverage of countable objects. Report YOLOE vs Mask2Former side by side; it is a front-end comparison too.
+- **E1 — Recognition-free change detection (H2).** Run covis online with and without M1–M3 on ground-truth depth, noisy depth and Depth Anything V3 depth. Match predicted changes to ground-truth changes within 0.3 m.
+- **E2 — Search after change (H3).**
+  - Offline: extend `eval_object_search.py` from "verify at the old and new place" to "rank candidate places, then verify".
+  - Online: the Isaac Sim search loop.
+- **E3 — Prompt size and grounding (H4).** Full Room JSON vs compact JSON vs pre-filtered subgraph vs change-centric prompt. Graphs grown by merging Replica rooms. Qwen2.5-7B and Gemini 2.5 Flash.
+- **E4 — Real robot.** About 10 trials on the Go2 with the ZED 2i.
+
+---
+
+## 6. Evaluation method
+
+### 6.1 Metrics
+
+| Experiment | Metrics |
+|---|---|
+| E0 / E0b | Share observable; share not in memory; memory coverage. Split by change type and size |
+| E1 | Change recall, precision and F1; false changes per episode; recall on recognised changes (must not drop); runtime per keyframe. Split by recognised vs unrecognised and by size |
+| E2 | Success rate (within 1 m and verified), path length, places visited, time to find. Split by target state: unchanged / moved-recognised / moved-unrecognised / added-unrecognised / removed |
+| E3 | Tokens, grounding accuracy, latency; accuracy-vs-size curve |
+| E4 | Success, time, interventions |
+
+### 6.2 Baselines
+- **B0 static:** memory never updated.
+- **B1 current `main`:** covis online, detection-based additions, current search with `get_yoloe_similarity`.
+- **B2 DoVSG update.**
+- **B3 detection-only belief search:** O-STaR / HSGNav-style, built on B1's planner. Beliefs are updated only from recognised target and incidental detections, and the LLM ranks places. This is the main comparison.
+- **B4 ours:** M1–M6.
+- **Oracle:** ground-truth changes given to the memory.
+
+### 6.3 Ablations
+- Without M2.
+- Without M3.
+- Hypotheses in the search but not in the prompt.
+- Without the size prior.
+- `null` embedding vs YOLOE weak embedding on hypotheses.
+- Minimum blob size: 3, 5 or 10 cm.
+
+### 6.4 Statistics
+- Success rates: McNemar's test on paired tasks.
+- Continuous metrics: Wilcoxon signed-rank over episodes.
+- Headline numbers: 95% bootstrap confidence intervals, with n stated.
+- Each configuration is run twice. Significance tests use the varied-scene episodes only.
+
+---
+
+## 7. Timeline
+
+| Phase | Dates | Work | Exit criterion |
+|---|---|---|---|
+| 0 | done 2026-12-16 | E0 on the Mask2Former benchmark | H1b: 76%, GO |
+| 0b | Dec 17 – Dec 23 | Rebuild the 7 episodes with `main` 3647a9d (memory, covis, DoVSG, score); fix `summarize_infinigen.py` for the current JSON; E0b and E0 again | H1a and H1b decided with YOLOE |
+| 1 | Dec 24 – Jan 10 | Render at least 24 more episodes with varied scenes; baselines B0–B2; noisy-depth variant | Baseline table |
+| 2 | Jan 11 – Feb 7 | M1, M2, M3 in the online engine; E1 | H2 decided |
+| 3 | Feb 8 – Mar 7 | M4, M5, M6; B3; E2 offline; E3 | H3 (offline) and H4 decided |
+| 4 | Mar 8 – Apr 4 | E2 in Isaac Sim; E4 on the real Go2; ablations | Final numbers |
+| 5 | Apr 5 – Apr 27 | Paper and final report | Final evaluation on Apr 27 |
+
+**Venue:** RA-L (rolling submission). IROS 2027's early-March deadline falls before Phase 4.
+
+### Suggested ownership
+- **Malshan (dynamic changes):** M1–M3, E1.
+- **Piumal (3D tracker):** M4 promotion; tracker merge, optional for this plan.
+- **Rivindu (search, Isaac Sim):** M6, E2, B3.
+- **Rashmika (relations, planner, Infinigen):** M5, E3, Phase 0b rebuild, episode generation, E0/E0b.
+
+---
+
+## 8. Risks and mitigations
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| YOLOE recognises most changes in simulation (H1a fails) | Small gain on Infinigen | Phase 0b measures it in week 1. Re-weight to noisy depth, the real robot and harder scenes (clutter, small objects); plan B |
+| Depth noise on the ZED 2i and Depth Anything V3 makes false blobs | False changes | Existing σ(z) residual model, persistence over frames, `min_added_voxels`, noisy-depth variant in E1 |
+| Occlusion read as removal | False vanish | The co-visibility gate and Chow rule apply to anonymous nodes too |
+| Clutter clusters break into pieces or merge | Wrong hypothesis count | Perception oracle first; minimum size; merge by support |
+| Extra nodes slow the online engine | Live mode falls behind | Measure in E1 (target: under 10 ms per keyframe added); cap the number of anonymous nodes per support |
+| Tracker not merged in time | Weaker promotion | M4 uses `decide.py` association, so it does not depend on the tracker |
+| B3 seen as a straw man | Weak claim | Base it on O-STaR's published description; release the code |
+| Shared GPU server time | Phase 0b and 1 slip | Run the rebuilds off-hours; one GPU per episode |
+
+---
+
+## 9. Plan B
+If H1a or H1b fails, keep every YOLOE detection below threshold as a hypothesis node (recall-oriented weak nodes). The M4–M6 representation, prompt and search apply unchanged; only the source of the hypotheses changes.
+
+## 10. What counts as a result
+- **Minimum:** H1a and H1b hold with YOLOE; H2 holds in simulation; H3 holds offline on 30 or more episodes against B1 and B3.
+- **Full:** the above, plus H3 in Isaac Sim, H4, and at least 10 real Go2 trials.
+
+---
+
+## 11. Results log
+
+### Phase 0, E0 observability on the Mask2Former benchmark (2026-12-16): H1b holds, GO
+Script: `evaluation/dynamic/eval_change_observability.py`. Output: `results/change_observability/report.md` (server: `~/SceneGraphNav/results/change_observability/`). Ground-truth depth, so an upper bound. **The memory graphs are from `bench_code` @ `59b8180` (Mask2Former, CLIP), not `main`.**
+
+| Group | n | Seen clearly before the change | Observable |
+|---|---:|---:|---:|
+| Not in memory | 25 | 23 (92%) | **19 (76%)** |
+| In memory | 8 | 8 (100%) | 6 (75%) |
+
+- 23 of 25 missed objects were in clear view in the memory video, so the loss is in naming and fusion.
+- Under 15 cm: 9 of 12 observable.
+- 5 of the 6 unobservable cases are in `house_s7003_ep000`, where the second camera pass never returned.
+- The 6 `living_room_s0` episodes share one scene (`side_table_54` appears 5 times). These cases are not independent.
