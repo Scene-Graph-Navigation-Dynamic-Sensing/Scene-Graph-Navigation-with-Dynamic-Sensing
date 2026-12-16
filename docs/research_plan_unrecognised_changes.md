@@ -13,7 +13,7 @@ Related: `research_papers_2026/` (papers and notes), `research_papers_2026/PAPER
 |---|---|---|
 | Front end | YOLOE-26x prompt-free (`yoloe_clean`): masks, names and 512-d embeddings in one pass. Naming and fusion use YOLOE's own embedding (`sim_threshold` 0.439). | **The Infinigen benchmark we used for E0 was built on 2026-12-02 with the old front end** (`bench_code` @ `59b8180`: Mask2Former panoptic, CLIP embeddings). The "20 of 26 changed objects not in memory" figure is a Mask2Former number. It must be measured again with YOLOE (Phase 0b). |
 | Planner tool (PR #11) | `get_yoloe_similarity` (`task_planning/yoloe_similarity_tool.py`): the command is embedded with YOLOE's text tower and compared with the stored node embeddings. The tool is **off** for graphs whose `embedding_space` is not `"yoloe"`. An id without an embedding gets `null`. | The semantic score in M6 reuses this tool. Hypothesis nodes can carry a YOLOE embedding, or `null` when they have none. The benchmark graphs (CLIP) must be rebuilt, or the tool is off for them. |
-| Live update (PR #9) | covis runs online (`covis_gate/online/engine.py`): per-keyframe voxel evidence on the GPU, belief, Chow decisions, relocalisation. | M2 and M3 are built into the online engine, not the batch path. |
+| Live update (PR #9) | covis runs online (`covis_gate/online/engine.py`): per-keyframe voxel evidence on the GPU, belief, Chow decisions, relocalisation. | **Changed in Phase 1:** M1 to M3 are built first in the batch path (`run_covis_update.py`), because the Infinigen benchmark runs that path. Moving them into the online engine is Phase 2 (see §12). |
 | New geometry | `covis_gate/online/novelty.py` already finds **new geometry without recognition**: points more than 5 cm from every memory voxel, seen in at least 3 keyframes, clustered with DBSCAN. | **M3 is half-built.** Today a region is used only to tell the detector where to look (`novel_trigger_*`). Additions happen only for *detections* that are "unexplained" (`decide.py`). A region the detector does not name is dropped. The change: keep it as an `appeared` hypothesis. |
 | Absence evidence | `evidence.py`: hit, through and occluded counts per memory **object**. Background voxels are used only as a certifier (P = 1). | M2 is still needed. An unrecognised object sits inside the background, so its removal is never tested. |
 | 3D tracker | `tracking_3d/` and `unified_sg/` are on `main` (IDF1 0.96), but **not wired into the mapping pipeline**. Only `relations/` imports its DINOv3 features. | M4 must not depend on the tracker merge. Promote hypotheses with `decide.py`'s association (0.3 shape + 0.7 cosine). Use the tracker later, if it is merged in time. |
@@ -208,6 +208,21 @@ If H1a or H1b fails, keep every YOLOE detection below threshold as a hypothesis 
 
 ---
 
+## 12. Implementation status (branch `feat/unrecognised-changes`)
+
+| Part | Where | State |
+|---|---|---|
+| M1 anonymous objects | `dynamic_updates/covis_gate/hypotheses.py` `clutter_clusters()` | Background voxels on a 2 cm grid. Floor band, ceiling, and walls (vertical RANSAC planes that are at least 0.6 m² covered, 1.2 m tall and 20% filled) are removed. Groups are linked at 4 cm. A group over 1.6 m loses its biggest plane, one at a time (shelf boards, table tops), and is grouped again. Thin pieces flat on a wall are dropped. Support is the named object just below. |
+| M2 vanish evidence | `run_covis_update.py` step 4b | The anonymous objects run through the same `evidence.gather` → `beliefs` → `chow_labels` as named ones, with the rest of the background as certifier, prior P 0.5. Absent → `vanished`. |
+| M3 appeared | `run_covis_update.py` step 6b, `hypotheses.unexplained_regions()` | `targeted.novel_regions` runs again with denser settings (60k points per frame, every 2nd evidence frame, 25 cells). A region that the new video's detections explain for less than 30% of its points within 5 cm becomes `appeared`. |
+| Output | `outputs/scene_graphs/<scene>_hypotheses.json` | Turned on with `--set hypotheses=true`, off by default. The graph itself is unchanged. |
+| M4 memory, M5 prompt, M6 ranking | `task_planning/hypothesis_memory.py`, `planner.plan(hypotheses=, compact_relevant=)`, prompt rule 8 | Only `appeared` hypotheses become planner nodes. All anonymous ones would make the room JSON ~14x longer, so they stay for the ranking. Ranking score = P x semantic x size fit x receptacle bonus x kind weight (appeared 1, anonymous 0.25). An appeared region's size is a lower bound. |
+| Evaluation | `evaluation/dynamic/score_hypotheses.py` (E1), `run_hypotheses_benchmark.sh`, `eval_search_ranking.py` (E2 offline, no LLM), `eval_prompt_size.py` (H4 size), `probe_clutter_layer.py` (M1 coverage, CPU) | Unit tests: `tests/unit/test_covis_hypotheses.py`, `tests/unit/test_hypothesis_memory.py`. |
+
+Not done yet: M2/M3 in the online engine; YOLOE embeddings for appeared regions, taken from the best frame's crop; close-range verification (M6, step 2); grounding accuracy with the LLM (H4, accuracy half); search in Isaac Sim (E3). DoVSG (`update_scene_graph.py`) fails on main with a YOLOE-space config ("needs a detector that returns YOLOE embeddings"), so baseline B1 has no numbers on the YOLOE benchmark yet.
+
+---
+
 ## 11. Results log
 
 ### Phase 0, E0 observability on the Mask2Former benchmark (2026-12-16): H1b holds, GO
@@ -222,3 +237,48 @@ Script: `evaluation/dynamic/eval_change_observability.py`. Output: `results/chan
 - Under 15 cm: 9 of 12 observable.
 - 5 of the 6 unobservable cases are in `house_s7003_ep000`, where the second camera pass never returned.
 - The 6 `living_room_s0` episodes share one scene (`side_table_54` appears 5 times). These cases are not independent.
+
+### Phase 0b, benchmark rebuilt on `main` 3647a9d with YOLOE (2026-12-16)
+Server: `/mnt/ravindu/rvk_HDD/Ravindu/infinigen_benchmark_main3647/` (7 episodes, ground-truth depth and poses). DoVSG failed on every episode (see §12), so only covis was scored.
+
+- **H1a holds:** 16 of the 33 changed objects (48%) are not in the YOLOE memory. The threshold is at least 30%. With Mask2Former it was 25 of 33.
+- **H1b holds:** 11 of those 16 (69%) are observable (E0, `change_observability/report.md`). But the new place is seen after the change for only 5 of 16 (31%).
+
+### Phase 1, E1 change hypotheses on 7 episodes (2026-12-16): H2 not met yet
+`covishyp_summary.md`, default settings.
+
+| Changed objects | n | Hypotheses caught | Named covis right | Named or hypotheses |
+|---|---:|---:|---:|---:|
+| Not in memory | 16 | 1 (6%) | 0 | 1 (6%) |
+| In memory | 16 | 4 (25%) | 6 (38%) | 10 (62%) |
+| All | 32 | 5 (16%) | 6 (19%) | 11 (34%) |
+
+- **False changes:** 29 over 7 episodes (4.1 per episode); precision 6 of 35. **25 of the 29 come from `house_s7003_ep000`**, a multi-room house: 24 appeared regions, 0.3 to 1.0 m in size, mostly where the memory pass never looked. The living-room episodes have 0 to 2 false changes each (4 in total over 6).
+- **Recall on unnamed objects is 1 of 16.** 12 of the 16 are under 15 cm. Their new place is rarely seen, and the 25-cell (2 cm) appeared threshold is a whole small object.
+- **Where the hypotheses help today:** objects the graph holds whose move the named path got wrong (removed and not re-found). They lift the in-memory row from 38% to 62%.
+- **M1 coverage:** 310 of 607 countable objects the memory does not hold (51%) have an anonymous object nearby.
+
+Next fixes:
+1. Count new geometry only in space the memory had observed: drop regions in voxels the memory never saw free or occupied. This targets the house false changes.
+2. Lower the appeared threshold for regions on a support surface, and check E0's "new place seen" cases one by one.
+3. Find out why vanish catches 1 of 16 not-in-memory removals: is it coverage or belief?
+
+### Phase 1, E2 offline search ranking (2026-12-16)
+28 moved or added targets; no LLM, no similarity. `search_ranking.md`.
+
+| Ranking | Found within 3 | Found within 10 |
+|---|---:|---:|
+| Named objects only | 3 (11%) | 5 (18%) |
+| + hypotheses | 7 (25%) | 8 (29%) |
+
+H3's direction holds offline: +14 points within 3. This is not the full H3 test (that needs Isaac Sim and the planner).
+
+### Phase 1, H4 prompt size (episode 1)
+| Prompt | Tokens |
+|---|---:|
+| Room JSON | 622 |
+| + all anonymous nodes | 8645 |
+| + appeared nodes only (planner default) | 729 |
+| Compact, 10 relevant + changes | 181 |
+
+The accuracy half of H4 still needs LLM runs.
