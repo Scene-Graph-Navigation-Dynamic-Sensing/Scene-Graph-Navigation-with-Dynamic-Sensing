@@ -214,10 +214,11 @@ If H1a or H1b fails, keep every YOLOE detection below threshold as a hypothesis 
 |---|---|---|
 | M1 anonymous objects | `dynamic_updates/covis_gate/hypotheses.py` `clutter_clusters()` | Background voxels on a 2 cm grid. Floor band, ceiling, and walls (vertical RANSAC planes that are at least 0.6 m² covered, 1.2 m tall and 20% filled) are removed. Groups are linked at 4 cm. A group over 1.6 m loses its biggest plane, one at a time (shelf boards, table tops), and is grouped again. Thin pieces flat on a wall are dropped. Support is the named object just below. |
 | M2 vanish evidence | `run_covis_update.py` step 4b | The anonymous objects run through the same `evidence.gather` → `beliefs` → `chow_labels` as named ones, with the rest of the background as certifier, prior P 0.5. Absent → `vanished`. |
+| Vanished regions | `hypotheses.vanished_regions()` | Background voxels inside anonymous objects that the new visit saw through, in at least `hyp_vanish_min_frames` frames (3; v6 uses 4) and at least 70% of their hit + through frames. Grouped at 4 cm, at least 8 cells. Needs a tolerance that suits the depth (results log, 2026-12-17). |
 | M3 appeared | `run_covis_update.py` step 6b, `hypotheses.unexplained_regions()` | `targeted.novel_regions` runs again with denser settings (60k points per frame, every 2nd evidence frame, 25 cells). A region that the new video's detections explain for less than 30% of its points within 5 cm becomes `appeared`. |
 | Output | `outputs/scene_graphs/<scene>_hypotheses.json` | Turned on with `--set hypotheses=true`, off by default. The graph itself is unchanged. |
-| M4 memory, M5 prompt, M6 ranking | `task_planning/hypothesis_memory.py`, `planner.plan(hypotheses=, compact_relevant=)`, prompt rule 8 | Only `appeared` hypotheses become planner nodes. All anonymous ones would make the room JSON ~14x longer, so they stay for the ranking. Ranking score = P x semantic x size fit x receptacle bonus x kind weight (appeared 1, anonymous 0.25). An appeared region's size is a lower bound. |
-| Evaluation | `evaluation/dynamic/score_hypotheses.py` (E1), `run_hypotheses_benchmark.sh`, `eval_search_ranking.py` (E2 offline, no LLM), `eval_prompt_size.py` (H4 size), `probe_clutter_layer.py` (M1 coverage, CPU) | Unit tests: `tests/unit/test_covis_hypotheses.py`, `tests/unit/test_hypothesis_memory.py`. |
+| M4 memory, M5 prompt, M6 ranking | `task_planning/hypothesis_memory.py`, `planner.plan(hypotheses=, compact_relevant=)`, prompt rule 8 | Only `appeared` hypotheses become planner nodes. All anonymous ones would make the room JSON ~14x longer, so they stay for the ranking. Ranking score = P x semantic x size fit x receptacle bonus x kind weight (appeared 1, anonymous 0.25). An appeared region's size is a lower bound. A named candidate at a vanished place that covis did not see this visit is searched last (`vanished=`, `fresh=`). |
+| Evaluation | `evaluation/dynamic/score_hypotheses.py` (E1; changes made during the memory recording reported apart), `diagnose_false_hypotheses.py`, `diagnose_missed_vanish.py`, `measure_depth_noise.py` (depth error budget), `run_hypotheses_benchmark.sh`, `eval_search_ranking.py` (E2 offline, no LLM), `eval_prompt_size.py` (H4 size), `probe_clutter_layer.py` (M1 coverage, CPU) | Unit tests: `tests/unit/test_covis_hypotheses.py`, `tests/unit/test_hypothesis_memory.py`. |
 
 Not done yet: M2/M3 in the online engine; YOLOE embeddings for appeared regions, taken from the best frame's crop; close-range verification (M6, step 2); grounding accuracy with the LLM (H4, accuracy half); search in Isaac Sim (E3). DoVSG (`update_scene_graph.py`) fails on main with a YOLOE-space config ("needs a detector that returns YOLOE embeddings"), so baseline B1 has no numbers on the YOLOE benchmark yet.
 
@@ -319,3 +320,59 @@ Under 15 cm, v5 catches 8 of 12 (v2: 0 of 12).
   - False changes are 5.1 per episode against a target of at most 1. 16 come from the house episode, and episodes 2 and 4 have 7 and 8.
   - These numbers use ground-truth depth. The ZED 2i's error decides the real tolerance (E0 depth-noise study, Phase 2).
 - The "named covis" column is still the plain run at the default tolerance. The named path at the tight tolerance has not been scored yet.
+
+### Phase 1, false changes, depth error and vanished places in the search (2026-12-17)
+**Scorer correction: most "false" changes were real.** Each memory recording spans several world states: the house memory covers frames 0–802 (states 0–7), and each living-room memory frames 0–448. A table pushed or taken away *during* the memory recording leaves a stale copy in the memory map, and the new visit rightly sees through it. The scorer compared only against the memory's last state, so it called these false. `score_hypotheses.py` now reports them separately: they are not false and they do not count toward recall. `diagnose_false_hypotheses.py` lists what each false change sits on.
+
+| Run | Unnamed caught | All 32 caught | False per episode (house; living rooms) | At a change during the memory recording |
+|---|---:|---:|---:|---:|
+| v2, re-scored | 1/16 | 11/32 | 0.4 | 7 |
+| v4, re-scored | 2/16 | 14/32 | 9.7 | 20 |
+| v5, re-scored | 10/16 | 22/32 | 1.6 (6; 0.8) | 25 |
+| **v6** = v5 + `hyp_vanish_min_frames=4` | **10/16** | 21/32 | **1.1 (5; 0.5)** | 19 |
+
+- **v6:** every true vanished catch in v5 had at least 4 see-through frames, and 3 of the 9 false vanished regions had exactly 3. Raising the minimum to 4 frames removes those and keeps every unnamed catch, but loses one in-memory catch. **This threshold was chosen on these same 7 episodes, so v6 is tuned on the test set.** It needs confirming on episodes not used for tuning.
+- **What the 8 left in v6 sit on:**
+  - 2 are 0.3–0.6 m from the house table that was pushed during the memory recording, so they are probably more of its stale copy.
+  - 2 are at a house doorway, and 2 sit high on walls (1.6–1.9 m) with nothing near: probably windows or doors.
+  - 2 are at lamps whose light was switched on or off (desk lamp 32; lamp 30). The renderer may change depth when a light is toggled.
+- **H2 status (ground-truth depth):**
+  - Recall: 10 of 16 (62%), target at least 50%. Met.
+  - False changes: 1.1 per episode, target at most 1. Just over overall; met in the six living rooms (0.5).
+
+**Depth error budget** (`measure_depth_noise.py`, on `go2_room_0_20261202`):
+- That recording turned out to be simulated. It is a rendered Replica-style room with ZED topic names; the intrinsics are exactly 448 / 640 / 360 and the depth is perfect. So **the real ZED 2i's error is still unmeasured**; that needs a real recording of a static scene.
+- It does separate the pipeline's error sources: Depth Anything 3 (DA3) on the RGB, and DROID-SLAM poses. The Go2 runs used ZED depth (`go2_room_0_20261202`) and DA3 (`_slam`), although `capture.json` names DA3 for both.
+- σ below is the core spread (1.4826 MAD) of the static two-view residual. The two views are at least 15 frames apart and moved at least 0.2 m or 10°.
+
+| Depth + poses | 2σ at 1 m | 2 m | 3 m | Through rate at 0.75–1.25 m, default σ |
+|---|---:|---:|---:|---:|
+| Perfect depth + perfect poses | ~1 cm | ~1 cm | ~1 cm | 0.5% |
+| Perfect depth + DROID-SLAM | 7 cm | 13 cm | 18 cm | 2.2% |
+| DA3 + perfect poses | 22 cm | 44 cm | 65 cm | 9.7% |
+| DA3 + DROID-SLAM (the configured pipeline) | 29 cm | 58 cm | 86 cm | 9.9% |
+| covis default σ | 15 cm | 33 cm | 55 cm | — |
+
+DA3 against ZED depth in the same frame, after one scale per frame: 68% of pixels are within 6–12% relative error, and the median bias swings from +6% (under 0.75 m) to −13% (around 2 m).
+
+**Recall against tolerance** (v6 settings; ground-truth depth, so the false rates are optimistic):
+
+| Run | σ | 2σ at 2 m | Unnamed caught | Under 15 cm | All 32 caught | False per episode |
+|---|---|---:|---:|---:|---:|---:|
+| v6 | 0.01 z + 0.002 z² | 7 cm | 10/16 | 8/12 | 21/32 | 1.1 |
+| v7 | 0.03 z (perfect depth + SLAM poses) | 13 cm | 6/16 | 4/12 | 17/32 | 1.4 |
+| v8 | 0.107 z (DA3 level) | 44 cm | 1/16 | 0/12 | 11/32 | 7.4* |
+
+\*v8 has more false changes than v7, which a wider tolerance should not cause. They are mostly house vanished regions with 4–9 frames of see-through evidence. The cause is not yet known; one guess is that the covis pose refinement also uses σ.
+
+**Conclusions:**
+- **With DA3 depth, covis cannot see small things leave**, named or unnamed: DA3's error is larger than covis's default tolerance.
+- The recognition-free result needs metric stereo depth (the ZED's own) and good poses.
+- Pose error alone, at SLAM quality, already halves recall of small objects.
+- The robot pipeline should feed covis ZED depth. Measuring the real ZED 2i's error on a static scene, at a few distances, is now the deciding experiment.
+
+**Vanished places in the search** (`rank_candidates(vanished=, fresh=)`):
+- A named candidate within max(0.3 m, half the region's size) of a vanished place has its score multiplied by that place's P, so it is searched last.
+- First version: E2 within 3 fell from 7 to 4 of 28. The demoted lamp was the target itself: pushed 0.3 m, and covis had already moved it to where it saw it.
+- With objects that covis saw this visit exempted (present or moved, from `<scene>_dynamism.json`), E2 is unchanged at 7/28 (v5 and v6). No candidate is demoted, because the stale named candidates that remain (a vase, a laptop) were never re-observed.
+- So it is neutral on this benchmark. It only matters when a vanished place lies under a stale named object that covis did not already handle.
