@@ -178,6 +178,8 @@ def main() -> int:
         if f.stem.endswith("_search"):
             continue
         bench = json.loads(f.read_text())
+        if not isinstance(bench, dict) or "methods" not in bench:   # other reports in the folder (hypotheses, E2)
+            continue
         ep = args.episodes / bench["episode"]
         if not (ep / "events.json").exists():
             print(f"skip {f.name}: no episode at {ep}", file=sys.stderr)
