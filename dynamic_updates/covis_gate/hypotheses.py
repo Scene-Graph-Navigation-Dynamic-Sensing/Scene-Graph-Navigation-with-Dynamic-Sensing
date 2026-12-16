@@ -51,6 +51,12 @@ DEFAULTS = {
     "hyp_seen_free_share": 0.5,      # an appeared region needs at least this share of its points seen THROUGH by
     "hyp_seen_free_slack_m": 0.10,   # some memory frame (memory depth beyond the point by this): it was empty then,
     "hyp_seen_free_stride": 2,       # not just never looked at (every n-th memory frame is checked)
+    "hyp_vanish_regions": True,      # vanished REGIONS: background voxels the new visit saw through, grouped
+    "hyp_vanish_min_frames": 3,      # a voxel seen through in at least this many frames ...
+    "hyp_vanish_through_share": 0.7, # ... and through in at least this share of its hit + through frames
+    "hyp_vanish_min_cells": 8,       # a region has at least this many 2 cm cells (a cup's visible side is ~20)
+    "hyp_vanish_link_m": 0.04,
+    "hyp_vanish_within_anonymous": True,  # only inside anonymous objects (structure already removed there)
     "hyp_explain_distance_m": 0.05,  # a new-geometry point this close to a new-video object is explained by it
     "hyp_explained_share": 0.3,      # a region with at least this share explained is not a hypothesis
     "hyp_support_gap_m": 0.08,       # support: what lies at most this far below the object's bottom
@@ -309,6 +315,45 @@ def seen_free_share(points: list[np.ndarray], frames, K: np.ndarray, slack: floa
     for p in points:
         out.append(float(seen[a:a + len(p)].mean()) if len(p) else 0.0)
         a += len(p)
+    return out
+
+
+def vanished_regions(pts: np.ndarray, owner: np.ndarray, totals: np.ndarray, reliable: np.ndarray, cfg: dict,
+                     background_code: int = -1, taken: np.ndarray | None = None,
+                     within: np.ndarray | None = None) -> list[dict]:
+    """Memory geometry no named object owns that the new visit saw THROUGH: the voxel-scale mirror of appeared
+    regions. A group (anonymous object) can stay "present" while a cup on it is gone; its voxels cannot.
+
+    totals: (N, 3) per-voxel frame counts [hit, through, occluded] (evidence.gather "voxel_totals").
+    taken: optional (N,) bool, voxels already explained (an anonymous object decided absent): left out.
+    within: optional (N,) bool, the only voxels allowed: the anonymous objects' voxels, so floor, walls and windows
+    (seen past at grazing angles and through glass: most of the false regions on Infinigen) are already out.
+    Returns [{"rows", "centroid", "extent", "bottom_z", "through_frames", "through_share"}], largest first."""
+    hit, thr = totals[:, 0].astype(float), totals[:, 1].astype(float)
+    share = np.divide(thr, hit + thr, out=np.zeros_like(thr), where=(hit + thr) > 0)
+    cand = (owner == background_code) & reliable & (thr >= cfg["hyp_vanish_min_frames"]) \
+        & (share >= cfg["hyp_vanish_through_share"])
+    if taken is not None:
+        cand &= ~taken
+    if within is not None:
+        cand &= within
+    rows = np.where(cand)[0]
+    if len(rows) == 0:
+        return []
+    grid = cfg["hyp_grid_m"]
+    cells, inv = _cells(pts[rows], grid)
+    lab = _components(cells, max(1, int(round(cfg["hyp_vanish_link_m"] / grid))))
+    out = []
+    for k in np.unique(lab):
+        mine = np.where(lab == k)[0]
+        if len(mine) < cfg["hyp_vanish_min_cells"]:
+            continue
+        r = rows[np.isin(inv, mine)]
+        p = pts[r]
+        out.append({"rows": r, "centroid": p.mean(0), "extent": p.max(0) - p.min(0) + grid,
+                    "bottom_z": float(p[:, 2].min()), "through_frames": float(np.median(thr[r])),
+                    "through_share": float(share[r].mean()), "cells": int(len(mine))})
+    out.sort(key=lambda h: -len(h["rows"]))
     return out
 
 

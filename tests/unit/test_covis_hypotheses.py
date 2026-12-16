@@ -141,3 +141,31 @@ def test_unexplained_regions_keep_their_points():
     a = box((1, 1, 0.8), (1.1, 1.1, 0.9))
     out = H.unexplained_regions([a], [{"voxels": len(a), "frames_seeing": 5}], [], cfg())
     assert out[0]["points"] is a
+
+
+def test_vanished_regions_find_a_small_thing_gone_from_a_present_group():
+    shelf = box((0, 0, 0.5), (1.0, 0.3, 0.52), res=0.01, shell=False)
+    cup = box((0.4, 0.1, 0.53), (0.48, 0.18, 0.63), res=0.01)
+    pts = np.concatenate([shelf, cup])
+    owner = np.full(len(pts), -1)
+    totals = np.zeros((len(pts), 3), int)
+    totals[: len(shelf), 0] = 10                  # the shelf is still there: hit every frame
+    totals[len(shelf):, 1] = 6                    # the cup's voxels: seen through in 6 frames
+    totals[len(shelf):, 0] = 1
+    out = H.vanished_regions(pts, owner, totals, np.ones(len(pts), bool), cfg())
+    assert len(out) == 1 and np.linalg.norm(out[0]["centroid"] - cup.mean(0)) < 0.02
+    # too few frames, or voxels already explained by an absent anonymous object: nothing
+    t2 = totals.copy(); t2[len(shelf):, 1] = 2
+    assert H.vanished_regions(pts, owner, t2, np.ones(len(pts), bool), cfg()) == []
+    taken = np.zeros(len(pts), bool); taken[len(shelf):] = True
+    assert H.vanished_regions(pts, owner, totals, np.ones(len(pts), bool), cfg(), taken=taken) == []
+    # named voxels are not background: never a vanished region
+    assert H.vanished_regions(pts, np.zeros(len(pts), int), totals, np.ones(len(pts), bool), cfg()) == []
+
+
+def test_vanished_regions_only_within_allowed_voxels():
+    pts = box((0.4, 0.1, 0.53), (0.48, 0.18, 0.63), res=0.01)
+    totals = np.zeros((len(pts), 3), int); totals[:, 1] = 6
+    ok = np.ones(len(pts), bool)
+    assert len(H.vanished_regions(pts, np.full(len(pts), -1), totals, ok, cfg(), within=ok)) == 1
+    assert H.vanished_regions(pts, np.full(len(pts), -1), totals, ok, cfg(), within=~ok) == []

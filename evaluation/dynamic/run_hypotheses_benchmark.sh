@@ -17,7 +17,7 @@ for E in "$@"; do
   [ -f "outputs/scene_graphs/${n}_covis.pkl" ] || { echo "[$ep] no covis run yet, skipped"; continue; }
   if [ -f "outputs/scene_graphs/${n}_covis_observation.pkl" ]; then      # reuse the plain run's detections
     ln -sfn "$(readlink -f data/processed/${n}_covis_observation)" "data/processed/${n}_${TAG}_observation"
-    cp -f "outputs/scene_graphs/${n}_covis_observation.pkl" "outputs/scene_graphs/${n}_${TAG}_observation.pkl"
+    ln -sf "${n}_covis_observation.pkl" "outputs/scene_graphs/${n}_${TAG}_observation.pkl"   # a link, not a copy
     mkdir -p "outputs/covis_gate/${n}_${TAG}/5_observation"
   fi
   [ -f "outputs/scene_graphs/${n}_${TAG}_hypotheses.json" ] && [ -z "${FORCE:-}" ] || \

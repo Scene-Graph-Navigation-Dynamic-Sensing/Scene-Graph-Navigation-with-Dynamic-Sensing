@@ -466,9 +466,24 @@ def main():
                 h.update({"P": float(bel_a["P"][k]), "coverage": float(cov_a[k]), "label": labels_a[k],
                           "frames_with_evidence": int(bel_a["frames_informative"][k]),
                           "support": H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)})
+        if ccfg["hyp_vanish_regions"]:     # voxel scale: what a still-"present" anonymous group lost
+            taken, within = np.zeros(len(mem_pts), bool), np.zeros(len(mem_pts), bool)
+            for h in anon:
+                within[h["rows"]] = True
+                if h.get("label") == "absent":
+                    taken[h["rows"]] = True
+            obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
+            vr = H.vanished_regions(mem_pts, owner, counts["voxel_totals"], reliable, ccfg, BACKGROUND, taken,
+                                    within if ccfg["hyp_vanish_within_anonymous"] else None)
+            for k, h in enumerate(vr):
+                h.update({"id": f"vanished_region_{k}", "label": "absent",
+                          "P": float(1.0 - h["through_share"]), "coverage": None,
+                          "support": H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)})
+            hyp["vanished_regions"] = vr
         hyp["time_s"]["anonymous"] = round(time.time() - t, 1)
         logger.info(f"[4b hypotheses] {len(anon)} anonymous objects; vanished: "
-                    f"{[h['id'] for h in anon if h.get('label') == 'absent'] or 'none'}")
+                    f"{[h['id'] for h in anon if h.get('label') == 'absent'] or 'none'}; "
+                    f"{len(hyp.get('vanished_regions', []))} vanished regions (voxels seen through)")
 
     # ── 5. the new video's objects ──
     t = time.time()
@@ -696,6 +711,10 @@ def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
         rows.append(H.to_json(h, kind, P=h.get("P"), label=h.get("label"), coverage=h.get("coverage"),
                               support=h.get("support"), voxels=int(len(h["rows"])),
                               frames_with_evidence=h.get("frames_with_evidence")))
+    for h in hyp.get("vanished_regions", []):
+        rows.append(H.to_json(h, "vanished", P=h["P"], label="absent", support=h["support"], voxels=int(len(h["rows"])),
+                              through_frames=h["through_frames"], through_share=round(h["through_share"], 3),
+                              source="voxels"))
     for h in hyp["appeared"]:
         rows.append(H.to_json(h, "appeared", P=h.get("P"), support=h.get("support"), voxels=h["voxels"],
                               frames_seeing=h["frames_seeing"], explained_share=h["explained_share"],
