@@ -8,7 +8,9 @@ For every ground-truth change after the memory visit (as score_infinigen_update.
   appear caught   an "appeared" hypothesis within R of its new centre (moves, carries, adds)
   caught          either (a remove can only be caught by a vanish, an add only by an appear)
 
-R = max(--radius, half the object's largest extent). Each change is split by whether the memory graph holds the
+R = max(--radius, half the object's largest extent). With --named_score (score_infinigen_update.py's JSON of
+the same episode) each change is also marked "named": the plain covis update got it right (a remove removed, a move
+moved or re-added at the new place), and "either": named or a hypothesis caught it (H2 of the plan). Each change is split by whether the memory graph holds the
 object (matched as score_infinigen_update.py does). A vanished / appeared hypothesis near no change is false.
 M1 coverage: of the countable ground-truth objects the memory graph does NOT hold, how many have an anonymous
 object (any kind) within R: the share of unnamed things the clutter layer keeps at all.
@@ -54,8 +56,25 @@ def near(hyps: list[dict], kinds: tuple, point, radius: float) -> list[dict]:
     return [h for h in hyps if h["kind"] in kinds and np.linalg.norm(h["c"] - point) <= radius]
 
 
+NAMED_OK = {"remove": ("right",), "group remove": ("right",), "move": ("right", "id lost"),
+            "carry": ("right", "id lost")}
+
+
+def named_outcomes(score_json: Path | None, method: str | None) -> dict:
+    """gt id -> did the named (plain covis) update get this change right; {} without a score file."""
+    if score_json is None or not score_json.exists():
+        return {}
+    d = json.loads(score_json.read_text())["methods"]
+    rows = d.get(method) or next(iter(d.values()))
+    out = {}
+    for r in rows["rows"]:
+        ok = r["outcome"] in NAMED_OK.get(r["change"], ())
+        out[str(r["gt"])] = out.get(str(r["gt"]), False) or ok
+    return out
+
+
 def score_episode(ep: Path, memory: str, updated: str, memory_source: Path | None, radius: float,
-                  min_share: float) -> dict:
+                  min_share: float, named: dict | None = None) -> dict:
     timeline = json.loads((ep / "scene_graphs" / "timeline.json").read_text())
     mem_state = (max(json.loads((memory_source / "source.json").read_text())["states"]) if memory_source else 0)
     new_state = timeline["states"][-1]["state"]
@@ -89,7 +108,9 @@ def score_episode(ep: Path, memory: str, updated: str, memory_source: Path | Non
         used.update(id(h) for h in v + a)
         rows.append({"gt": gid, "class": (old or new or {}).get("class", "?"), "change": typ, "in_memory": gid in held,
                      "size_m": round(float(size), 3), "vanish_caught": bool(v), "appear_caught": bool(a),
-                     "caught": bool(v or a), "by": [h["id"] for h in v + a]})
+                     "caught": bool(v or a), "by": [h["id"] for h in v + a],
+                     "named": named.get(gid) if named else None,
+                     "either": bool(v or a or (named or {}).get(gid))})
     # a hypothesis near any change's old or new place is not false, even if another change "used" it
     places = [np.asarray(n["obb"]["center"], float) for g in changed for n in (gt_mem.get(g), gt_new.get(g)) if n]
     false = [h for h in hyps if h["kind"] in ("vanished", "appeared")
@@ -112,12 +133,17 @@ def pct(a: int, b: int) -> str:
 
 def table(results: list[dict]) -> list[str]:
     rows = [r for res in results for r in res["rows"]]
-    lines = ["| changed objects | n | vanish caught | appear caught | caught |", "|---|---:|---:|---:|---:|"]
+    has_named = any(r.get("named") is not None for r in rows)
+    extra = " named covis right | named or hypotheses |" if has_named else ""
+    lines = ["| changed objects | n | vanish caught | appear caught | hypotheses caught |" + extra,
+             "|---|---:|---:|---:|---:|" + ("---:|---:|" if has_named else "")]
     for name, grp in (("not in memory", [r for r in rows if not r["in_memory"]]),
                       ("in memory", [r for r in rows if r["in_memory"]]), ("all", rows)):
         n = len(grp)
         lines.append(f"| {name} | {n} | {pct(sum(r['vanish_caught'] for r in grp), n)} | "
-                     f"{pct(sum(r['appear_caught'] for r in grp), n)} | {pct(sum(r['caught'] for r in grp), n)} |")
+                     f"{pct(sum(r['appear_caught'] for r in grp), n)} | {pct(sum(r['caught'] for r in grp), n)} |"
+                     + (f" {pct(sum(bool(r.get('named')) for r in grp), n)} | {pct(sum(r['either'] for r in grp), n)} |"
+                        if has_named else ""))
     n_ep = len(results)
     n_false = sum(len(r["false"]) for r in results)
     hyps_ch = sum(r["counts"]["vanished"] + r["counts"]["appeared"] for r in results)
@@ -138,6 +164,8 @@ def main() -> int:
     ap.add_argument("--config", default="configs/pipeline.yaml")
     ap.add_argument("--radius", type=float, default=0.3)
     ap.add_argument("--min_share", type=float, default=0.3)
+    ap.add_argument("--named_score", type=Path, help="score_infinigen_update.py JSON of this episode")
+    ap.add_argument("--named_method", help="its method key (default: <memory minus _memory>_covis)")
     ap.add_argument("--summary", nargs="+", type=Path, help="summarise these per-episode .json files instead")
     ap.add_argument("--out", type=Path, required=True, help=".md report (a .json is written next to it)")
     args = ap.parse_args()
@@ -161,13 +189,15 @@ def main() -> int:
     cfg = yaml.safe_load((REPO_ROOT / args.config).read_text())
     from object_fusion._dovsg_import import ensure_dovsg_importable
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
-    res = score_episode(args.episode, args.memory, args.updated, args.memory_source, args.radius, args.min_share)
+    named = named_outcomes(args.named_score, args.named_method or args.memory.replace("_memory", "_covis"))
+    res = score_episode(args.episode, args.memory, args.updated, args.memory_source, args.radius, args.min_share, named)
     lines = [f"# Change hypotheses on {res['episode']}: `{args.updated}` (memory `{args.memory}`)", "",
              f"Hypotheses: {res['counts']}. Radius {args.radius} m (or half the object's size).", ""] + table([res])
-    lines += ["", "| GT object | change | in memory | size | vanish | appear | by |", "|---|---|---|---:|---|---|---|"]
+    lines += ["", "| GT object | change | in memory | size | vanish | appear | by | named covis right |",
+              "|---|---|---|---:|---|---|---|---|"]
     lines += [f"| {r['class']}_{r['gt']} | {r['change']} | {'yes' if r['in_memory'] else 'no'} | {r['size_m']} | "
-              f"{'yes' if r['vanish_caught'] else '-'} | {'yes' if r['appear_caught'] else '-'} | {', '.join(r['by']) or '-'} |"
-              for r in res["rows"]]
+              f"{'yes' if r['vanish_caught'] else '-'} | {'yes' if r['appear_caught'] else '-'} | {', '.join(r['by']) or '-'} | "
+              f"{'-' if r['named'] is None else ('yes' if r['named'] else 'no')} |" for r in res["rows"]]
     if res["false"]:
         lines += ["", "False hypotheses: " + "; ".join(f"{f['id']} ({f['kind']}, {f['size_m']} m) at {f['centroid']}"
                                                       for f in res["false"])]

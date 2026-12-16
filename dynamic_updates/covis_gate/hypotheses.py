@@ -44,6 +44,10 @@ DEFAULTS = {
     "hyp_split_plane_min_m2": 0.04,  # ... of at least this area ...
     "hyp_split_plane_dist_m": 0.015, # ... (inliers this close), one at a time, at most this many
     "hyp_prior_P": 0.5,              # prior presence of an anonymous object (no move rate is known for it)
+    "hyp_novel_points_per_frame": 60000,  # new geometry for "appeared": denser than the detection-window search
+    "hyp_novel_frame_stride": 2,
+    "hyp_novel_min_voxels": 25,      # 25 cells of 2 cm: a cup's visible side
+    "hyp_novel_min_frames": 3,
     "hyp_explain_distance_m": 0.05,  # a new-geometry point this close to a new-video object is explained by it
     "hyp_explained_share": 0.3,      # a region with at least this share explained is not a hypothesis
     "hyp_support_gap_m": 0.08,       # support: what lies at most this far below the object's bottom

@@ -548,19 +548,23 @@ def main():
 
     if hyp is not None:     # M3: new geometry no new-video detection explains
         t = time.time()
-        if novel is None:
-            nov_keys = good[::max(1, ccfg["novel_frame_stride"] // ccfg["evidence_frame_stride"])]
-            novel = targeted.novel_regions([observations[k] for k in nov_keys], mem_tree, memory_map.bounds, ccfg)
+        # denser than step 5's search for detection windows: a moved cup is a few hundred points per frame
+        ncfg = {**ccfg, "novel_points_per_frame": ccfg["hyp_novel_points_per_frame"],
+                "novel_min_voxels": ccfg["hyp_novel_min_voxels"], "novel_min_frames": ccfg["hyp_novel_min_frames"]}
+        nov_keys = good[::max(1, ccfg["hyp_novel_frame_stride"] // ccfg["evidence_frame_stride"])]
+        hyp_novel = targeted.novel_regions([observations[k] for k in nov_keys], mem_tree, memory_map.bounds, ncfg)
         obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
-        for h in H.unexplained_regions(novel.get("points", []), novel["regions"], obs_pts, ccfg):
-            h["P"] = H.presence_from_support(h["frames_seeing"], ccfg["novel_min_frames"])
+        hyp["novel_regions"] = len(hyp_novel["regions"])
+        for h in H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], obs_pts, ccfg):
+            h["P"] = H.presence_from_support(h["frames_seeing"], ccfg["hyp_novel_min_frames"])
             h["support"] = H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)
             hyp["appeared"].append(h)
         for k, h in enumerate(hyp["appeared"]):
             h["id"] = f"appeared_{k}"
         hyp["time_s"]["appeared"] = round(time.time() - t, 1)
         write_hypotheses(sg_dir / f"{args.scene_name}_hypotheses.json", hyp, args, summary)
-        logger.info(f"[6b hypotheses] {len(hyp['appeared'])} appeared (new geometry no detection explains)")
+        logger.info(f"[6b hypotheses] {len(hyp['appeared'])} appeared (of {hyp['novel_regions']} new-geometry regions, "
+                    f"the rest explained by new-video detections)")
 
     from run_dovsg_update import UpdateViewDataset
 
@@ -678,6 +682,7 @@ def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
         rows.append(H.to_json(h, "appeared", P=h.get("P"), support=h.get("support"), voxels=h["voxels"],
                               frames_seeing=h["frames_seeing"], explained_share=h["explained_share"]))
     out = {"memory": args.memory, "scene_name": args.scene_name, "frame": "memory map (gravity aligned)",
+           "novel_regions": hyp.get("novel_regions"),
            "counts": {k: sum(r["kind"] == k for r in rows) for k in ("anonymous", "vanished", "appeared")},
            "time_s": hyp["time_s"], "hypotheses": rows}
     path.write_text(json.dumps(out, indent=1))
