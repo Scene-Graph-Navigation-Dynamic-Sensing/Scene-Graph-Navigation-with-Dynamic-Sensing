@@ -78,15 +78,15 @@ def novel_regions(frames: list, mem_tree, bounds, tcfg: dict) -> dict:
         d, _ = mem_tree.query(w, k=1, distance_upper_bound=tcfg["novel_distance_m"])
         per_frame.append(np.unique(np.floor(w[np.isinf(d)] / vox).astype(np.int64), axis=0))
     if not per_frame or not any(len(p) for p in per_frame):
-        return {"regions": []}
+        return {"regions": [], "points": []}
     allv = np.concatenate([p for p in per_frame if len(p)])
     keys, support = np.unique(allv, axis=0, return_counts=True)
     keys = keys[support >= tcfg["novel_min_frames"]]
     if len(keys) < tcfg["novel_min_voxels"]:
-        return {"regions": []}
+        return {"regions": [], "points": []}
     pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector((keys + 0.5) * vox))
     labels = np.asarray(pcd.cluster_dbscan(eps=1.6 * vox, min_points=4))
-    regions = []
+    regions, points = [], []
     for lab in range(labels.max() + 1 if len(labels) else 0):
         mine = keys[labels == lab]
         if len(mine) < tcfg["novel_min_voxels"]:
@@ -95,8 +95,10 @@ def novel_regions(frames: list, mem_tree, bounds, tcfg: dict) -> dict:
         seen = [sum(tuple(v) in mine_set for v in p.tolist()) for p in per_frame]
         regions.append({"voxels": int(len(mine)), "centroid": np.round((mine + 0.5).mean(0) * vox, 3).tolist(),
                         "best_frame": int(np.argmax(seen)), "frames_seeing": int(np.count_nonzero(seen))})
-    regions.sort(key=lambda r: -r["voxels"])
-    return {"regions": regions}
+        points.append((mine + 0.5) * vox)
+    order = sorted(range(len(regions)), key=lambda i: -regions[i]["voxels"])
+    # "points": each region's cell centres (metres), same order; not for the JSON summary (hypotheses.py uses them)
+    return {"regions": [regions[i] for i in order], "points": [points[i] for i in order]}
 
 
 def detection_windows(n_frames: int, centres: list, tcfg: dict) -> list:

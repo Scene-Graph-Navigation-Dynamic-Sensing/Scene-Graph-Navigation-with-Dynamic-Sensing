@@ -52,6 +52,11 @@ RULES FOR REASONING:
    "searched": true, was already visited and the target was not there. Never answer
    with that id. Pick another matching object if one is left (rule 1 or 2); otherwise
    treat the target as missing (rule 3) and pick the next most likely place.
+8. An object of class "unknown object" is something the robot saw but could not
+   recognise; its "status" gives its size and how likely it is still there (P).
+   When the target is missing (rule 3), an unknown object of about the target's size
+   on a likely receptacle -- especially one that "appeared since the last visit" --
+   may be the target, moved or never named: you may answer with its id.
 
 OUTPUT FORMAT (strict):
 THOUGHT: [your spatial reasoning]

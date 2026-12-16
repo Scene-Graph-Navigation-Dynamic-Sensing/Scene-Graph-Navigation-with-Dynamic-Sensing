@@ -56,6 +56,7 @@ import evidence as E  # noqa: E402
 import theory as T  # noqa: E402
 from dynamism import Dynamism  # noqa: E402
 import targeted  # noqa: E402
+import hypotheses as H  # noqa: E402
 from relocalize import BACKGROUND, NO_OWNER, relocalize  # noqa: E402
 
 logger = logging.getLogger("covis_gate")
@@ -159,6 +160,9 @@ DEFAULT_CFG = {
     "viz_frames": 3,
     "video_fps": 8,
 }
+
+
+DEFAULT_CFG.update(H.DEFAULTS)     # recognition-free change hypotheses (hypotheses.py), off by default
 
 
 # Thresholds on an embedding cosine (decide.py, online/observe.py) for semantic_decoding.embedding "yoloe". The
@@ -441,8 +445,34 @@ def main():
                        bel, labels, ccfg, viz_keys, dirs["ev"], dovsg_viz)
     timings["pictures_s"] = round(time.time() - t, 1)
 
+    # ── 4b. anonymous objects: the same evidence for what the detector never named (hypotheses.py M1, M2) ──
+    hyp = None
+    if ccfg["hypotheses"]:
+        t = time.time()
+        anon = H.clutter_clusters(mem_pts, owner, ccfg, background_code=BACKGROUND)
+        hyp = {"anonymous": anon, "appeared": [], "time_s": {}}
+        if anon:
+            owner_a = H.anonymous_owner(len(mem_pts), owner, anon, background_code=BACKGROUND)
+            owner_a_eff = np.where(reliable, owner_a, -3)
+            K = len(anon)
+            bg_a = E.background_groups(mem_pts, owner_a, reliable, list(range(K)), ccfg)
+            counts_a = E.gather(frames, mem_pts, mem_cols, owner_a_eff, K, bg_a, ccfg)
+            bel_a = E.beliefs(counts_a, np.full(K, T.logit(ccfg["hyp_prior_P"])), np.zeros(K, bool),
+                              {k: [] for k in range(K)}, ccfg)
+            cov_a = E.gated_coverage(counts_a, bel_a["rho"], owner_a_eff, reliable, K)
+            labels_a, _ = D.chow_labels(bel_a["P"], cov_a, ccfg)
+            obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
+            for k, h in enumerate(anon):
+                h.update({"P": float(bel_a["P"][k]), "coverage": float(cov_a[k]), "label": labels_a[k],
+                          "frames_with_evidence": int(bel_a["frames_informative"][k]),
+                          "support": H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)})
+        hyp["time_s"]["anonymous"] = round(time.time() - t, 1)
+        logger.info(f"[4b hypotheses] {len(anon)} anonymous objects; vanished: "
+                    f"{[h['id'] for h in anon if h.get('label') == 'absent'] or 'none'}")
+
     # ── 5. the new video's objects ──
     t = time.time()
+    novel = None
     obs_objects, obs_pts, obs_parent_obs, obs_map = [], [], [], None
     detect = "off" if args.skip_observation else ccfg["detect"]
     det_keys = keys
@@ -515,6 +545,22 @@ def main():
     final = assoc["labels"]
     moved = {c: assoc["rows"][u] for c, u in assoc["moved"].items()}
     removed = [c for c, l in final.items() if l == "removed"]
+
+    if hyp is not None:     # M3: new geometry no new-video detection explains
+        t = time.time()
+        if novel is None:
+            nov_keys = good[::max(1, ccfg["novel_frame_stride"] // ccfg["evidence_frame_stride"])]
+            novel = targeted.novel_regions([observations[k] for k in nov_keys], mem_tree, memory_map.bounds, ccfg)
+        obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
+        for h in H.unexplained_regions(novel.get("points", []), novel["regions"], obs_pts, ccfg):
+            h["P"] = H.presence_from_support(h["frames_seeing"], ccfg["novel_min_frames"])
+            h["support"] = H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)
+            hyp["appeared"].append(h)
+        for k, h in enumerate(hyp["appeared"]):
+            h["id"] = f"appeared_{k}"
+        hyp["time_s"]["appeared"] = round(time.time() - t, 1)
+        write_hypotheses(sg_dir / f"{args.scene_name}_hypotheses.json", hyp, args, summary)
+        logger.info(f"[6b hypotheses] {len(hyp['appeared'])} appeared (new geometry no detection explains)")
 
     from run_dovsg_update import UpdateViewDataset
 
@@ -616,6 +662,26 @@ def main():
                 f"{[o['class_id'] for o in added] or 'nothing'}; deferred {summary['steps']['6_update']['deferred'] or 'nothing'}")
     write_outputs()
     logger.info(f"Outputs: {out}")
+
+
+def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
+    """<scene_name>_hypotheses.json: anonymous objects (kind "anonymous", or "vanished" when the evidence says absent)
+    and "appeared" regions, in the memory map's coordinates. Read by evaluation/dynamic/score_hypotheses.py and the
+    planner / search (task_planning)."""
+    rows = []
+    for h in hyp["anonymous"]:
+        kind = "vanished" if h.get("label") == "absent" else "anonymous"
+        rows.append(H.to_json(h, kind, P=h.get("P"), label=h.get("label"), coverage=h.get("coverage"),
+                              support=h.get("support"), voxels=int(len(h["rows"])),
+                              frames_with_evidence=h.get("frames_with_evidence")))
+    for h in hyp["appeared"]:
+        rows.append(H.to_json(h, "appeared", P=h.get("P"), support=h.get("support"), voxels=h["voxels"],
+                              frames_seeing=h["frames_seeing"], explained_share=h["explained_share"]))
+    out = {"memory": args.memory, "scene_name": args.scene_name, "frame": "memory map (gravity aligned)",
+           "counts": {k: sum(r["kind"] == k for r in rows) for k in ("anonymous", "vanished", "appeared")},
+           "time_s": hyp["time_s"], "hypotheses": rows}
+    path.write_text(json.dumps(out, indent=1))
+    summary["steps"]["6b_hypotheses"] = {"file": str(path), "counts": out["counts"], "time_s": hyp["time_s"]}
 
 
 def evidence_video(path, observations, keys, good, mem_pts, mem_cols, owner_eff, names, bel, labels, ccfg, viz_keys,

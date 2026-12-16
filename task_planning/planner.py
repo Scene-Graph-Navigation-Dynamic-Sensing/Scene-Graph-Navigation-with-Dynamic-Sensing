@@ -67,11 +67,13 @@ def parse_response(response: str, valid_receptacle_ids) -> tuple[str, str]:
 
 
 def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids, tools=None,
-           temperature: float | None = None, allowed: dict | None = None) -> tuple[str, str, str]:
+           temperature: float | None = None, allowed: dict | None = None,
+           room_text: str | None = None) -> tuple[str, str, str]:
     """Asks Gemini which object or receptacle of `room_json` the command
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
-    user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
+    user_prompt = USER_TEMPLATE.format(user_request=command,
+                                       room_json=room_text if room_text is not None else json.dumps(room_json, indent=2))
     if not tools:   # else the model may answer with a get_yoloe_similarity call it cannot make
         user_prompt += "\n(get_yoloe_similarity is not available here: decide from the JSON alone.)"
     if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise
@@ -90,6 +92,8 @@ def plan(
     semantic_decoding_cfg: dict | None = None,
     with_relations: bool = True,
     searched: tuple[str, ...] = (),
+    hypotheses: bool = False,
+    compact_relevant: int | None = None,
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section -- only used to lazily load YOLOE's text model
@@ -102,6 +106,13 @@ def plan(
     searched: ids the robot already visited without finding the target
     (task_planning/object_search.py). They are marked in the room JSON and
     are not accepted as the answer.
+    hypotheses: also list the scene's recognition-free hypotheses
+    (<scene>_hypotheses.json, task_planning/hypothesis_memory.py) as
+    navigable "unknown object" entries (prompt rule 8).
+    compact_relevant: send the compact prompt (hypothesis_memory.compact_prompt)
+    with only this many objects, the best by YOLOE similarity to the command
+    (all objects when the graph has no YOLOE embeddings), instead of the
+    indented room JSON.
     """
     data = load_scene_graph(scene_graph_path)
     scene_graph = data["scene_graph"]
@@ -109,13 +120,21 @@ def plan(
     node_embeddings = data.get("node_embeddings", {})
 
     room_json = build_room_json(scene_graph, with_relations=with_relations)
+    hyp_nodes = {}
+    if hypotheses:
+        from task_planning import hypothesis_memory as HM
+        hyp_nodes = HM.as_nodes(HM.load_hypotheses(scene_graph_path))
+        room_json = HM.add_to_room_json(room_json, hyp_nodes, scene_graph.root.node_id)
+        node_centroids = {**node_centroids, **{k: n["centroid"] for k, n in hyp_nodes.items()}}
     if searched:
         room_json = mark_searched(room_json, searched)
     # a node the robot cannot walk to (no stored centroid, e.g. floor_0) is no answer either
     valid_ids = {k for k in scene_graph.object_nodes if k not in set(searched) and node_centroids.get(k) is not None}
+    valid_ids |= {k for k in hyp_nodes if k not in set(searched)}
     if searched:    # looking for a missing object: walls, windows, doors are no place to search
         structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door", "picture", "projector"}
-        valid_ids = {k for k in valid_ids if scene_graph.object_nodes[k].node_class.lower() not in structural} or valid_ids
+        valid_ids = {k for k in valid_ids if k in hyp_nodes
+                     or scene_graph.object_nodes[k].node_class.lower() not in structural} or valid_ids
     if not valid_ids:
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
@@ -132,6 +151,16 @@ def plan(
             logger.warning(f"{Path(scene_graph_path).name}: node embeddings are {space!r}, not YOLOE's; "
                            "get_yoloe_similarity is off (rebuild the graph with semantic_decoding.embedding 'yoloe')")
 
+    room_text = None
+    if compact_relevant is not None:
+        from task_planning import hypothesis_memory as HM
+        relevant = None
+        if data.get("embedding_space") == "yoloe" and node_embeddings and semantic_decoding_cfg is not None:
+            from semantic_decoding.yoloe_embedder import YOLOEEmbedder
+            sim = make_yoloe_similarity_tool(node_embeddings, lambda: YOLOEEmbedder.from_config(semantic_decoding_cfg))
+            relevant = HM.relevant_ids(sim(list(node_embeddings), command)["scores"], k=compact_relevant)
+        room_text = HM.compact_prompt(room_json, relevant, HM.load_hypotheses(scene_graph_path) if hypotheses else [])
+
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan
     asked = command
@@ -139,7 +168,9 @@ def plan(
         try:
             thought, receptacle_id, response = ground(
                 room_json, asked, gemini_client, valid_ids, tools=tools,
-                allowed={k: scene_graph.object_nodes[k].node_class for k in valid_ids} if searched else None)
+                allowed={k: (scene_graph.object_nodes[k].node_class if k in scene_graph.object_nodes
+                             else "unknown object") for k in valid_ids} if searched else None,
+                room_text=room_text)
             break
         except ValueError as e:
             bad = re.search(r"receptacle_id '([^']+)'", str(e))

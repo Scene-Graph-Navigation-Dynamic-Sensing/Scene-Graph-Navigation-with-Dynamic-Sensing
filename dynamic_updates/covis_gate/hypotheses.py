@@ -1,0 +1,293 @@
+"""Recognition-free change hypotheses (docs/research_plan_unrecognised_changes.md, M1-M3).
+
+The detector does not name everything. What it misses still sits in the memory's voxel map as "background", and
+covis uses the background only as a certifier (P = 1), so a change to an unnamed thing is never tested. New
+geometry the detector does not name is found (targeted.novel_regions) and then dropped. This module keeps both:
+
+  M1  clutter_clusters()     background voxels minus floor, walls and ceiling, grouped into anonymous objects
+                             ("unknown_k"): something is here, we do not know what
+  M2  (run_covis_update)     each anonymous object gets the same hit / through evidence, belief and Chow decision as
+                             a named one; absent -> a "vanished" hypothesis
+  M3  unexplained_regions()  new-geometry regions that no new-video detection explains -> "appeared" hypotheses
+
+Everything here is numpy / scipy, on a coarse grid (hyp_grid_m), so it runs on the CPU in a second or two for a room.
+Coordinates are the memory map's (gravity aligned, floor at z = 0).
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+DEFAULTS = {
+    "hypotheses": False,             # on: anonymous objects, vanished and appeared hypotheses (M1-M3)
+    "hyp_grid_m": 0.02,              # background voxels are grouped on this grid
+    "hyp_floor_band_m": 0.04,        # cells below this height are floor
+    "hyp_ceiling_m": 2.2,            # cells above this height are ceiling / structure
+    "hyp_plane_dist_m": 0.03,        # RANSAC inlier distance for walls
+    "hyp_plane_min_area_m2": 0.6,    # a vertical plane at least this big is a wall
+    "hyp_plane_max_planes": 24,
+    "hyp_wall_min_height_m": 1.2,
+    "hyp_wall_min_fill": 0.2,
+    "hyp_wall_margin_m": 0.15,       # a group this close to a wall plane ...
+    "hyp_wall_thin_m": 0.08,         # ... and thinner than this along its normal is wall trim, not a thing
+    "hyp_plane_iters": 300,
+    "hyp_link_m": 0.04,              # cells closer than this belong to one anonymous object
+    "hyp_min_cells": 12,             # an anonymous object has at least this many grid cells ...
+    "hyp_min_extent_m": 0.05,        # ... is at least this big in its largest dimension ...
+    "hyp_max_extent_m": 1.6,         # ... and at most this big (larger: structure, e.g. a wall the planes missed)
+    "hyp_max_objects": 400,          # the largest ones are kept if there are more
+    "hyp_fragment_m": 0.04,          # a group with at least hyp_fragment_share of its cells this close to one named
+    "hyp_fragment_share": 1.1,       # object's voxels is a leftover piece of that object (above 1: off; 0.5-0.8 lost
+                                     # small things next to named ones on Infinigen, so off by default)
+    "hyp_split_depth": 10,           # a too-big group loses its planes (shelf boards, table tops, side panels) ...
+    "hyp_split_plane_min_m2": 0.04,  # ... of at least this area ...
+    "hyp_split_plane_dist_m": 0.015, # ... (inliers this close), one at a time, at most this many
+    "hyp_prior_P": 0.5,              # prior presence of an anonymous object (no move rate is known for it)
+    "hyp_explain_distance_m": 0.05,  # a new-geometry point this close to a new-video object is explained by it
+    "hyp_explained_share": 0.3,      # a region with at least this share explained is not a hypothesis
+    "hyp_support_gap_m": 0.08,       # support: what lies at most this far below the object's bottom
+}
+
+
+# ─── grid helpers ───
+
+def _cells(pts: np.ndarray, grid: float) -> tuple[np.ndarray, np.ndarray]:
+    """Unique grid cells of pts and, per point, the row of its cell."""
+    keys = np.floor(pts / grid).astype(np.int64)
+    uniq, inv = np.unique(keys, axis=0, return_inverse=True)
+    return uniq, inv.ravel()
+
+
+def _fit_plane(p: np.ndarray, rng, iters: int, dist: float):
+    """Best plane by RANSAC: (normal, d, inlier mask) with normal . x + d = 0, or None."""
+    if len(p) < 3:
+        return None
+    best, best_n = None, 0
+    for _ in range(iters):
+        a, b, c = p[rng.choice(len(p), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        norm = np.linalg.norm(n)
+        if norm < 1e-9:
+            continue
+        n = n / norm
+        d = -float(n @ a)
+        inl = np.abs(p @ n + d) < dist
+        k = int(inl.sum())
+        if k > best_n:
+            best, best_n = (n, d, inl), k
+    return best
+
+
+def _plane_area(p: np.ndarray, n: np.ndarray, grid: float) -> tuple[float, float, float]:
+    """(covered area, bounding area, height span) of points p on the plane with normal n, on the grid."""
+    u = np.cross(n, [0.0, 0.0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
+    uv = np.stack([p @ u, p @ v], 1)
+    covered = len(np.unique(np.floor(uv / grid).astype(np.int64), axis=0)) * grid * grid
+    span = uv.max(0) - uv.min(0) + grid
+    return covered, float(span[0] * span[1]), float(p[:, 2].max() - p[:, 2].min() + grid)
+
+
+def structure_mask(cells_xyz: np.ndarray, cfg: dict, seed: int = 0, walls: list | None = None) -> np.ndarray:
+    """Cells (centres, metres) that are floor, ceiling or a wall: a vertical plane that covers at least
+    hyp_plane_min_area_m2, is at least hyp_wall_min_height_m tall, and fills at least hyp_wall_min_fill of its
+    bounding rectangle (the front edges of a shelf's boards line up too, but fill little of theirs)."""
+    grid = cfg["hyp_grid_m"]
+    z = cells_xyz[:, 2]
+    struct = (z < cfg["hyp_floor_band_m"]) | (z > cfg["hyp_ceiling_m"])
+    rng = np.random.default_rng(seed)
+    min_cells = cfg["hyp_plane_min_area_m2"] / (grid * grid)
+    rest = np.where(~struct)[0]
+    for _ in range(cfg["hyp_plane_max_planes"]):
+        if len(rest) < min_cells:
+            break
+        sample = rest if len(rest) <= 20000 else rng.choice(rest, 20000, replace=False)
+        fit = _fit_plane(cells_xyz[sample], rng, cfg["hyp_plane_iters"], cfg["hyp_plane_dist_m"])
+        if fit is None:
+            break
+        n, d, _ = fit
+        inl = np.abs(cells_xyz[rest] @ n + d) < cfg["hyp_plane_dist_m"]
+        if inl.sum() < min_cells:
+            break
+        covered, bound, height = _plane_area(cells_xyz[rest[inl]], n, grid)
+        if (abs(n[2]) < 0.3 and covered >= cfg["hyp_plane_min_area_m2"] and height >= cfg["hyp_wall_min_height_m"]
+                and covered >= cfg["hyp_wall_min_fill"] * bound):
+            struct[rest[inl]] = True             # a wall
+            if walls is not None:
+                walls.append((n, d))
+        rest = rest[~inl]                        # else (a table top, a shelf's edges): not structure, look further
+    return struct
+
+
+def _on_wall(c: np.ndarray, walls: list, cfg: dict) -> bool:
+    """A thin thing flat against a wall plane (window frame, skirting board, trim): at least 80% of its cells within
+    hyp_wall_margin_m of the plane and less than hyp_wall_thin_m thick along its normal."""
+    for n, d in walls:
+        dist = c @ n + d
+        if np.mean(np.abs(dist) <= cfg["hyp_wall_margin_m"]) >= 0.8 and np.ptp(dist) < cfg["hyp_wall_thin_m"]:
+            return True
+    return False
+
+
+def _components(cells: np.ndarray, link_cells: int) -> np.ndarray:
+    """Connected components of integer cells, linking cells up to link_cells apart. Returns a label per cell."""
+    lo = cells.min(0)
+    c = cells - lo
+    shape = c.max(0) + 1
+    occ = np.zeros(shape, bool)
+    occ[tuple(c.T)] = True
+    grown = ndimage.binary_dilation(occ, iterations=max(0, link_cells - 1)) if link_cells > 1 else occ
+    lab, _ = ndimage.label(grown, structure=np.ones((3, 3, 3), bool))
+    return lab[tuple(c.T)] - 1
+
+
+# ─── M1: anonymous objects in the memory ───
+
+def _strip_plane(centres: np.ndarray, cfg: dict, seed: int = 0) -> np.ndarray | None:
+    """Mask of the cells NOT on the biggest plane, or None when no plane of hyp_split_plane_min_m2 is left."""
+    grid = cfg["hyp_grid_m"]
+    rng = np.random.default_rng(seed)
+    sample = np.arange(len(centres)) if len(centres) <= 20000 else rng.choice(len(centres), 20000, replace=False)
+    fit = _fit_plane(centres[sample], rng, cfg["hyp_plane_iters"], cfg["hyp_split_plane_dist_m"])
+    if fit is None:
+        return None
+    n, d, _ = fit
+    inl = np.abs(centres @ n + d) < cfg["hyp_split_plane_dist_m"]
+    if inl.sum() * grid * grid < cfg["hyp_split_plane_min_m2"]:
+        return None
+    return ~inl
+
+
+def _groups(cells: np.ndarray, centres: np.ndarray, rows: np.ndarray, cfg: dict, link: int, depth: int) -> list:
+    """Connected groups (arrays of rows into cells) of at least hyp_min_cells and at most hyp_max_extent_m. A bigger
+    group loses its biggest plane (a shelf board, a table top, a side panel) and is grouped again with a tight link,
+    one plane at a time, at most `depth` planes deep: so it stops as soon as the pieces are object-sized."""
+    if len(rows) == 0:
+        return []
+    lab = _components(cells[rows], link)
+    out = []
+    for k in np.unique(lab):
+        mine = rows[lab == k]
+        if len(mine) < cfg["hyp_min_cells"]:
+            continue
+        ext = centres[mine].max(0) - centres[mine].min(0) + cfg["hyp_grid_m"]
+        if ext.max() <= cfg["hyp_max_extent_m"]:
+            out.append(mine)
+        elif depth > 0:
+            keep = _strip_plane(centres[mine], cfg, seed=depth)
+            if keep is not None:
+                out += _groups(cells, centres, mine[keep], cfg, 1, depth - 1)
+    return out
+
+
+def clutter_clusters(pts: np.ndarray, owner: np.ndarray, cfg: dict, background_code: int = -1) -> list[dict]:
+    """Anonymous objects from the background voxels.
+
+    pts: (N, 3) memory voxel centres; owner: (N,) object index per voxel, background_code for voxels in no object.
+    Returns [{"id", "rows" (voxel rows), "centroid", "extent", "bottom_z", "cells"}], largest first."""
+    bg_rows = np.where(owner == background_code)[0]
+    if len(bg_rows) == 0:
+        return []
+    grid = cfg["hyp_grid_m"]
+    cells, inv = _cells(pts[bg_rows], grid)
+    centres = (cells + 0.5) * grid
+    walls = []
+    struct = structure_mask(centres, cfg, walls=walls)
+    keep = np.where(~struct)[0]
+    if len(keep) == 0:
+        return []
+    groups = _groups(cells, centres, keep, cfg, max(1, int(round(cfg["hyp_link_m"] / grid))), cfg["hyp_split_depth"])
+    named = np.where(owner >= 0)[0]
+    tree = cKDTree(pts[named]) if len(named) and cfg["hyp_fragment_share"] <= 1 else None
+    out = []
+    for mine in groups:
+        c = centres[mine]
+        ext = c.max(0) - c.min(0) + grid
+        if ext.max() < cfg["hyp_min_extent_m"] or _on_wall(c, walls, cfg):
+            continue
+        if tree is not None:
+            d, j = tree.query(c, k=1, distance_upper_bound=cfg["hyp_fragment_m"])
+            near = np.isfinite(d)
+            if near.any() and np.bincount(owner[named[j[near]]]).max() >= cfg["hyp_fragment_share"] * len(c):
+                continue
+        rows = bg_rows[np.isin(inv, mine)]
+        p = pts[rows]
+        out.append({"rows": rows, "centroid": p.mean(0), "extent": ext, "bottom_z": float(p[:, 2].min()),
+                    "cells": int(len(mine))})
+    out.sort(key=lambda h: -len(h["rows"]))
+    out = out[:cfg["hyp_max_objects"]]
+    for k, h in enumerate(out):
+        h["id"] = f"unknown_{k}"
+    return out
+
+
+def support_of(centroid, extent, bottom_z: float, object_pts: dict, cfg: dict, root_id: str = "floor_0") -> str:
+    """What the thing rests on: the named object with most points just below its bottom, inside its footprint;
+    the floor when it is near z = 0 or nothing is found."""
+    if bottom_z < cfg["hyp_support_gap_m"]:
+        return root_id
+    c, half = np.asarray(centroid, float), np.asarray(extent, float) / 2 + 0.02
+    best, best_n = root_id, 0
+    for name, p in object_pts.items():
+        if len(p) == 0:
+            continue
+        m = ((np.abs(p[:, 0] - c[0]) <= half[0]) & (np.abs(p[:, 1] - c[1]) <= half[1])
+             & (p[:, 2] <= bottom_z + 0.02) & (p[:, 2] >= bottom_z - cfg["hyp_support_gap_m"]))
+        k = int(m.sum())
+        if k > best_n:
+            best, best_n = name, k
+    return best
+
+
+def anonymous_owner(n_points: int, owner: np.ndarray, clusters: list[dict], background_code: int = -1) -> np.ndarray:
+    """Owner array for the anonymous objects' evidence pass: k for cluster k's voxels, background_code for the
+    remaining background (the certifier), -2 for named objects' voxels (no part of this pass)."""
+    out = np.where(owner == background_code, background_code, -2).astype(np.int64)
+    for k, h in enumerate(clusters):
+        out[h["rows"]] = k
+    return out
+
+
+# ─── M3: new geometry no detection explains ───
+
+def unexplained_regions(region_points: list[np.ndarray], regions: list[dict], obs_pts: list[np.ndarray],
+                        cfg: dict) -> list[dict]:
+    """regions: targeted.novel_regions()["regions"]; region_points: their points (same order), memory coordinates;
+    obs_pts: every new-video object's points (memory coordinates). A region is explained when at least
+    hyp_explained_share of its points lie within hyp_explain_distance_m of some new-video object."""
+    tree = cKDTree(np.concatenate(obs_pts)) if obs_pts and sum(len(p) for p in obs_pts) else None
+    out = []
+    for r, p in zip(regions, region_points):
+        if len(p) == 0:
+            continue
+        share = 0.0
+        if tree is not None:
+            d, _ = tree.query(p, k=1, distance_upper_bound=cfg["hyp_explain_distance_m"])
+            share = float(np.isfinite(d).mean())
+        if share >= cfg["hyp_explained_share"]:
+            continue
+        ext = p.max(0) - p.min(0) + cfg.get("novel_voxel_m", 0.02)
+        out.append({"centroid": p.mean(0), "extent": ext, "bottom_z": float(p[:, 2].min()),
+                    "voxels": int(r.get("voxels", len(p))), "frames_seeing": int(r.get("frames_seeing", 0)),
+                    "best_frame": r.get("best_frame"), "explained_share": round(share, 3)})
+    return out
+
+
+def presence_from_support(frames_seeing: int, min_frames: int) -> float:
+    """A rough presence probability for an appeared region from how many frames saw it: min_frames -> 0.6,
+    twice that -> ~0.8, saturating at 0.95."""
+    if frames_seeing <= 0:
+        return 0.5
+    return float(min(0.95, 1.0 - 0.4 * (min_frames / max(frames_seeing, min_frames)) ** 1.0))
+
+
+def to_json(h: dict, kind: str, **extra) -> dict:
+    """A hypothesis as stored in <scene>_hypotheses.json."""
+    out = {"id": h.get("id"), "kind": kind,
+           "centroid": np.round(np.asarray(h["centroid"], float), 3).tolist(),
+           "extent": np.round(np.asarray(h["extent"], float), 3).tolist(),
+           "size_m": round(float(np.max(h["extent"])), 3)}
+    out.update({k: (round(v, 4) if isinstance(v, float) else v) for k, v in extra.items()})
+    return out
