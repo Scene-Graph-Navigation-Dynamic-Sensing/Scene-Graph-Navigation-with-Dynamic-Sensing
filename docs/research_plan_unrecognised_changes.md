@@ -299,3 +299,23 @@ The accuracy half of H4 still needs LLM runs.
 - **Fix 3 finds the real bottleneck:** of the 16 unnamed objects that left their place, 10 had an anonymous object at the old place, so coverage is 62%. Its decision was present 7 times, deferred 3 times and absent 0 times. The anonymous groups (median ~0.4 m) are bigger than the small objects (12 of 16 under 15 cm). A cup leaving a shelf group barely moves the group's belief.
 
 **Next:** vanished *regions*, the mirror of appeared regions. Cluster the background voxels that the new visit saw through, whichever group they belong to, and keep a cluster seen through in at least 3 frames as `vanished`. This tests what changed at voxel scale, not at group scale.
+
+### Phase 1, vanished regions and the depth tolerance (2026-12-17)
+- **Vanished regions:** background voxels inside anonymous objects that the new visit saw through, in at least 3 frames and at least 70% of their hit + through frames, grouped at 4 cm, at least 8 cells (`hypotheses.vanished_regions`, on by default).
+- **v4:** fix 1 and vanished regions.
+- **v5:** v4 with the evidence tolerance suited to ground-truth depth: `sigma_k1=0.01 sigma_k2=0.002`, so 2σ is ~3.4 cm at 1 m. The default is 0.06 / 0.01, ~15% of the distance.
+
+| Run | Unnamed objects caught | All 32 caught (hypotheses or named) | False changes per episode (house; living rooms) | E2 within 3 |
+|---|---:|---:|---:|---:|
+| v2 | 1/16 | 11/32 | 1.4 (6; 0.7) | 7/28 |
+| v4 | 2/16 | 14/32 | 12.6 (52; 6.0) | 7/28 |
+| **v5** | **10/16 (62%)** | **22/32 (69%)** | 5.1 (16; 3.3) | 7/28 |
+
+Under 15 cm, v5 catches 8 of 12 (v2: 0 of 12).
+
+- **Why v4 missed them** (`diagnose_missed_vanish.py`): the memory voxels at a missed object's old place had a median of 0 see-through frames. At the default tolerance, 2σ at 2 m is ~33 cm. A 13 cm decoration taken off a shelf leaves the shelf back ~13 cm behind its old surface, so the new depth reads as a *hit*. **Objects thinner than ~15% of the viewing distance cannot produce absence evidence in covis as configured.** This holds for named objects as well.
+- **The remaining unnamed misses:** 4 old places were never in view in the new visit (all counts 0), and 2 more were only seen occluded. No evidence model fixes these; they need the robot to look (M6, active search).
+- **Before H2 holds in full:**
+  - False changes are 5.1 per episode against a target of at most 1. 16 come from the house episode, and episodes 2 and 4 have 7 and 8.
+  - These numbers use ground-truth depth. The ZED 2i's error decides the real tolerance (E0 depth-noise study, Phase 2).
+- The "named covis" column is still the plain run at the default tolerance. The named path at the tight tolerance has not been scored yet.
