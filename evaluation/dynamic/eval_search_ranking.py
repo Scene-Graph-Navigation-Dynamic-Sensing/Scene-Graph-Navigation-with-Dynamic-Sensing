@@ -11,7 +11,7 @@ Places are ranked with task_planning/hypothesis_memory.rank_candidates over the 
   +hyp       the same plus the anonymous / appeared hypotheses, scored by P x size fit (no similarity, no LLM)
 
 A place is a hit when it lies within max(R, half the target's size) of the target's new centre. Reported:
-success within k places (k = 1, 3, 5) and the mean rank of the first hit (misses count as the list length + 1).
+success within k places (k = 1, 3, 5, 10). (No mean rank: the lists differ in length, so a miss has no fair rank.)
 No language model and no YOLOE text tower here: this isolates what the hypotheses add to the candidate set.
 
     python evaluation/dynamic/eval_search_ranking.py --bench <WORK> --episodes <dynamic_scenes> --tag covishyp \\
@@ -38,7 +38,7 @@ from task_planning import hypothesis_memory as HM  # noqa: E402
 
 STRUCTURAL = {"wall", "floor", "ceiling", "window", "bay window", "curtain", "blind", "blinds", "door", "picture",
               "projector", "rug", "carpet"}
-KS = (1, 3, 5)
+KS = (1, 3, 5, 10)
 
 
 def first_hit(ranked: list[dict], centre: np.ndarray, R: float) -> int | None:
@@ -109,16 +109,12 @@ def main() -> int:
     def succ(col, k):
         return sum(r[col] is not None and r[col] <= k for r in rows)
 
-    def mean_rank(col, ln):
-        return np.mean([r[col] if r[col] is not None else r[ln] + 1 for r in rows]) if rows else float("nan")
-
     lines = [f"# Search ranking with and without change hypotheses ({len(rows)} targets, "
              f"{len({r['episode'] for r in rows})} episodes)", "",
-             "| ranking | " + " | ".join(f"found within {k}" for k in KS) + " | mean rank of first hit |",
-             "|---|" + "---:|" * (len(KS) + 1)]
-    for name, col, ln in (("named objects only", "named_rank", "named_len"), ("+ hypotheses", "hyp_rank", "hyp_len")):
-        lines.append(f"| {name} | " + " | ".join(SH.pct(succ(col, k), len(rows)) for k in KS)
-                     + f" | {mean_rank(col, ln):.1f} |")
+             "| ranking | " + " | ".join(f"found within {k}" for k in KS) + " |",
+             "|---|" + "---:|" * len(KS)]
+    for name, col in (("named objects only", "named_rank"), ("+ hypotheses", "hyp_rank")):
+        lines.append(f"| {name} | " + " | ".join(SH.pct(succ(col, k), len(rows)) for k in KS) + " |")
     lines += ["", "| episode | target | change | size | named rank | +hyp rank | +hyp top 3 |", "|---|---|---|---:|---:|---:|---|"]
     lines += [f"| {r['episode']} | {r['class']}_{r['gt']} | {r['change']} | {r['size_m']} | {r['named_rank'] or '-'} | "
               f"{r['hyp_rank'] or '-'} | {', '.join(r['hyp_top'])} |" for r in rows]

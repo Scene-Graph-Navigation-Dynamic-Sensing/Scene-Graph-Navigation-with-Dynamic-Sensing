@@ -38,6 +38,11 @@ SIZE_PRIOR_M = {
 }
 DEFAULT_SIZE_M = 0.3
 
+# How much a kind of hypothesis counts as a place to search. Something that appeared since the last visit is where a
+# moved object most likely went; an anonymous thing was already there at the memory visit (it can still be a
+# target the detector never named, so it is not zero).
+KIND_WEIGHT = {"appeared": 1.0, "anonymous": 0.25}
+
 
 # ─── M4: load ───
 
@@ -160,8 +165,13 @@ def size_fit(size_m: float, prior_m: float, tolerance: float = 0.7) -> float:
     return float(math.exp(-(math.log(size_m / prior_m) / tolerance) ** 2))
 
 
+def _singular(w: str) -> str:
+    return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+
+
 def class_match(target: str, cls: str) -> float:
-    t, c = target.strip().lower(), cls.strip().lower()
+    t = " ".join(_singular(w) for w in target.strip().lower().split())
+    c = " ".join(_singular(w) for w in cls.strip().lower().split())
     if c == t or c in t.split() or t in c.split() or (c and (t.endswith(" " + c) or c.endswith(" " + t))):
         return 1.0
     return 0.0
@@ -170,7 +180,7 @@ def class_match(target: str, cls: str) -> float:
 def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, dict], robot_xy=None,
                     similarity: Callable[[list[str]], dict] | None = None, receptacle_prior: dict | None = None,
                     searched: Iterable[str] = (), size_extra: dict | None = None, distance_scale_m: float = 5.0,
-                    unknown_semantic: float = 0.5) -> list[dict]:
+                    unknown_semantic: float = 0.5, kind_weight: dict | None = None) -> list[dict]:
     """Places to search for `target`, best first.
 
     named:       {id: {"class", "centroid", "P" (optional, default 1)}} the scene graph's objects
@@ -178,8 +188,10 @@ def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, d
     similarity:  ids -> {id: cosine or None} (get_yoloe_similarity bound to the query); None: class match only
     receptacle_prior: {receptacle id: probability the target is there} from the LLM (rule 3); a receptacle's score is
                  that probability, and an appeared / anonymous thing on it gets it as a bonus
-    Score = P x semantic x size fit x support bonus / (1 + distance / distance_scale_m). Named objects have size fit 1
-    (their class says what they are); hypotheses have semantic `unknown_semantic` unless similarity scores them."""
+    Score = P x semantic x size fit x support bonus x kind weight / (1 + distance / distance_scale_m). Named objects
+    have size fit 1 and weight 1 (their class says what they are); hypotheses have semantic `unknown_semantic` unless
+    similarity scores them, and the KIND_WEIGHT of their kind."""
+    kw = {**KIND_WEIGHT, **(kind_weight or {})}
     done = set(searched)
     prior = size_prior(target, size_extra)
     sims = similarity(list(named) + list(hypotheses)) if similarity else {}
@@ -208,7 +220,11 @@ def rank_candidates(target: str, named: dict[str, dict], hypotheses: dict[str, d
         sem = sims.get(i)
         sem = unknown_semantic if sem is None else max(0.0, float(sem))
         bonus = 1.0 + rp.get(h.get("support"), 0.0)
-        s = h.get("P", 0.5) * sem * size_fit(h["size_m"], prior) * bonus / (1 + dist(h["centroid"]) / distance_scale_m)
+        # an appeared region is only the part of the thing that is new space (a pushed lamp: a sliver), so its size
+        # is a lower bound: too big counts against it, too small does not
+        size = max(h["size_m"], prior) if h["kind"] == "appeared" else h["size_m"]
+        s = (h.get("P", 0.5) * sem * size_fit(size, prior) * bonus * kw.get(h["kind"], 1.0)
+             / (1 + dist(h["centroid"]) / distance_scale_m))
         out.append({"id": i, "kind": h["kind"], "class": UNKNOWN_CLASS, "score": s, "centroid": h["centroid"]})
     out.sort(key=lambda c: -c["score"])
     return out

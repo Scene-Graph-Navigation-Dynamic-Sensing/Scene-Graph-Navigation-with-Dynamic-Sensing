@@ -71,12 +71,15 @@ def test_rank_uses_similarity_and_receptacle_prior():
     hyp = HM.as_nodes(HYPS)
     # a decoration (~0.18 m) could be either unnamed thing; by size alone the 0.25 m one is the better fit ...
     assert HM.rank_candidates("decoration", named, hyp)[0]["id"] == "appeared_0"
-    # ... but when the 0.1 m one looks like a decoration, it goes first
+    # ... but when the 0.1 m one looks like a decoration, it goes first (kinds weighted equally here; by default an
+    # anonymous thing, there before the change, counts less than one that appeared)
     sim = lambda ids: {i: (0.9 if i == "unknown_0" else None) for i in ids}
-    assert HM.rank_candidates("decoration", named, hyp, similarity=sim)[0]["id"] == "unknown_0"
+    same = {"anonymous": 1.0}
+    assert HM.rank_candidates("decoration", named, hyp, similarity=sim, kind_weight=same)[0]["id"] == "unknown_0"
+    assert HM.rank_candidates("decoration", named, hyp, similarity=sim)[0]["id"] == "appeared_0"
     # size still rules out a look-alike that cannot be the target: 0.1 m is not "books"
     assert HM.rank_candidates("books", named, hyp, similarity=sim)[0]["id"] == "appeared_0"
-    ranked = HM.rank_candidates("cup", named, hyp, receptacle_prior={"table_0": 0.7})
+    ranked = HM.rank_candidates("cup", named, hyp, receptacle_prior={"table_0": 0.7}, kind_weight=same)
     ids = [c["id"] for c in ranked]
     assert "table_0" in ids and ids.index("unknown_0") < ids.index("appeared_0")  # cup-sized and on the likely table
 
@@ -90,3 +93,18 @@ def test_add_to_room_json_lists_unknowns_under_their_support():
     e = next(e for e in room["table_0"]["contains"] if e["id"] == "unknown_0")
     assert e["class"] == HM.UNKNOWN_CLASS and "seen, never recognised" in e["status"]
     assert len(ROOM["table_0"]["contains"]) == 1          # the input is not changed
+
+
+def test_plural_class_match_and_appeared_before_anonymous():
+    assert HM.class_match("books", "book") == 1.0 and HM.class_match("glass", "glass") == 1.0
+    assert HM.class_match("books", "bookcase") == 0.0
+    hyp = {"unknown_5": {"kind": "anonymous", "centroid": [0, 0, 0], "size_m": 0.3, "P": 1.0, "support": "floor_0"},
+           "appeared_2": {"kind": "appeared", "centroid": [1, 0, 0], "size_m": 0.2, "P": 0.6, "support": "floor_0"}}
+    assert HM.rank_candidates("books", {}, hyp)[0]["id"] == "appeared_2"
+
+
+def test_appeared_region_smaller_than_target_is_not_penalised():
+    hyp = {"appeared_0": {"kind": "appeared", "centroid": [0, 0, 0], "size_m": 0.08, "P": 0.8, "support": "floor_0"},
+           "appeared_1": {"kind": "appeared", "centroid": [1, 0, 0], "size_m": 1.5, "P": 0.8, "support": "floor_0"}}
+    r = HM.rank_candidates("lamp", {}, hyp)
+    assert [c["id"] for c in r] == ["appeared_0", "appeared_1"] and r[0]["score"] == pytest.approx(0.8 * 0.5)
