@@ -120,3 +120,24 @@ def test_trim_on_a_wall_is_not_a_thing(room):
     owner = np.concatenate([room["owner"], np.full(len(trim), -1)])
     cl = H.clutter_clusters(pts, owner, cfg())
     assert len(cl) == 2 and all(np.linalg.norm(h["centroid"] - trim.mean(0)) > 0.2 for h in cl)
+
+
+def _view(depth_value, K, shape=(48, 64)):
+    """A camera at the origin looking down +z (OpenCV), seeing a flat wall at depth_value."""
+    return np.eye(4), np.full(shape, depth_value), np.ones(shape, bool)
+
+
+def test_seen_free_share_needs_the_memory_to_have_seen_through():
+    K = np.array([[50.0, 0, 32], [0, 50.0, 24], [0, 0, 1]])
+    region = np.array([[0.0, 0.0, 2.0], [0.1, 0.0, 2.0]])
+    assert H.seen_free_share([region], [_view(4.0, K)], K, 0.1) == [1.0]      # wall at 4 m: seen through at 2 m
+    assert H.seen_free_share([region], [_view(1.5, K)], K, 0.1) == [0.0]      # something in front: never seen
+    assert H.seen_free_share([region], [_view(2.05, K)], K, 0.1) == [0.0]     # surface right there: not free
+    behind = region * [1, 1, -1]                                                # behind the camera: not in view
+    assert H.seen_free_share([region, behind], [_view(4.0, K)], K, 0.1) == [1.0, 0.0]
+
+
+def test_unexplained_regions_keep_their_points():
+    a = box((1, 1, 0.8), (1.1, 1.1, 0.9))
+    out = H.unexplained_regions([a], [{"voxels": len(a), "frames_seeing": 5}], [], cfg())
+    assert out[0]["points"] is a

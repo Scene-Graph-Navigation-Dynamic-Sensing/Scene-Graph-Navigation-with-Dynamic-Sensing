@@ -282,3 +282,20 @@ H3's direction holds offline: +14 points within 3. This is not the full H3 test 
 | Compact, 10 relevant + changes | 181 |
 
 The accuracy half of H4 still needs LLM runs.
+
+### Phase 1, the three fixes on 7 episodes (2026-12-16)
+- `v2`: fix 1. An appeared region needs at least half its points seen through by a memory frame (`hyp_seen_free_share` 0.5).
+- `v2s`: fix 1 and fix 2 (`hyp_novel_min_voxels` 12 instead of 25).
+- Both runs carry the fix 3 diagnosis.
+
+| Run | Unnamed objects caught | All caught (named or hypotheses) | False changes per episode | E2 found within 3 |
+|---|---:|---:|---:|---:|
+| v1 (before) | 1/16 | 11/32 | 4.1 | 7/28 |
+| v2 | 1/16 | 11/32 | **1.4** | 7/28 |
+| v2s | 2/16 | 12/32 | 2.3 | 8/28 |
+
+- **Fix 1 works:** false changes fall from 29 to 10 with no recall lost. The house episode falls from 25 to 6. `v2` (25 cells) stays the default.
+- **Fix 2:** gains one 15–40 cm object and costs 6 false changes. Not worth it alone.
+- **Fix 3 finds the real bottleneck:** of the 16 unnamed objects that left their place, 10 had an anonymous object at the old place, so coverage is 62%. Its decision was present 7 times, deferred 3 times and absent 0 times. The anonymous groups (median ~0.4 m) are bigger than the small objects (12 of 16 under 15 cm). A cup leaving a shelf group barely moves the group's belief.
+
+**Next:** vanished *regions*, the mirror of appeared regions. Cluster the background voxels that the new visit saw through, whichever group they belong to, and keep a cluster seen through in at least 3 frames as `vanished`. This tests what changed at voxel scale, not at group scale.

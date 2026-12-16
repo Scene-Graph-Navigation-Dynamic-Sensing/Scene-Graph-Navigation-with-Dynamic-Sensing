@@ -103,13 +103,16 @@ def score_episode(ep: Path, memory: str, updated: str, memory_source: Path | Non
         c_new = np.asarray(new["obb"]["center"], float) if new else None
         if c_old is not None and c_new is not None and np.linalg.norm(c_new - c_old) <= MOVED_M:
             c_new = None                                # did not really move (carry of a few cm): nothing appears
+        old_any = sorted(near(hyps, ("anonymous", "vanished"), c_old, R), key=lambda h: np.linalg.norm(h["c"] - c_old))
+        old_hyp = ({k: old_any[0].get(k) for k in ("id", "kind", "P", "label", "coverage", "size_m",
+                                                    "frames_with_evidence")} if old_any else None)
         v = near(hyps, ("vanished",), c_old, R)
         a = near(hyps, ("appeared",), c_new, R)
         used.update(id(h) for h in v + a)
         rows.append({"gt": gid, "class": (old or new or {}).get("class", "?"), "change": typ, "in_memory": gid in held,
                      "size_m": round(float(size), 3), "vanish_caught": bool(v), "appear_caught": bool(a),
                      "caught": bool(v or a), "by": [h["id"] for h in v + a],
-                     "named": named.get(gid) if named else None,
+                     "named": named.get(gid) if named else None, "old_place_hyp": old_hyp,
                      "either": bool(v or a or (named or {}).get(gid))})
     # a hypothesis near any change's old or new place is not false, even if another change "used" it
     places = [np.asarray(n["obb"]["center"], float) for g in changed for n in (gt_mem.get(g), gt_new.get(g)) if n]
@@ -147,6 +150,14 @@ def table(results: list[dict]) -> list[str]:
     n_ep = len(results)
     n_false = sum(len(r["false"]) for r in results)
     hyps_ch = sum(r["counts"]["vanished"] + r["counts"]["appeared"] for r in results)
+    gone = [r for r in rows if not r["in_memory"] and r["change"] in ("remove", "group remove", "move", "carry")]
+    have = [r for r in gone if r.get("old_place_hyp")]
+    labels = {}
+    for r in have:
+        lab = r["old_place_hyp"].get("label") or "?"
+        labels[lab] = labels.get(lab, 0) + 1
+    lines += ["", f"Vanish diagnosis, objects not in memory that left their place: {len(gone)}; an anonymous object at "
+              f"the old place for {len(have)} (coverage); its decision: {labels or 'none'} (absent = caught)."]
     lines += ["", f"False hypotheses (vanished / appeared near no change): {n_false} over {n_ep} episode(s) "
               f"({n_false / max(n_ep, 1):.1f} per episode); of {hyps_ch} change hypotheses, precision "
               f"{pct(hyps_ch - n_false, hyps_ch)}.",
@@ -193,11 +204,13 @@ def main() -> int:
     res = score_episode(args.episode, args.memory, args.updated, args.memory_source, args.radius, args.min_share, named)
     lines = [f"# Change hypotheses on {res['episode']}: `{args.updated}` (memory `{args.memory}`)", "",
              f"Hypotheses: {res['counts']}. Radius {args.radius} m (or half the object's size).", ""] + table([res])
-    lines += ["", "| GT object | change | in memory | size | vanish | appear | by | named covis right |",
-              "|---|---|---|---:|---|---|---|---|"]
+    lines += ["", "| GT object | change | in memory | size | vanish | appear | by | named covis right | at old place |",
+              "|---|---|---|---:|---|---|---|---|---|"]
     lines += [f"| {r['class']}_{r['gt']} | {r['change']} | {'yes' if r['in_memory'] else 'no'} | {r['size_m']} | "
               f"{'yes' if r['vanish_caught'] else '-'} | {'yes' if r['appear_caught'] else '-'} | {', '.join(r['by']) or '-'} | "
-              f"{'-' if r['named'] is None else ('yes' if r['named'] else 'no')} |" for r in res["rows"]]
+              f"{'-' if r['named'] is None else ('yes' if r['named'] else 'no')} | "
+              + (f"{r['old_place_hyp']['id']} {r['old_place_hyp']['label']} P {r['old_place_hyp']['P']} "
+                 f"cov {r['old_place_hyp']['coverage']}" if r.get("old_place_hyp") else "-") + " |" for r in res["rows"]]
     if res["false"]:
         lines += ["", "False hypotheses: " + "; ".join(f"{f['id']} ({f['kind']}, {f['size_m']} m) at {f['centroid']}"
                                                       for f in res["false"])]

@@ -555,7 +555,24 @@ def main():
         hyp_novel = targeted.novel_regions([observations[k] for k in nov_keys], mem_tree, memory_map.bounds, ncfg)
         obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
         hyp["novel_regions"] = len(hyp_novel["regions"])
-        for h in H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], obs_pts, ccfg):
+        unexplained = H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], obs_pts, ccfg)
+        if unexplained and ccfg["hyp_seen_free_share"] > 0:
+            from ace_utils import read_K
+            K_mem = read_K(memory_dir)
+
+            def mem_views():
+                for j in range(0, len(memory_frames.names), ccfg["hyp_seen_free_stride"]):
+                    point, valid = memory_frames.geometry(j)
+                    yield memory_frames.poses[j], point[..., 2], valid
+
+            # the unexplained regions' points again (unexplained_regions keeps region order, drops explained ones)
+            shares = H.seen_free_share([h["points"] for h in unexplained], mem_views(), K_mem,
+                                       ccfg["hyp_seen_free_slack_m"])
+            hyp["unobserved_dropped"] = sum(sh < ccfg["hyp_seen_free_share"] for sh in shares)
+            for h, sh in zip(unexplained, shares):
+                h["seen_free_share"] = round(sh, 3)
+            unexplained = [h for h in unexplained if h["seen_free_share"] >= ccfg["hyp_seen_free_share"]]
+        for h in unexplained:
             h["P"] = H.presence_from_support(h["frames_seeing"], ccfg["hyp_novel_min_frames"])
             h["support"] = H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)
             hyp["appeared"].append(h)
@@ -563,8 +580,9 @@ def main():
             h["id"] = f"appeared_{k}"
         hyp["time_s"]["appeared"] = round(time.time() - t, 1)
         write_hypotheses(sg_dir / f"{args.scene_name}_hypotheses.json", hyp, args, summary)
-        logger.info(f"[6b hypotheses] {len(hyp['appeared'])} appeared (of {hyp['novel_regions']} new-geometry regions, "
-                    f"the rest explained by new-video detections)")
+        logger.info(f"[6b hypotheses] {len(hyp['appeared'])} appeared (of {hyp['novel_regions']} new-geometry regions; "
+                    f"{hyp.get('unobserved_dropped', 0)} dropped as space the memory never saw, the rest explained by "
+                    f"new-video detections)")
 
     from run_dovsg_update import UpdateViewDataset
 
@@ -680,9 +698,10 @@ def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
                               frames_with_evidence=h.get("frames_with_evidence")))
     for h in hyp["appeared"]:
         rows.append(H.to_json(h, "appeared", P=h.get("P"), support=h.get("support"), voxels=h["voxels"],
-                              frames_seeing=h["frames_seeing"], explained_share=h["explained_share"]))
+                              frames_seeing=h["frames_seeing"], explained_share=h["explained_share"],
+                              seen_free_share=h.get("seen_free_share")))
     out = {"memory": args.memory, "scene_name": args.scene_name, "frame": "memory map (gravity aligned)",
-           "novel_regions": hyp.get("novel_regions"),
+           "novel_regions": hyp.get("novel_regions"), "unobserved_dropped": hyp.get("unobserved_dropped", 0),
            "counts": {k: sum(r["kind"] == k for r in rows) for k in ("anonymous", "vanished", "appeared")},
            "time_s": hyp["time_s"], "hypotheses": rows}
     path.write_text(json.dumps(out, indent=1))

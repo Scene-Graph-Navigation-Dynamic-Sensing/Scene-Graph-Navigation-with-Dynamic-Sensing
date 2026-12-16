@@ -48,6 +48,9 @@ DEFAULTS = {
     "hyp_novel_frame_stride": 2,
     "hyp_novel_min_voxels": 25,      # 25 cells of 2 cm: a cup's visible side
     "hyp_novel_min_frames": 3,
+    "hyp_seen_free_share": 0.5,      # an appeared region needs at least this share of its points seen THROUGH by
+    "hyp_seen_free_slack_m": 0.10,   # some memory frame (memory depth beyond the point by this): it was empty then,
+    "hyp_seen_free_stride": 2,       # not just never looked at (every n-th memory frame is checked)
     "hyp_explain_distance_m": 0.05,  # a new-geometry point this close to a new-video object is explained by it
     "hyp_explained_share": 0.3,      # a region with at least this share explained is not a hypothesis
     "hyp_support_gap_m": 0.08,       # support: what lies at most this far below the object's bottom
@@ -275,7 +278,37 @@ def unexplained_regions(region_points: list[np.ndarray], regions: list[dict], ob
         ext = p.max(0) - p.min(0) + cfg.get("novel_voxel_m", 0.02)
         out.append({"centroid": p.mean(0), "extent": ext, "bottom_z": float(p[:, 2].min()),
                     "voxels": int(r.get("voxels", len(p))), "frames_seeing": int(r.get("frames_seeing", 0)),
-                    "best_frame": r.get("best_frame"), "explained_share": round(share, 3)})
+                    "best_frame": r.get("best_frame"), "explained_share": round(share, 3), "points": p})
+    return out
+
+
+def seen_free_share(points: list[np.ndarray], frames, K: np.ndarray, slack: float) -> list[float]:
+    """Per region (points in the memory map's frame): the share of its points that at least one memory frame saw
+    through: in view, and the memory depth at that pixel is beyond the point by more than `slack`. New geometry in
+    space the memory never observed (another room, behind furniture) is not evidence that something appeared.
+
+    frames: iterable of (c2w 4x4 pose, depth HxW, valid HxW) in the memory map's frame; K: 3x3 for that depth."""
+    if not points:
+        return []
+    allp = np.concatenate(points)
+    seen = np.zeros(len(allp), bool)
+    for pose, depth, valid in frames:
+        c = (allp - pose[:3, 3]) @ pose[:3, :3]
+        z = c[:, 2]
+        ok = np.where((z > 0.05) & ~seen)[0]
+        if len(ok) == 0:
+            continue
+        u = np.round(c[ok, 0] / z[ok] * K[0, 0] + K[0, 2]).astype(int)
+        v = np.round(c[ok, 1] / z[ok] * K[1, 1] + K[1, 2]).astype(int)
+        h, w = depth.shape
+        inn = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        ok, u, v = ok[inn], u[inn], v[inn]
+        through = valid[v, u] & (depth[v, u] > z[ok] + slack)
+        seen[ok[through]] = True
+    out, a = [], 0
+    for p in points:
+        out.append(float(seen[a:a + len(p)].mean()) if len(p) else 0.0)
+        a += len(p)
     return out
 
 
