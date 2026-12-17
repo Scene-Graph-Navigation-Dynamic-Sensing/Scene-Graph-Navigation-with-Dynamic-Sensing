@@ -36,11 +36,13 @@ def test_load_and_as_nodes(tmp_path):
 def test_compact_prompt_is_short_and_lists_changes():
     text = HM.compact_prompt(ROOM, relevant=["books_3"], hypotheses=HYPS[:3])
     assert "table_0 (table): 1 item" in text and "floor_0 (floor): 2 items" in text
-    assert "books_3 (books) | on table_0 | stale, last seen on shelf_1" in text
+    assert "books_3 (books) | on table_0 (table) | stale, last seen on shelf_1" in text
     assert "table_0 (table) | on floor_0" not in text                     # not relevant: not listed as an object
     assert "appeared_0: an unnamed object (~0.25 m) appeared on tv_stand_2 (P 0.80)" in text
     assert "is gone" in text
     assert HM.token_estimate(text) < HM.token_estimate(json.dumps(ROOM, indent=2)) * 3
+    # a relevant receptacle says what it holds (the relation seen from its side)
+    assert "table_0 (table) | on floor_0 (floor) | holds books_3 (books)" in HM.compact_prompt(ROOM, ["table_0"])
 
 
 def test_relevant_ids_orders_and_filters():

@@ -112,9 +112,12 @@ def add_to_room_json(room_json: dict, nodes: dict[str, dict], root_id: str = "fl
 
 # ─── M5: compact, change-centric prompt ───
 
-def _line(entry: dict, parent: str) -> str:
-    bits = [f"{entry['id']} ({entry['class']})", f"{entry.get('relation', 'on')} {parent}"]
+def _line(entry: dict, parent: str, parent_class: str | None = None, holds: list[str] = ()) -> str:
+    where = f"{parent} ({parent_class})" if parent_class and parent_class != "?" else parent
+    bits = [f"{entry['id']} ({entry['class']})", f"{entry.get('relation', 'on')} {where}"]
     bits += entry.get("also", [])
+    if holds:                                           # what rests on it: the relation seen from its side
+        bits.append("holds " + ", ".join(holds))
     if entry.get("status"):
         bits.append(entry["status"] + (f", last seen on {entry['last_seen_on']}" if entry.get("last_seen_on") else ""))
     return " | ".join(bits)
@@ -124,20 +127,23 @@ def compact_prompt(room_json: dict, relevant: Iterable[str] | None = None, hypot
                    max_objects: int = 25) -> str:
     """The room for the LLM in a few lines.
 
-    RECEPTACLES  every receptacle once, with how many things it holds
-    OBJECTS      the relevant ones (e.g. top-k by get_yoloe_similarity to the command) with relation, side
-                 relations and status; all objects when relevant is None (up to max_objects)
+    RECEPTACLES  every receptacle once, with its class and how many things it holds
+    OBJECTS      the relevant ones (e.g. top-k by get_yoloe_similarity to the command) with relation (to the
+                 support, named with its class), side relations, what it holds itself, and status; all objects when
+                 relevant is None (up to max_objects)
     CHANGES      the hypotheses: what appeared, what an unnamed thing's disappearance, what unnamed things are where
     """
     rel = None if relevant is None else set(relevant)
     recs, objs = [], []
+    holds = {rec_id: [f"{e['id']} ({e.get('class', '?')})" for e in rec.get("contains", [])]
+             for rec_id, rec in room_json.items()}
     for rec_id, rec in room_json.items():
         n = len(rec.get("contains", []))
         recs.append(f"{rec_id} ({rec.get('class', '?')}): {n} item{'s' if n != 1 else ''}"
                     + (" [searched]" if rec.get("searched") else ""))
         for e in rec.get("contains", []):
             if rel is None or e["id"] in rel:
-                objs.append(_line(e, rec_id))
+                objs.append(_line(e, rec_id, rec.get("class"), holds.get(e["id"], [])))
     lines = ["RECEPTACLES:"] + [f"- {r}" for r in recs]
     lines += ["OBJECTS:"] + [f"- {o}" for o in objs[:max_objects]]
     if len(objs) > max_objects:

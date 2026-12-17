@@ -58,6 +58,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--searched", nargs="*", default=[],
                    help="Node ids already visited without finding the target; grounding picks another place "
                         "(task_planning/object_search.py)")
+    p.add_argument("--hypotheses", action="store_true",
+                   help="also offer <scene>_hypotheses.json's appeared hypotheses as places (env TASK_HYPOTHESES=1)")
     return p
 
 
@@ -96,9 +98,13 @@ def main() -> None:
         elif client.is_stub:
             logger.warning("Gemini client in stub mode (no/invalid API key) -- returning a placeholder plan.")
 
+    # TASK_HYPOTHESES=1 (or --hypotheses): also offer the scene's recognition-free change hypotheses
+    # (<scene>_hypotheses.json next to the pkl; appeared ones, prompt rule 8) as places to go
+    hyps = args.hypotheses or os.environ.get("TASK_HYPOTHESES", "") not in ("", "0")
+
     def run(c):
         return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
-                    with_relations=not args.names_only, searched=tuple(args.searched))
+                    with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps)
 
     t0 = time.time()
     try:

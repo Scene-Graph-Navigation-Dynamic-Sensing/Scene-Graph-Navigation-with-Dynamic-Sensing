@@ -9,6 +9,12 @@ scene graph that prepare_3rscan.py built (voxel geometry, ground-truth objects):
 
   names       the room JSON with names only (the planner as it was)
   relations   the same JSON with relation types, side edges and status
+  compact     H4 (docs/research_plan_unrecognised_changes.md, M5): task_planning.hypothesis_memory.compact_prompt
+              with relations: every receptacle once with its item count, and only the --compact_k objects most
+              like the query (YOLOE text-tower cosine of "a <class>" against the query; 3RScan's ground-truth
+              objects have no image embedding), each with its relation, side relations and status
+  compact_all the compact format with every object (separates the format from the selection)
+--modes picks them (default: names relations).
 
 Score: the id Gemini picks is the target. Chance = 1 / (objects of that class).
 Results are split by whether our graph contains the relation the query uses,
@@ -110,6 +116,11 @@ def main():
     ap.add_argument("--sleep", type=float, default=7.0, help="seconds between API calls (free tier: ~10 a minute)")
     ap.add_argument("--retries", type=int, default=6, help="retries of a rate-limited or unavailable call")
     ap.add_argument("--dry_run", action="store_true", help="make the queries and the coverage numbers only")
+    ap.add_argument("--modes", nargs="+", default=["names", "relations"],
+                    choices=["names", "relations", "compact", "compact_all"])
+    ap.add_argument("--compact_k", type=int, default=10, help="objects the compact prompt keeps")
+    ap.add_argument("--text_weights", default="/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg.pt",
+                    help="YOLOE text-prompt weights for the compact prompt's relevance")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     out = args.out or args.root / "grounding"
@@ -138,6 +149,7 @@ def main():
         client = GeminiClient("", model=args.model or "gemini-2.5-flash")
     if client.is_stub:
         sys.exit("No model: no Gemini API key ($GEMINI_API_KEY or code/.env), or no Ollama server running.")
+    relevance = _relevance(args.text_weights) if "compact" in args.modes else None
     cache_path = out / "answers.jsonl"
     done = {}
     if cache_path.exists():
@@ -147,15 +159,16 @@ def main():
                 done[(r["scan"], r["query"], r["mode"])] = r       # API errors of older runs are asked again
     with cache_path.open("a") as cache:
         for n, q in enumerate(queries):
-            for mode in ("names", "relations"):
+            for mode in args.modes:
                 key = (q["scan"], q["query"], mode)
                 if key in done:
                     continue
-                room, valid = scan_room(metas[q["scan"]], with_relations=mode == "relations")
+                room, valid = scan_room(metas[q["scan"]], with_relations=mode != "names")
+                text = prompt_text(room, q, mode, relevance, args.compact_k)
                 thought, picked = None, None
                 for attempt in range(args.retries + 1):
                     try:
-                        thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0)
+                        thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0, room_text=text)
                         break
                     except ValueError as e:          # unparseable or invented id: a wrong answer
                         thought = f"error: {e}"
@@ -167,7 +180,8 @@ def main():
                         wait = min(60 * 2 ** attempt, 600)
                         logger.warning(f"API busy ({str(e)[:60]}); retrying in {wait} s")
                         time.sleep(wait)
-                r = {**q, "mode": mode, "picked": picked, "correct": picked == q["target"], "thought": thought}
+                r = {**q, "mode": mode, "picked": picked, "correct": picked == q["target"], "thought": thought,
+                     "prompt_tokens": _tokens(room, text)}
                 done[key] = r
                 cache.write(json.dumps(r) + "\n")
                 cache.flush()
@@ -176,11 +190,44 @@ def main():
             if (n + 1) % 20 == 0:
                 logger.info(f"{n + 1}/{len(queries)} queries answered")
 
-    rows = [done[(q["scan"], q["query"], m)] for q in queries for m in ("names", "relations")
+    rows = [done[(q["scan"], q["query"], m)] for q in queries for m in args.modes
             if (q["scan"], q["query"], m) in done]
-    report = make_report(queries, rows, getattr(client, "model", "?"))
+    report = make_report(queries, rows, getattr(client, "model", "?"), args.modes)
     (out / "report.md").write_text(report)
     print(report)
+
+
+def _relevance(text_weights: str):
+    """(query, [classes]) -> cosines, from YOLOE's text tower; embeddings cached by text."""
+    import numpy as np
+    from semantic_decoding.yoloe_embedder import YOLOETextModel
+    model, cache = YOLOETextModel(text_weights), {}
+
+    def emb(texts):
+        new = [t for t in dict.fromkeys(texts) if t not in cache]
+        if new:
+            cache.update(zip(new, model(new)))
+        return np.stack([cache[t] for t in texts])
+
+    return lambda query, classes: (emb([f"a {c}" for c in classes]) @ emb([query])[0]).tolist()
+
+
+def prompt_text(room: dict, q: dict, mode: str, relevance, k: int) -> str | None:
+    """The room as the model reads it in this mode (None: the indented room JSON, as the planner sends it)."""
+    from task_planning import hypothesis_memory as HM
+    if mode in ("names", "relations"):
+        return None
+    if mode == "compact_all":
+        return HM.compact_prompt(room, None, max_objects=10 ** 6)
+    objs = [(e["id"], e["class"]) for v in room.values() for e in v.get("contains", [])]
+    sims = relevance(q["query"], [c for _, c in objs])
+    rel = HM.relevant_ids({i: s for (i, _), s in zip(objs, sims)}, k=k)
+    return HM.compact_prompt(room, rel, max_objects=k)
+
+
+def _tokens(room: dict, text: str | None) -> int:
+    from task_planning import hypothesis_memory as HM
+    return HM.token_estimate(text if text is not None else json.dumps(room, indent=2))
 
 
 def _transient(e: Exception) -> bool:
@@ -188,7 +235,10 @@ def _transient(e: Exception) -> bool:
     return any(k in text for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL", "timed out"))
 
 
-def make_report(queries: list[dict], rows: list[dict], model: str) -> str:
+def make_report(queries: list[dict], rows: list[dict], model: str, modes=("names", "relations")) -> str:
+    names = {"names": "Names only", "relations": "Names + relations", "compact": "Compact (top-k)",
+             "compact_all": "Compact, all objects"}
+
     def acc(sel, mode):
         r = [x for x in rows if x["mode"] == mode and sel(x)]
         return f"{100 * sum(x['correct'] for x in r) / len(r):.0f}% ({sum(x['correct'] for x in r)}/{len(r)})" if r else "-"
@@ -197,11 +247,12 @@ def make_report(queries: list[dict], rows: list[dict], model: str) -> str:
         qs = [q for q in queries if sel(q)]
         return f"{100 * sum(1 / q['n_same'] for q in qs) / len(qs):.0f}%" if qs else "-"
 
-    lines = ["# Goal grounding on 3RScan: names only vs names + relations", "",
+    lines = [f"# Goal grounding on 3RScan: {', '.join(names[m] for m in modes)}", "",
              f"{len(queries)} queries, each naming one of at least two objects of its class by a 3DSSG relation "
-             "only it has. Same scene graphs (voxel geometry on ground-truth objects), same prompt, "
+             "only it has. Same scene graphs (voxel geometry on ground-truth objects), same system prompt, "
              f"{model} at temperature 0.", "",
-             "| Queries | n | Chance | Names only | Names + relations |", "|---|---:|---:|---:|---:|"]
+             "| Queries | n | Chance | " + " | ".join(names[m] for m in modes) + " |",
+             "|---|---:|---:|" + "---:|" * len(modes)]
     groups = [("all", lambda x: True),
               ("our graph has the relation", lambda x: x["graph_has"]),
               ("our graph lacks it", lambda x: not x["graph_has"])]
@@ -209,13 +260,28 @@ def make_report(queries: list[dict], rows: list[dict], model: str) -> str:
                for p, _ in Counter(q["phrase"] for q in queries).most_common()]
     for name, sel in groups:
         n = sum(1 for q in queries if sel(q))
-        lines.append(f"| {name} | {n} | {chance(sel)} | {acc(sel, 'names')} | {acc(sel, 'relations')} |")
-    fixed = [x for x in rows if x["mode"] == "relations" and x["correct"]
-             and not any(y["mode"] == "names" and y["correct"] and y["query"] == x["query"] and y["scan"] == x["scan"]
-                         for y in rows)]
-    lines += ["", f"Right only with relations: {len(fixed)}. Examples:", ""]
-    lines += [f"- {x['scan'][:8]}: '{x['query']}' -> {x['picked']}" for x in fixed[:10]]
+        lines.append(f"| {name} | {n} | {chance(sel)} | " + " | ".join(acc(sel, m) for m in modes) + " |")
+    tok = {m: [x["prompt_tokens"] for x in rows if x["mode"] == m and x.get("prompt_tokens")] for m in modes}
+    if any(tok.values()):
+        lines += ["", "| Mode | median room tokens | mean |", "|---|---:|---:|"]
+        lines += [f"| {names[m]} | {sorted(v)[len(v) // 2]} | {sum(v) / len(v):.0f} |" for m, v in tok.items() if v]
+    pairs = [(a, b) for a, b in (("names", "relations"), ("relations", "compact"), ("relations", "compact_all"))
+             if a in modes and b in modes]
+    for a, b in pairs:
+        by = {(x["scan"], x["query"], x["mode"]): x["correct"] for x in rows}
+        both = [(by[(q["scan"], q["query"], a)], by[(q["scan"], q["query"], b)]) for q in queries
+                if (q["scan"], q["query"], a) in by and (q["scan"], q["query"], b) in by]
+        only_a, only_b = sum(x and not y for x, y in both), sum(y and not x for x, y in both)
+        lines += ["", f"{names[a]} vs {names[b]} on the same {len(both)} queries: right only with {names[a]} "
+                  f"{only_a}, only with {names[b]} {only_b}; exact McNemar p = {_mcnemar(only_a, only_b):.3f}."]
     return "\n".join(lines) + "\n"
+
+
+def _mcnemar(b: int, c: int) -> float:
+    """Two-sided exact McNemar (binomial) p-value on the discordant pairs."""
+    from math import comb
+    n, k = b + c, min(b, c)
+    return 1.0 if n == 0 else min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
 
 
 if __name__ == "__main__":
