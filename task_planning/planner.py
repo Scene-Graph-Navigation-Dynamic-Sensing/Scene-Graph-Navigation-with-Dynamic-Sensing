@@ -143,7 +143,9 @@ def plan(
         raise ValueError("Every node of the scene graph was searched; nothing left to try.")
 
     tools = None
-    if semantic_decoding_cfg is not None:
+    # a client that cannot make function calls (the local Ollama model) would write the call out as text and
+    # never name a place: it gets no tool, and ground() tells it to decide from the JSON
+    if semantic_decoding_cfg is not None and getattr(gemini_client, "supports_tools", True):
         space = data.get("embedding_space")
         if space == "yoloe":
             def _build_text_embedder():
@@ -197,7 +199,8 @@ def plan(
         command=command,
         room=Path(scene_graph_path).stem,
         receptacle_id=receptacle_id,
-        receptacle_class=scene_graph.object_nodes[receptacle_id].node_class,
+        receptacle_class=(scene_graph.object_nodes[receptacle_id].node_class if receptacle_id in scene_graph.object_nodes
+                          else hyp_nodes[receptacle_id]["class"]),
         navigation_target=centroid,
         thought=thought,
         raw_response=response,

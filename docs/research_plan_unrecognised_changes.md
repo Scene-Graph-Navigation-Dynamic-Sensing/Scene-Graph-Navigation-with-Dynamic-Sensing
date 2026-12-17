@@ -376,3 +376,29 @@ DA3 against ZED depth in the same frame, after one scale per frame: 68% of pixel
 - First version: E2 within 3 fell from 7 to 4 of 28. The demoted lamp was the target itself: pushed 0.3 m, and covis had already moved it to where it saw it.
 - With objects that covis saw this visit exempted (present or moved, from `<scene>_dynamism.json`), E2 is unchanged at 7/28 (v5 and v6). No candidate is demoted, because the stale named candidates that remain (a vase, a laptop) were never re-observed.
 - So it is neutral on this benchmark. It only matters when a vanished place lies under a stale named object that covis did not already handle.
+
+### Phase 1, H4 grounding with a local LLM (2026-12-17): H4 met, with a caveat
+`evaluation/grounding/ground_3rscan.py`, Qwen2.5-7B-instruct through Ollama, the 98 Replica grounding queries. McNemar is exact and paired against the full Room JSON with relations.
+
+| Prompt | Accuracy | Median tokens | McNemar p vs full |
+|---|---:|---:|---:|
+| Names only | 30% | — | — |
+| Full Room JSON + relations | 51% | 770 | — |
+| Compact, top-10 by YOLOE relevance (v2) | 49% | 199 (26%) | 0.832 |
+| Compact, every object (v2) | 49% | 329 | 0.815 |
+| Compact v1 (no support class, no "holds") | 42% / 47% | — | — |
+
+- **Growth** (`prompt_growth.py`, 1–32 merged scans, tokens = a·objects^b): full b = 1.02, compact-all b = 1.04, compact top-k b = 0.39. At 467 objects: 750 against 19,257 tokens (4%).
+- **Caveat:** the v2 format (support class, and what an object holds) was written after seeing v1's 42%. It needs a held-out query split and a second LLM.
+
+### Phase 1, H3 in Isaac Sim, first layout: three covis fixes (2026-12-17)
+Setup in `evaluation/dynamic/h3_isaac_trials.py`: Replica room_0, YOLOE memory `room0_yoloe_memory`; the basket, pot, candle (unrecognised) and vase (recognised) moved per layout, plus an unmoved chair; one new visit (exploration), covis + hypotheses, then `sim_go_to.sh --search 5 --nav2` with and without `TASK_HYPOTHESES`; LLM Qwen2.5-7B.
+
+Layout 0 found three faults, now fixed:
+- **No floor space read as "seen empty".** `seen_free_share` used `edge_free_mask`, which drops slanted surfaces. From the Go2's 0.5 m camera the floor beyond ~1 m has a 5×5 depth spread of ~7%, so it was all dropped and nothing placed on the floor could become "appeared". Now `hypotheses.through_depth`: every valid pixel, with the nearest depth of its 5×5 window (a flying pixel cannot fake "seen through"). room_0 floor cells seen empty: 4 → 191 of 665 (`memory_seen_floor.py`).
+- **A dismissed detection hid new geometry.** The candle, detected with the floor around it as "wood duck" (0.9 m wide), was dismissed as "in the memory map already" yet still counted as explaining its new geometry. Now only new-video objects the update keeps explain a region.
+- **Every region's fate is recorded** (`novel_detail` in `<scene>_hypotheses.json`: explained, memory never saw it, kept).
+- With the fixes, layout 0's vase and candle become "appeared" hypotheses 0.11 m and 0.05 m from their true places. The basket sat where the memory never looked (behind the stool), which is correctly not a change. Targets are now placed only in cells the memory saw empty.
+- **Infinigen re-check (v9 = v6 settings + these fixes):** identical to v6 (21/32 caught, 10/16 unnamed, 1.1 false per episode). The fixes add no false changes.
+
+Harness fixes: the planner gives the Ollama client no tools (it wrote tool calls as text) and asks once more on an unusable answer; a hypothesis chosen as the receptacle no longer crashes `plan()`; the Go2 wedged itself against the couch for good, so every search now starts from a fresh sim (`docker restart`, objects placed again, the Go2 at its spawn). H3 results: pending (4 layouts running; 10–12 are needed for the paired test).

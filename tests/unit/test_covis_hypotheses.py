@@ -169,3 +169,14 @@ def test_vanished_regions_only_within_allowed_voxels():
     ok = np.ones(len(pts), bool)
     assert len(H.vanished_regions(pts, np.full(len(pts), -1), totals, ok, cfg(), within=ok)) == 1
     assert H.vanished_regions(pts, np.full(len(pts), -1), totals, ok, cfg(), within=~ok) == []
+
+
+def test_through_depth_keeps_a_slanted_floor_and_ignores_flying_pixels():
+    h, w = 60, 80
+    rows = np.arange(h, dtype=np.float32)[:, None]
+    z = np.repeat(1.0 + 0.08 * rows, w, axis=1)           # a floor at a grazing angle: 8 cm per pixel row
+    point = np.zeros((h, w, 3), np.float32); point[..., 2] = z
+    point[30, 40, 2] = 0.5                                  # one flying pixel in front
+    zmin, valid = H.through_depth(point, np.ones((h, w), bool))
+    assert valid[20, 20] and abs(zmin[20, 20] - z[18, 20]) < 1e-6   # nearest depth of the 5 x 5 window
+    assert zmin[30, 41] == 0.5                              # the near pixel is in its neighbours' windows

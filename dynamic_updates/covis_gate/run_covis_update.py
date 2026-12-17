@@ -570,15 +570,28 @@ def main():
         hyp_novel = targeted.novel_regions([observations[k] for k in nov_keys], mem_tree, memory_map.bounds, ncfg)
         obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
         hyp["novel_regions"] = len(hyp_novel["regions"])
-        unexplained = H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], obs_pts, ccfg)
+        # only new-video objects the update kept (matched, added, moved) explain new geometry. One dismissed as
+        # "in the memory map already" changes nothing in the graph: room_0's candle, detected with the floor around
+        # it as "wood duck" (0.9 m wide, mostly old floor), hid its own new geometry and left no trace
+        dismissed = {r["index"] for r in assoc["rows"] if r.get("decision") == "in the memory map already"}
+        explain_pts = [p for u, p in enumerate(obs_pts) if u not in dismissed]
+        # every region with its fate, for diagnosis: explained share first, all regions kept here
+        every = H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], explain_pts, {**ccfg, "hyp_explained_share": 2.0})
+        hyp["novel_detail"] = [{"centroid": [round(float(v), 3) for v in h["centroid"]], "voxels": h["voxels"],
+                                "frames_seeing": h["frames_seeing"], "explained_share": h["explained_share"],
+                                "fate": "explained" if h["explained_share"] >= ccfg["hyp_explained_share"] else "unexplained"}
+                               for h in every]
+        unexplained = H.unexplained_regions(hyp_novel["points"], hyp_novel["regions"], explain_pts, ccfg)
         if unexplained and ccfg["hyp_seen_free_share"] > 0:
             from ace_utils import read_K
             K_mem = read_K(memory_dir)
 
             def mem_views():
                 for j in range(0, len(memory_frames.names), ccfg["hyp_seen_free_stride"]):
-                    point, valid = memory_frames.geometry(j)
-                    yield memory_frames.poses[j], point[..., 2], valid
+                    n = memory_frames.names[j]
+                    point = np.load(memory_dir / "point" / f"{n}.npy")
+                    zmin, valid = H.through_depth(point, np.load(memory_dir / "mask" / f"{n}.npy").astype(bool))
+                    yield memory_frames.poses[j], zmin, valid
 
             # the unexplained regions' points again (unexplained_regions keeps region order, drops explained ones)
             shares = H.seen_free_share([h["points"] for h in unexplained], mem_views(), K_mem,
@@ -586,6 +599,10 @@ def main():
             hyp["unobserved_dropped"] = sum(sh < ccfg["hyp_seen_free_share"] for sh in shares)
             for h, sh in zip(unexplained, shares):
                 h["seen_free_share"] = round(sh, 3)
+                for d in hyp["novel_detail"]:
+                    if d["fate"] == "unexplained" and np.allclose(d["centroid"], h["centroid"], atol=2e-3):
+                        d["seen_free_share"] = round(sh, 3)
+                        d["fate"] = "kept" if sh >= ccfg["hyp_seen_free_share"] else "memory never saw it"
             unexplained = [h for h in unexplained if h["seen_free_share"] >= ccfg["hyp_seen_free_share"]]
         for h in unexplained:
             h["P"] = H.presence_from_support(h["frames_seeing"], ccfg["hyp_novel_min_frames"])
@@ -721,6 +738,7 @@ def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
                               seen_free_share=h.get("seen_free_share")))
     out = {"memory": args.memory, "scene_name": args.scene_name, "frame": "memory map (gravity aligned)",
            "novel_regions": hyp.get("novel_regions"), "unobserved_dropped": hyp.get("unobserved_dropped", 0),
+           "novel_detail": hyp.get("novel_detail", []),
            "counts": {k: sum(r["kind"] == k for r in rows) for k in ("anonymous", "vanished", "appeared")},
            "time_s": hyp["time_s"], "hypotheses": rows}
     path.write_text(json.dumps(out, indent=1))

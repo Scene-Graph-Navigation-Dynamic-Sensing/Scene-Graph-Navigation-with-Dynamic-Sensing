@@ -103,8 +103,14 @@ def main() -> None:
     hyps = args.hypotheses or os.environ.get("TASK_HYPOTHESES", "") not in ("", "0")
 
     def run(c):
-        return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
-                    with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps)
+        for attempt in range(2):     # an answer without a parseable CALL line (a small local model): ask once more
+            try:
+                return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
+                            with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps)
+            except ValueError as e:
+                if attempt or "Every node" in str(e):
+                    raise
+                logger.warning("Unusable answer (%s); asking again.", str(e)[:100])
 
     t0 = time.time()
     try:

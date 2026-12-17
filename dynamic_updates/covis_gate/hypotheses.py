@@ -288,6 +288,19 @@ def unexplained_regions(region_points: list[np.ndarray], regions: list[dict], ob
     return out
 
 
+def through_depth(point: np.ndarray, valid: np.ndarray, k: int = 5) -> tuple[np.ndarray, np.ndarray]:
+    """Depth for the seen-through test: the nearest depth in each k x k window of the valid pixels. A flying pixel
+    at a depth edge (half-way between foreground and background) cannot make a point look seen through, since the
+    foreground is in its window; a slanted surface still counts. edge_free_mask drops slanted surfaces as well:
+    from the Go2's 0.5 m camera the floor beyond about 1 m (5 x 5 depth spread ~7 % of the depth), so no floor
+    cell of room_0 read as seen empty and nothing put on the floor could be "appeared"."""
+    import cv2
+
+    z = np.where(valid, point[..., 2], 1e6).astype(np.float32)
+    zmin = cv2.erode(z, np.ones((k, k), np.uint8))
+    return zmin, valid & (zmin < 1e5)
+
+
 def seen_free_share(points: list[np.ndarray], frames, K: np.ndarray, slack: float) -> list[float]:
     """Per region (points in the memory map's frame): the share of its points that at least one memory frame saw
     through: in view, and the memory depth at that pixel is beyond the point by more than `slack`. New geometry in
