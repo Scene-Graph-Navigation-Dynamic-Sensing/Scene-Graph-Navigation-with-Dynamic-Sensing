@@ -1,0 +1,332 @@
+% Draft for IEEE Robotics and Automation Letters (RA-L). Build: see paper/README.md.
+% Orange boxes and [TBD] mark work still to do. Numbers without [TBD] are measured (see
+% docs/research_plan_unrecognised_changes.md, results log).
+\documentclass[letterpaper,journal,twocolumn,10pt]{IEEEtran}
+\usepackage{graphicx,amsmath,amssymb,booktabs,multirow,xcolor,url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\definecolor{todo}{HTML}{D9822B}
+\definecolor{TODO}{HTML}{D9822B}  % IEEEtran upper-cases table captions
+\newcommand{\tbd}{\textcolor{todo}{\textbf{[TBD]}}}
+\newcommand{\todo}[1]{\par\noindent\fcolorbox{todo}{todo!12}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\footnotesize\textbf{TODO:} #1}}\par}
+\newcommand{\figtodo}[1]{\fcolorbox{todo}{todo!12}{\parbox{0.92\linewidth}{\footnotesize\textbf{TODO:} #1}}}
+
+\begin{document}
+
+\title{Searching for What the Detector Never Named:\\Recognition-Free Change Hypotheses for Language-Driven Object Search}
+
+\author{\textcolor{todo}{[Author names, FYP Group 08]}%
+\thanks{\textcolor{todo}{[Manuscript received ...]}}%
+\thanks{The authors are with the Department of Electronic and Telecommunication Engineering, University of Moratuwa, Sri Lanka. \textcolor{todo}{[emails, supervisor]}}}
+
+\markboth{IEEE Robotics and Automation Letters. Preprint version. \textcolor{todo}{[draft]}}{Recognition-Free Change Hypotheses}
+\maketitle
+
+\begin{abstract}
+Robots that search for objects with language models keep a scene graph of the objects they recognised. When the
+world changes, these methods learn about the change only through objects the open-vocabulary detector can name. In
+our benchmark, 48\% of the objects that changed were never in the memory graph at all, so no detection-driven method
+can act on them. We keep the evidence that detection-driven updates throw away. Per-voxel hit, seen-through and
+occluded evidence yields three kinds of hypotheses that need no recognition: anonymous objects, things that
+\emph{vanished} from where the memory held geometry, and things that \emph{appeared} where the memory saw empty space.
+The hypotheses enter the search ranking and a change-centric prompt that keeps grounding accuracy (49\% vs 51\%,
+$p=0.83$) with 26\% of the tokens and grows as $n^{0.39}$ with graph size. On seven procedurally generated episodes,
+the hypotheses catch 62\% of the changes to unrecognised objects at 1.1 false changes per episode. In Isaac Sim trials
+on a Unitree Go2, \tbd. We also measure a depth-error budget that shows which depth sources such evidence can use:
+sensor depth fits, monocular depth (44\,cm at 2\,m) does not.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Semantic scene understanding, mapping, object search, vision-language navigation, dynamic environments.
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+\IEEEPARstart{O}{pen-vocabulary} 3D scene graphs~\cite{gu2024conceptgraphs,hughes2022hydra,werby2024hovsg} let a
+robot answer requests such as ``find the basket'' by asking a large language model (LLM) which place in its memory is
+most likely to hold the object~\cite{yin2024sgnav,huang2026msgnav}. Homes change between visits, and recent work
+keeps such memories useful: hypothesis scene graphs~\cite{liao2026hsgnav}, belief-based search over places and
+containers~\cite{liao2026cmar,niu2026ssmg}, probabilistic labels~\cite{chen2026psgnav}, and learned patterns of
+where objects go~\cite{saavedra2026predictive}.
+
+All of these learn that the world changed through \emph{recognised} detections: the target itself, or another named
+object seen in passing. The detector is the bottleneck. In our Infinigen benchmark the memory graph built with
+YOLOE~\cite{wang2025yoloe} holds only 16 of the 33 objects that later change. Names also disagree: in Replica
+room~0 the detector called a moved basket ``handbag'' and a bird figurine ``wood duck'' (Fig.~\ref{fig:qual}), so a
+request phrased differently from the detector's name matches no node, even when the object was seen.
+
+Geometric change detection does not need names~\cite{schmid2024khronos,adam2022objects,xie2026still}, but it stops at
+keeping the map correct and never reaches the planner. We connect the two. Our contributions:
+\begin{itemize}
+\item \textbf{Recognition-free change hypotheses} from per-voxel evidence: anonymous objects, \emph{vanished} geometry
+the new visit saw through, and \emph{appeared} geometry that no kept detection explains, accepted only where the memory
+saw the space empty (Sec.~\ref{sec:method}).
+\item \textbf{Use in search}: hypotheses become navigable entries for the LLM and the search ranking, and a
+change-centric compact prompt keeps them affordable as the graph grows (Sec.~\ref{sec:use}).
+\item \textbf{Evaluation} on procedurally generated changes, a 98-query grounding set, and Isaac Sim search trials
+with a Go2 \tbd, plus a measured \textbf{depth-error budget} that tells which depth sources the method can use
+(Sec.~\ref{sec:results}).
+\end{itemize}
+\todo{One sentence on the headline H3 result once the trials finish (success with / without hypotheses, B3 baseline).}
+
+% ======================================================================
+\section{Related Work}
+\textbf{Scene graphs for language-driven navigation.} ConceptGraphs~\cite{gu2024conceptgraphs} fuses 2D foundation-model
+detections into 3D object nodes; Hydra~\cite{hughes2022hydra} and HOV-SG~\cite{werby2024hovsg} add places, rooms and
+floors. SG-Nav~\cite{yin2024sgnav} and MSGNav~\cite{huang2026msgnav} prompt LLMs or VLMs with the graph. They assume
+the scene does not change between visits.
+
+\textbf{Object search when objects move.} HSGNav~\cite{liao2026hsgnav} keeps revisable hypotheses about the objects on
+each surface; CMAR-search~\cite{liao2026cmar} and SSMG-Nav~\cite{niu2026ssmg} rank areas and containers from memory and
+commonsense; PSG-Nav~\cite{chen2026psgnav} keeps class distributions per node; predictive spatio-temporal scene
+graphs~\cite{saavedra2026predictive} learn recurring placements. Their beliefs change only when a recognised object is
+detected. Ours also change when an unrecognised one moves.
+
+\textbf{Change detection and change-aware maps.} Khronos~\cite{schmid2024khronos} and geometric consistency
+methods~\cite{adam2022objects} detect changes without names; SuperMap~\cite{zhao2026supermap} keeps existence
+confidence for detected objects; MIF~\cite{jiang2026evolve} separates real changes from walking artefacts; STILL~\cite{xie2026still}
+verifies change hypotheses with a VLM; DyS2Change~\cite{qiu2023dys2change} captions changes between two scans;
+DoVSG~\cite{yan2024dovsg} updates a scene graph from new detections. None passes unnamed changes to a search planner.
+
+\textbf{Descriptions and prompt size.} DAAAM~\cite{gorlo2025daaam} describes every region with Describe
+Anything~\cite{lian2025dam}; KeySG~\cite{werby2026keysg} and OmniVLN~\cite{liu2026omnivln} reduce prompt size by
+keyframes or hierarchy. Our prompt is built around what changed, and we measure how it grows.
+\todo{Read the method sections of DAAAM, STILL and HSGNav and sharpen these contrasts. Add any 2027 work.}
+
+% ======================================================================
+\section{Problem Setup}
+The robot holds a memory from an earlier visit: a voxel map $\mathcal{M}$ (1\,cm voxels), named objects with voxels,
+support relations, and the memory's RGB-D frames with poses. A new visit records RGB-D frames with poses. Between the
+two, objects may move, appear or leave. The robot then receives a request ``find the $c$'' and must reach the object.
+Objects whose class the detector never produced, or produced wrongly, are \emph{unrecognised}.
+
+% ======================================================================
+\section{Recognition-Free Change Hypotheses}\label{sec:method}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/pipeline.pdf}
+\caption{Pipeline. The named update (grey) handles changes the detector recognises. Our hypotheses (orange) keep the
+evidence it discards and pass it to the planner.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Per-voxel evidence}
+For every new frame and every memory voxel $v$ in view, the depth $d$ at $v$'s pixel is compared with $v$'s depth
+$z$. With $\sigma(z)=\sigma_0+k_1 z+k_2 z^2$, the voxel is a \emph{hit} if $|d-z|\le 2\sigma(z)$, \emph{seen through}
+if $d>z+2\sigma(z)$, and \emph{occluded} if $d<z-2\sigma(z)$. Counts per voxel feed a log-odds presence
+belief~\cite{elfes1989occupancy}, and decisions use Chow's rule with a reject option~\cite{chow1970reject}: present,
+absent, or deferred when the evidence is too weak. We use $\sigma_0=5$\,mm, $k_1=0.01$, $k_2=0.002$
+(Sec.~\ref{sec:depth}).
+
+\subsection{Anonymous objects and vanished geometry}
+Memory voxels no named object owns are clustered into \emph{anonymous objects} (clutter the detector skipped). Each
+gets the same evidence and belief as a named object, so an anonymous object judged absent is a \emph{vanished}
+hypothesis. Because a cluster can stay present while a small object on it is gone, we also test voxels directly: a
+\emph{vanished region} is a group of anonymous-object voxels seen through in at least 4 frames.
+
+\subsection{Appeared geometry}
+New-visit points more than 5\,cm from every memory voxel, seen in at least 3 frames, are clustered (DBSCAN on a 2\,cm
+grid, at least 25 cells). A region is \emph{explained} if at least 30\% of its points lie within 5\,cm of a new-visit
+object the update kept; a detection the update dismissed as ``already in the memory'' explains nothing (it changes
+nothing in the graph). An unexplained region becomes an \emph{appeared} hypothesis only if at least half of its points
+were seen empty by the memory: some memory frame saw beyond them by more than 10\,cm. Geometry in space the memory
+never looked at is not evidence of a change.
+
+\textbf{Seen-empty test near the floor.} The usual edge filter drops pixels whose depth varies by more than 3\% in a
+$5\times5$ window, to remove flying pixels. From the Go2's camera (0.5\,m high) the floor beyond about 1\,m varies by
+${\sim}7\%$, so the filter removed it, and nothing placed on the floor could ever appear (4 of 665 room~0 floor cells
+counted as seen empty). We instead compare against the \emph{nearest} depth in each $5\times5$ window: a flying pixel
+cannot fake ``seen through'' because the foreground is in its window, and slanted floors count (191 of 665 cells).
+
+\subsection{Presence and size}
+Each hypothesis carries a presence probability from its evidence, a size from its extent, and a support (the named
+object or floor below it).
+
+% ======================================================================
+\section{Using Hypotheses in Search}\label{sec:use}
+\textbf{Navigable entries.} Appeared and anonymous hypotheses with $P\ge0.3$ are added to the planner's room
+description as ``unknown object'' entries with size and support; vanished ones are not places to go.
+
+\textbf{Search ranking.} Candidates are ranked by semantic similarity (YOLOE text--embedding cosine) and presence. A
+named candidate of the target class at a vanished place, not re-observed present in the new visit, has its score
+multiplied by $\max(P,0.05)$ and is searched last.
+
+\textbf{Change-centric compact prompt.} Instead of the indented room JSON, each object is one line:
+\texttt{books\_3 (books) | on table\_0 (table) | stale, last seen on shelf\_1}; supports list what they hold. Only
+the $k=10$ objects most similar to the request (YOLOE text cosine) are listed, plus every change hypothesis.
+
+\todo{Optional joint contribution with P.~Nipun: describe each appeared region from its best view with the small
+describer (SmolDAM), so ``find the basket'' can match ``woven brown basket''. Needs an indoor test and an H3 ablation.}
+
+% ======================================================================
+\section{Experimental Setup}
+\textbf{E1, change detection (Infinigen).} Seven episodes generated with Infinigen Indoors~\cite{raistrick2024infinigen}
+(one house, six living rooms): objects moved, carried with their support, added or removed between a memory walk and a
+new walk, with ground-truth depth, poses and scene graphs per state. Memory recordings span several states, so a
+change made \emph{during} the memory recording leaves a stale copy; hypotheses at such changes are reported apart and
+count neither as false nor towards recall.
+
+\textbf{E3, object search (Isaac Sim).} Replica room~0~\cite{straub2019replica} in Isaac Sim~\cite{isaacsim} with a
+simulated Go2 and ZED camera. The memory is built from one recorded loop with YOLOE (46 objects). Per layout, a
+basket, a ceramic jar and a bird figurine (unrecognised: not named as such in memory) and a vase (recognised) are moved to random floor
+cells the memory saw empty; a chair stays as an unchanged control. The robot explores (new visit), covis updates the
+graph, and each target is searched from a fresh simulator with Nav2~\cite{macenski2020nav2}, at most 5 places, the LLM
+being Qwen2.5-7B~\cite{qwen2025}. Success: the verifier reports the target within 1\,m of its true position.
+\todo{Requests must name objects as a person would (``find the swan figurine''), not by Replica's labels, several of
+which do not match appearance (instance 79, a bird figurine, is labelled ``candle''). Targets must be unique in the room
+(room~0 has two vases), or any instance must count. Re-run H3 with such requests.}
+
+\textbf{E4, grounding (3RScan / 3DSSG).} 98 grounding queries over 3RScan scans~\cite{wald2019rio,wald2020_3dssg}; exact
+McNemar test~\cite{mcnemar1947} against the full room JSON; growth fitted as tokens $=a\,n^b$ over 1--32 merged scans.
+
+\textbf{Baselines.} B0: static memory. B1: named update only (covis without hypotheses). B3: detection-only belief search
+in the style of~\cite{liao2026hsgnav,liao2026cmar} on the same planner \tbd. Oracle: ground-truth changes \tbd.
+\todo{Implement B3 (beliefs updated only by recognised target and incidental detections). Add the oracle.}
+
+% ======================================================================
+\section{Results}\label{sec:results}
+\subsection{How many changes are unrecognised?}
+Of the 33 objects changed in E1, 16 (48\%) are not in the YOLOE memory graph; 11 of those 16 (69\%) are geometrically
+observable from the new walk. A detection-driven update can act on at most the other 17.
+
+\subsection{Change detection}
+\begin{table}[t]
+\centering
+\caption{Changes caught on 7 Infinigen episodes (ground-truth depth). ``Unnamed'': changed objects not in memory.
+``During mem.'': hypotheses at changes made while the memory was recorded (not counted as false).}
+\label{tab:e1}
+\begin{tabular}{lcccc}
+\toprule
+Run & Unnamed & All 32 & False / ep. & During mem. \\
+\midrule
+Named update (B1) & 0/16 & 6/32 & -- & -- \\
+v2 & 1/16 & 11/32 & 0.4 & 7 \\
+v4 & 2/16 & 14/32 & 9.7 & 20 \\
+v5 (+ vanished regions) & 10/16 & 22/32 & 1.6 & 25 \\
+\textbf{v6} (4-frame minimum) & \textbf{10/16} & 21/32 & \textbf{1.1} & 19 \\
+v6 + floor fixes & 10/16 & 21/32 & 1.1 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:e1} shows the hypotheses catch 10 of 16 unrecognised changes (62\%) at 1.1 false changes per episode
+(85\% precision; 0.5 per episode in the living rooms). For objects in memory, named update or hypotheses together
+catch 11/16 against 6/16 for the named update alone, so recognised changes do not suffer. The two floor fixes of
+Sec.~\ref{sec:method} leave these numbers unchanged. Of the 8 remaining false changes, 2 lie near a table pushed during
+the memory recording, 2 at a doorway, 2 high on walls and 2 at lamps whose light was switched.
+\todo{The 4-frame minimum was chosen on these episodes. Report on held-out episodes (5--10 new ones, settings fixed).}
+
+\subsection{Depth-error budget}\label{sec:depth}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/depth_budget.pdf}
+\caption{Static two-view depth residual ($2\sigma$, 1.4826\,MAD) against covis's tolerance. Perfect depth with
+DROID-SLAM poses fits; monocular DA3 depth does not.}
+\label{fig:depth}
+\end{figure}
+Fig.~\ref{fig:depth} measures the residual between two views of static geometry for four depth and pose sources:
+perfect depth, DA3~\cite{lin2025da3} monocular depth, ground-truth poses and DROID-SLAM~\cite{teed2021droid}. DA3's
+error (44\,cm at 2\,m with true poses) is larger than the tolerance; widening the tolerance to DA3's level cut
+unrecognised recall from 10/16 to 1/16 and raised false changes to 7.4 per episode. Fine-grained change evidence needs
+sensor depth.
+\todo{Measure the real ZED~2i depth error on a static real recording (script ready). The Go2 recording used here turned
+out to be simulated.}
+
+\subsection{Object search}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/todo_h3_results.pdf}
+\caption{\tbd\ Search success and path length by target group.}
+\label{fig:h3}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{Object search in Isaac Sim (Replica room 0, Go2). \tbd}
+\label{tab:h3}
+\begin{tabular}{lccc}
+\toprule
+Targets & Named only (B1) & B3 & + hypotheses \\
+\midrule
+Unrecognised, moved & \tbd & \tbd & \tbd \\
+Recognised, moved & \tbd & \tbd & \tbd \\
+Unchanged (path ratio) & 1.00 & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
+\end{table}
+Offline, on the E1 episodes, adding hypotheses to the search ranking raises the share of searches that reach the
+target within the first three places from 4/28 to 7/28 (no LLM, no robot).
+\todo{Fill Table~\ref{tab:h3} and Fig.~\ref{fig:h3}: 10--12 layouts, paired McNemar on unrecognised targets, path ratio
+on unchanged targets (H3: at least +20 points, at most 1.3$\times$). Discuss failures: false finds by the verifier,
+targets in space the memory never saw.}
+
+\subsection{Prompt size}
+\begin{table}[t]
+\centering
+\caption{Grounding accuracy on 98 queries (Qwen2.5-7B) and prompt tokens.}
+\label{tab:h4}
+\begin{tabular}{lccc}
+\toprule
+Prompt & Accuracy & Median tokens & $p$ vs full \\
+\midrule
+Names only & 30\% & -- & -- \\
+Full room JSON + relations & 51\% & 770 & -- \\
+Compact, every object & 49\% & 329 & 0.815 \\
+\textbf{Compact, top-10} & \textbf{49\%} & \textbf{199} & 0.832 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/prompt_growth.pdf}
+\caption{Prompt tokens against graph size over merged 3RScan scans; lines are fits $a\,n^b$.}
+\label{fig:growth}
+\end{figure}
+The compact top-10 prompt keeps accuracy within 2 points of the full JSON ($p=0.83$) with 26\% of its tokens
+(Table~\ref{tab:h4}), and grows as $n^{0.39}$ against $n^{1.02}$ (Fig.~\ref{fig:growth}): 750 against 19,257 tokens
+at 467 objects.
+\todo{The compact format was revised after a first version scored 42\%. Re-test on a held-out query split and with a
+second LLM (Gemini or larger).}
+
+\subsection{Ablations}
+\todo{Without vanished; without appeared; hypotheses in the ranking only vs also in the prompt; seen-empty test off;
+dismissed detections explaining regions (the candle case).}
+
+\subsection{Qualitative example}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/layout0_frame.pdf}\\[2pt]
+\includegraphics[width=\linewidth]{figures/layout0_topdown.pdf}
+\caption{Layout 0 in room 0. Top: a new-visit frame. Bottom: the two vanished hypotheses lie at the old places of the
+vase and the figurine, the appeared one at the jar's new place (0.09\,m). Names are by appearance: Replica labels the
+jar ``pot'' and the figurine ``candle''. The named update added the basket as ``handbag''. Green: floor the memory saw
+empty.}
+\label{fig:qual}
+\end{figure}
+Fig.~\ref{fig:qual} shows the first layout. Both vanished hypotheses lie within 0.1\,m of the old places of the vase
+and the figurine; the appeared hypothesis is 0.09\,m from the jar's new place, where no detection was kept. The basket
+lands where the memory never looked (behind a stool), so no hypothesis is raised there, as intended.
+\todo{Add a real-robot example (figure placeholder below) and a search trajectory.}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/todo_real_robot.pdf}
+\caption{\tbd\ Real Go2 trial.}
+\end{figure}
+
+% ======================================================================
+\section{Limitations}
+Results use simulated, perfect depth; the real ZED error is not yet measured, and monocular depth is too noisy for this
+evidence. A change in space the memory never saw cannot be detected. Hypotheses carry no name, so the planner relies on
+size, support and place unless a describer is added. The detection threshold was tuned on the test episodes.
+\todo{Update after held-out and real-robot results.}
+
+\section{Conclusion}
+Language-driven search methods are blind to changes their detector cannot name, and these are about half of the
+changes in our benchmark. Recognition-free hypotheses from per-voxel evidence recover most of them at about one false
+change per episode, fit into a prompt that grows sublinearly, and \tbd\ search success.
+
+\section*{Acknowledgment}
+\textcolor{todo}{[Supervisor, department GPU server, funding.]}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}
