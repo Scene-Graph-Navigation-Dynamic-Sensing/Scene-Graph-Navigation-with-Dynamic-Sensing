@@ -25,3 +25,4 @@ graphviz                    # scene graph PDF render (also needs the system `dot
 unidecode                   # required by NOVIC's infer.py, confirmed missing in `scene_graph` env
 pytest                      # for tests/
 google-genai                # Gemini client, task_planning/gemini_client.py
+rosbags                     # reads real Go2 runs (MCAP), scripts/prepare_go2_bag.py
