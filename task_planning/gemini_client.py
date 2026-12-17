@@ -56,8 +56,8 @@ class GeminiClient:
     def generate(self, system_prompt: str, user_prompt: str, tools: list[Callable] | None = None,
                  temperature: float | None = None) -> str:
         """Returns the raw THOUGHT:/CALL: response text. `tools` are plain
-        Python callables (e.g. task_planning/clip_tool.py's
-        get_clip_similarity) -- google-genai introspects their signature and
+        Python callables (e.g. task_planning/yoloe_similarity_tool.py's
+        get_yoloe_similarity) -- google-genai introspects their signature and
         docstring to build the tool schema, and automatic function calling
         (on by default when a callable, not a Tool object, is passed) handles
         the call/result round-trip internally, so this stays a single

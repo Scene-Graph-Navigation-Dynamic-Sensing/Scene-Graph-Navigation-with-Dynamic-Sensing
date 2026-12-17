@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from scene_graph.storage.serializer import load_scene_graph
-from task_planning.clip_tool import make_clip_similarity_tool
+from task_planning.yoloe_similarity_tool import make_yoloe_similarity_tool
 from task_planning.gemini_client import GeminiClient
 from task_planning.object_search import mark_searched
 from task_planning.prompts import SYSTEM_PROMPT, USER_TEMPLATE
@@ -72,8 +72,8 @@ def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
-    if not tools:   # else the model may answer with a get_clip_similarity call it cannot make
-        user_prompt += "\n(get_clip_similarity is not available here: decide from the JSON alone.)"
+    if not tools:   # else the model may answer with a get_yoloe_similarity call it cannot make
+        user_prompt += "\n(get_yoloe_similarity is not available here: decide from the JSON alone.)"
     if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise
         user_prompt += ("\nThe target was NOT found at the places already searched: treat it as missing (rule 3). "
                         "Answer with exactly one of these ids (id: class), the most likely place left:\n"
@@ -92,10 +92,12 @@ def plan(
     searched: tuple[str, ...] = (),
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
-    section (same NOVIC checkpoint used elsewhere) -- only used to lazily
-    build a NOVICDecoder if Gemini actually calls the get_clip_similarity
-    tool (see task_planning/clip_tool.py); a query that never needs visual
-    disambiguation never loads it. Pass None to disable the tool entirely.
+    section -- only used to lazily load YOLOE's text model
+    (yoloe_text_weights) if Gemini actually calls the get_yoloe_similarity
+    tool (task_planning/yoloe_similarity_tool.py); a query that never needs
+    visual disambiguation never loads it. Pass None to disable the tool. The
+    tool is also off for a graph whose node embeddings are not YOLOE's (built
+    with semantic_decoding.embedding "clip"): rebuild it to get the tool back.
     with_relations=False gives Gemini the names-only room JSON (the baseline).
     searched: ids the robot already visited without finding the target
     (task_planning/object_search.py). They are marked in the room JSON and
@@ -119,14 +121,16 @@ def plan(
 
     tools = None
     if semantic_decoding_cfg is not None:
-        space = data.get("embedding_space", "clip")
-
-        def _build_text_embedder():
-            # the query must be embedded in the space the graph's node embeddings are in (YOLOE's text tower for
-            # a graph built with semantic_decoding.embedding "yoloe", CLIP's otherwise)
-            from semantic_decoding.yoloe_embedder import text_embedder
-            return text_embedder(semantic_decoding_cfg, space)
-        tools = [make_clip_similarity_tool(node_embeddings, _build_text_embedder)]
+        space = data.get("embedding_space")
+        if space == "yoloe":
+            def _build_text_embedder():
+                # the query goes through YOLOE's text tower: the space the graph's YOLOE node embeddings are in
+                from semantic_decoding.yoloe_embedder import YOLOEEmbedder
+                return YOLOEEmbedder.from_config(semantic_decoding_cfg)
+            tools = [make_yoloe_similarity_tool(node_embeddings, _build_text_embedder)]
+        else:
+            logger.warning(f"{Path(scene_graph_path).name}: node embeddings are {space!r}, not YOLOE's; "
+                           "get_yoloe_similarity is off (rebuild the graph with semantic_decoding.embedding 'yoloe')")
 
     # the model tends to name the target's old receptacle again after it was searched, or the floor:
     # one retry that says so, rather than failing the whole plan

@@ -26,3 +26,4 @@ unidecode                   # required by NOVIC's infer.py, confirmed missing in
 pytest                      # for tests/
 google-genai                # Gemini client, task_planning/gemini_client.py
 rosbags                     # reads real Go2 runs (MCAP), scripts/prepare_go2_bag.py
+eclipse-zenoh==1.10.2        # link to the real robot (robot_link/), matches the Jetson bridge 1.10.2
