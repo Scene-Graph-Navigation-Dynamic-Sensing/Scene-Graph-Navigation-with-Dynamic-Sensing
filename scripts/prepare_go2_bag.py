@@ -9,6 +9,10 @@ metadata.yaml and *.mcap. Copy it to the server, then:
   python scripts/prepare_go2_bag.py --bag /path/to/20261217_160000_lab1 \
       --out data/raw/go2_lab1
 
+Add --min-move 0.25 --min-turn 15 to keep keyframes only (a frame each time
+the camera moved 25 cm or turned 15 degrees). That cuts a few-minute run to
+a few hundred frames, small enough to convert on the Jetson and send.
+
 What is read:
   /zed/zed_node/rgb/color/rect/image/compressed   colour (JPEG, written as is)
   /zed/zed_node/rgb/color/rect/camera_info        intrinsics -> camera.yaml
@@ -111,10 +115,11 @@ class TfTree:
 
     def _edge(self, child: str, t: int):
         """(parent, parent_T_child) at time t, or None if child has no parent or no sample near t."""
-        if child in self.static:
-            return self.static[child]
+        # A moving edge wins over a fixed one for the same child: the Go2 URDF has fixed
+        # map->odom->base_link joints that robot_state_publisher puts on /tf_static, while the
+        # real motion of those edges is on /tf.
         if child not in self.dynamic:
-            return None
+            return self.static.get(child)
         parent, times, ts, qs = self.dynamic[child]
         i = int(np.searchsorted(times, t))
         if i < len(times) and times[i] == t:
@@ -178,6 +183,21 @@ def nearest(sorted_ns: list[int], t: int, tol_ns: int) -> int | None:
     return best
 
 
+def moved_enough(last: np.ndarray | None, T: np.ndarray, min_move: float, min_turn_deg: float) -> bool:
+    """Keyframe test: has the camera moved min_move metres or turned min_turn_deg since the last kept frame?
+    Both thresholds 0 means every frame passes."""
+    if last is None or (min_move <= 0 and min_turn_deg <= 0):
+        return True
+    if min_move > 0 and np.linalg.norm(T[:3, 3] - last[:3, 3]) >= min_move:
+        return True
+    if min_turn_deg > 0:
+        R = last[:3, :3].T @ T[:3, :3]
+        angle = np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1.0, 1.0)))
+        if angle >= min_turn_deg:
+            return True
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bag", required=True, type=Path, help="run folder with metadata.yaml and *.mcap")
@@ -185,7 +205,14 @@ def main() -> int:
     ap.add_argument("--world", default="auto", help="world frame: map, odom, or auto (map if recorded, else odom)")
     ap.add_argument("--min-interval", type=float, default=0.2,
                     help="seconds between kept frames (0 keeps every depth frame)")
+    ap.add_argument("--min-move", type=float, default=0.0,
+                    help="keyframes only: keep a frame once the camera moved this far, m (0 = off)")
+    ap.add_argument("--min-turn", type=float, default=0.0,
+                    help="keyframes only: or once it turned this much, degrees (0 = off)")
     ap.add_argument("--max-frames", type=int, default=0, help="stop after this many frames (0 = all)")
+    ap.add_argument("--tf-max-gap", type=float, default=0.2,
+                    help="longest gap between TF samples to interpolate across, s. The Go2's odom->base_link "
+                         "arrives over WebRTC in bursts about 1 s apart, so real runs need about 1.5")
     ap.add_argument("--sync-tol", type=float, default=0.03, help="max colour/depth stamp difference, s")
     ap.add_argument("--rgb-topic", default=RGB_TOPIC)
     ap.add_argument("--info-topic", default=INFO_TOPIC)
@@ -203,7 +230,7 @@ def main() -> int:
     for d in (rgb_out, depth_out, poses_out, staging):
         d.mkdir(parents=True, exist_ok=True)
 
-    tf = TfTree()
+    tf = TfTree(max_gap_s=args.tf_max_gap)
     info = None
     rgb: dict[int, Path] = {}
     with AnyReader([args.bag], default_typestore=get_typestore(Stores.ROS2_JAZZY)) as reader:
@@ -244,8 +271,8 @@ def main() -> int:
         rgb_ns = sorted(rgb)
         tol = int(args.sync_tol * 1e9)
         min_gap = int(args.min_interval * 1e9)
-        rows, last_kept = [], None
-        skipped = {"no colour": 0, "no pose": 0, "spacing": 0}
+        rows, last_kept, last_pose = [], None, None
+        skipped = {"no colour": 0, "no pose": 0, "spacing": 0, "not moved": 0}
         depth_conns = [c for c in reader.connections if c.topic == args.depth_topic]
         for conn, _, raw in reader.messages(connections=depth_conns):
             msg = reader.deserialize(raw, conn.msgtype)
@@ -261,6 +288,9 @@ def main() -> int:
             if T is None:
                 skipped["no pose"] += 1
                 continue
+            if not moved_enough(last_pose, T, args.min_move, args.min_turn):
+                skipped["not moved"] += 1
+                continue
             depth = depth_to_metres(msg)
             if (depth.shape[1], depth.shape[0]) != (info.width, info.height):
                 logger.error("depth is %dx%d but camera_info is %dx%d", depth.shape[1], depth.shape[0],
@@ -272,7 +302,7 @@ def main() -> int:
             np.save(depth_out / f"{stem}.npy", depth)
             np.savetxt(poses_out / f"{stem}.txt", T)
             rows.append((stem, t, match, *T[:3, 3]))
-            last_kept = t
+            last_kept, last_pose = t, T
             if args.max_frames and len(rows) >= args.max_frames:
                 break
 

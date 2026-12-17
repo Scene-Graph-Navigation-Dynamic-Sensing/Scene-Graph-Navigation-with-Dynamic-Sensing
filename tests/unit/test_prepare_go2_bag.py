@@ -101,3 +101,30 @@ def test_image_suffix_and_nearest():
         image_suffix(b"GIF89a")
     assert nearest([10, 20, 30], 22, 5) == 20
     assert nearest([10, 20, 30], 25, 4) is None
+
+
+def test_moved_enough_keyframes():
+    from scripts.prepare_go2_bag import moved_enough
+    import numpy as np
+    a = np.eye(4)
+    assert moved_enough(None, a, 0.25, 15)
+    b = a.copy(); b[0, 3] = 0.1
+    assert not moved_enough(a, b, 0.25, 15)
+    b[0, 3] = 0.3
+    assert moved_enough(a, b, 0.25, 15)
+    c = np.eye(4); th = np.radians(20)
+    c[:2, :2] = [[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]]
+    assert moved_enough(a, c, 0.25, 15)
+    assert not moved_enough(a, c, 0.25, 30)
+    assert moved_enough(a, a, 0, 0)
+
+
+def test_dynamic_edge_wins_over_static():
+    def tr(parent, child, x, sec):
+        return NS(header=NS(frame_id=parent, stamp=NS(sec=sec, nanosec=0)), child_frame_id=child,
+                  transform=NS(translation=NS(x=x, y=0.0, z=0.0), rotation=NS(x=0.0, y=0.0, z=0.0, w=1.0)))
+    tf = TfTree(max_gap_s=2.0)
+    tf.add([tr("odom", "base_link", 0.0, 0)], static=True)
+    tf.add([tr("odom", "base_link", 1.0, 1), tr("odom", "base_link", 2.0, 2)], static=False)
+    tf.finalize()
+    assert tf.lookup("odom", "base_link", 1_500_000_000)[0, 3] == pytest.approx(1.5)
