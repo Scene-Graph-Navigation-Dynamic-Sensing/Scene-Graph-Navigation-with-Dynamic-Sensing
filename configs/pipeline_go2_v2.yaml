@@ -271,6 +271,11 @@ scene_graph:
   # Rotate the world so the dominant horizontal plane is z-up and the lowest
   # surface is z=0 before building the map. The relation builder assumes this
   # frame; without it "on" is judged along the camera's viewing axis.
+  # The real Go2 skips the re-levelling (run_go2_scene_graph.sh passes --skip_gravity_alignment):
+  # the recorded map frame is already level (floor_check.py on explore_7/9: tilt under 0.5 deg,
+  # floor at -0.02..+0.10 m). The re-estimate tilted explore_9 by 3.9 deg and, taking the lowest
+  # 1% of noisy ZED points as the floor, lifted every object by about 0.35 m. Kept true here:
+  # it also turns on the z-based support-surface steps, which the level map frame suits.
   gravity_align: true
   resolution: 0.01
   neighbour_num: 5
