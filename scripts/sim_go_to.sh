@@ -439,35 +439,30 @@ write_back() {
 # or empty. Within SEARCH_TAKEN_M (0.3) m in xy, of the target's class or of a target node's class (the memory may
 # call the pot a "vase"). room_0 chain C, 2026-12-19: C2 took the gold vase (vase_0, 0.17 m away) for the white pot,
 # and its write-back put the pot's node on the gold vase.
+#
+# It reads the memory pkl. A written-back memory (<scene>_latest.pkl) has no .json beside it, and reading the .json
+# failed there without a word: chain C, 2026-12-20, C2 took the gold vase again, 0.04 m from vase_0.
 taken_by() {
-    python - "${SG%.pkl}.json" "$TARGET" "$1" ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} <<'EOF'
-import json, math, sys
-tree = json.load(open(sys.argv[1]))
+    python - "$SG" "$TARGET" "$1" ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} <<'EOF'
+import math, os, sys
+from scene_graph.storage.serializer import load_scene_graph
+d = load_scene_graph(sys.argv[1])
 target, xyz, own = sys.argv[2].strip().lower(), [float(v) for v in sys.argv[3].split()], set(sys.argv[4:])
-nodes = []
-def walk(n):
-    if isinstance(n, dict):
-        if "node_id" in n and n.get("centroid") is not None:
-            nodes.append(n)
-        for v in n.values():
-            walk(v)
-    elif isinstance(n, list):
-        for v in n:
-            walk(v)
-walk(tree)
-# a target node may be missing from the tree (a "missing object"): its id names its class ("vase_1")
+cls = {k: n.node_class for k, n in d["scene_graph"].object_nodes.items()}
+cen = {k: v for k, v in d.get("node_centroids", {}).items() if v is not None and k in cls}
+# a target node may be missing from the memory (a "missing object"): its id names its class ("vase_1")
 classes = {target} | {i.rsplit("_", 1)[0].lower() for i in own}
-lim = float(__import__("os").environ.get("SEARCH_TAKEN_M", "0.3"))
-own_xy = [n["centroid"][:2] for n in nodes if n["node_id"] in own]
+lim = float(os.environ.get("SEARCH_TAKEN_M", "0.3"))
+own_xy = [cen[k][:2] for k in own if k in cen]
 best = None
-for n in nodes:
-    if n["node_id"] in own or str(n.get("node_class", "")).lower() not in classes:
+for k, c in cen.items():
+    if k in own or str(cls[k]).lower() not in classes:
         continue
-    if any(math.hypot(n["centroid"][0] - c[0], n["centroid"][1] - c[1]) <= lim for c in own_xy):
+    if any(math.hypot(c[0] - o[0], c[1] - o[1]) <= lim for o in own_xy):
         continue        # beside a target node: a duplicate of it, not another object
-    d = math.hypot(n["centroid"][0] - xyz[0], n["centroid"][1] - xyz[1])
-    if d <= lim and (best is None or d < best[2]):
-        best = (n["node_id"], n.get("node_class"), d)
+    dist = math.hypot(c[0] - xyz[0], c[1] - xyz[1])
+    if dist <= lim and (best is None or dist < best[2]):
+        best = (k, cls[k], dist)
 if best:
     print(f"{best[0]} {best[1]} {best[2]:.2f}")
 EOF
@@ -686,7 +681,7 @@ if [[ $RC -eq 3 ]]; then
 fi
 if [[ $RC -eq 0 ]]; then
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" "$SHARED/$LOOK/verify.json")
-    TAKEN=""; [[ -z $XYZ || ${#TARGET_NODES[@]} -eq 0 ]] || TAKEN=$(taken_by "$XYZ" 2>/dev/null || true)
+    TAKEN=""; [[ -z $XYZ || ${#TARGET_NODES[@]} -eq 0 ]] || TAKEN=$(taken_by "$XYZ" || echo "   found-guard failed (see above): the find is not checked" >&2)
     if [[ -n $TAKEN ]]; then
         read -r TN TC TD <<< "$TAKEN"
         echo "   the \"$TARGET\" seen at map $XYZ is where $TN ($TC) already is, $TD m away: that object, not the target"
