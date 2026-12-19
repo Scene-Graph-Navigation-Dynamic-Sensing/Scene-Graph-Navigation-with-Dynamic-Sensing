@@ -26,7 +26,7 @@ So unlike prepare_synthetic_dataset.py there is no zero-offset assumption,
 but the result is only as right as ZED_MOUNT was when the run was recorded.
 
 Use a config with depth.backend and pose.backend set to "reference"
-(configs/pipeline_go2_real.yaml). Needs `pip install rosbags`.
+(configs/pipeline_go2_v2.yaml). Needs `pip install rosbags`.
 """
 from __future__ import annotations
 

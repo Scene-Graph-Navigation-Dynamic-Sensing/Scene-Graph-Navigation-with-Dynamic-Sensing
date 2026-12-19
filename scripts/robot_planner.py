@@ -19,7 +19,7 @@ recorded while the robot used the same saved map (scripts/prepare_go2_bag.py
 writes the poses in the slam map frame).
 
     python scripts/robot_planner.py --scene_graph outputs/scene_graphs/go2_lab1.pkl \\
-        --config configs/pipeline_go2_real.yaml
+        --config configs/pipeline_go2_v2.yaml
 """
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ class Planner:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scene_graph", required=True, help="outputs/scene_graphs/<scene>.pkl, in the robot's map frame")
-    ap.add_argument("--config", default="configs/pipeline_go2_real.yaml")
+    ap.add_argument("--config", default="configs/pipeline_go2_v2.yaml")
     ap.add_argument("--stop_distance", type=float, default=1.0, help="metres short of the target to stand")
     ap.add_argument("--listen", default=None, help="Zenoh endpoint; default tcp/<Tailscale IP>:7447")
     args = ap.parse_args()

@@ -7,7 +7,8 @@
 #       --min-move 0.25 --min-turn 15 --tf-max-gap 1.5
 # (run on the Jetson). Run one with: scripts/run_go2_scene_graph.sh <run name>.
 # Before 2026-12-18 the real runs used pipeline_go2_real.yaml (copied from the old
-# pipeline_synthetic_06: YOLOE-s, NOVIC naming, CLIP fusion, basic relations only).
+# pipeline_synthetic_06: YOLOE-s, NOVIC naming, CLIP fusion, basic relations only),
+# removed on 2026-12-19; it is in git history (commit bd7a803).
 # Static Open-Vocabulary Scene Graph Pipeline Configuration
 # =============================================================
 # DroidCam RGB walkthrough -> Mask2Former panoptic (segment) -> NOVIC (tag)
