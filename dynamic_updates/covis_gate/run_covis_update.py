@@ -135,6 +135,8 @@ DEFAULT_CFG = {
     "delta": 0.75,
     "near_margin_m": 0.5,          # ... and a near one (covis_server near) only to a new object this close to its old box
     "delta_weak": 0.8,             # a weak (uncommitted, barely covered) memory object needs this to be matched as moved
+    "duplicate_margin_m": 0.3,      # an unexplained new object of a memory object's name, this close to its box ...
+    "duplicate_cosine": 0.8,        # ... and this alike is that object (decide._same_name_duplicates), not a second one
     "group_moves": True,            # an unmatched object on a moved support may move with it (decide._group_moves)
     "group_move_distance_m": 0.3,   # ... if the new one sits on the support's match or this near its shifted place
     "beta": 1.0,
@@ -170,6 +172,7 @@ YOLOE_THRESHOLDS = {                # CLIP's value in brackets
     "explain_cosine": 0.745,        # (0.85)
     "delta": 0.71,                  # (0.75)
     "delta_weak": 0.752,            # (0.8)
+    "duplicate_cosine": 0.752,      # (0.8), delta_weak's operating point
     "obs_identity_threshold": 0.419,  # (0.55)
     "obs_same_name_cosine": 0.365,  # (0.6)
 }
