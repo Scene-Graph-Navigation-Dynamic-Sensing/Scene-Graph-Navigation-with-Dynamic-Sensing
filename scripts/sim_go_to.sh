@@ -435,6 +435,44 @@ write_back() {
         || python scripts/memory_write_back.py "$SG0" "outputs/scene_graphs/${SCENE}_latest.pkl" "$TARGET" "$1" "$2"
 }
 
+# the memory node, other than the target's own, already at where the search placed the target: "node class dist",
+# or empty. Within SEARCH_TAKEN_M (0.3) m in xy, of the target's class or of a target node's class (the memory may
+# call the pot a "vase"). room_0 chain C, 2026-12-19: C2 took the gold vase (vase_0, 0.17 m away) for the white pot,
+# and its write-back put the pot's node on the gold vase.
+taken_by() {
+    python - "${SG%.pkl}.json" "$TARGET" "$1" ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} <<'EOF'
+import json, math, sys
+tree = json.load(open(sys.argv[1]))
+target, xyz, own = sys.argv[2].strip().lower(), [float(v) for v in sys.argv[3].split()], set(sys.argv[4:])
+nodes = []
+def walk(n):
+    if isinstance(n, dict):
+        if "node_id" in n and n.get("centroid") is not None:
+            nodes.append(n)
+        for v in n.values():
+            walk(v)
+    elif isinstance(n, list):
+        for v in n:
+            walk(v)
+walk(tree)
+# a target node may be missing from the tree (a "missing object"): its id names its class ("vase_1")
+classes = {target} | {i.rsplit("_", 1)[0].lower() for i in own}
+lim = float(__import__("os").environ.get("SEARCH_TAKEN_M", "0.3"))
+own_xy = [n["centroid"][:2] for n in nodes if n["node_id"] in own]
+best = None
+for n in nodes:
+    if n["node_id"] in own or str(n.get("node_class", "")).lower() not in classes:
+        continue
+    if any(math.hypot(n["centroid"][0] - c[0], n["centroid"][1] - c[1]) <= lim for c in own_xy):
+        continue        # beside a target node: a duplicate of it, not another object
+    d = math.hypot(n["centroid"][0] - xyz[0], n["centroid"][1] - xyz[1])
+    if d <= lim and (best is None or d < best[2]):
+        best = (n["node_id"], n.get("node_class"), d)
+if best:
+    print(f"{best[0]} {best[1]} {best[2]:.2f}")
+EOF
+}
+
 # the target's memory node when there is exactly one ("a stool" may be either of two: then the write-back
 # takes the nearest of the class)
 one_target() { [[ ${#TARGET_NODES[@]} -ne 1 ]] || echo "${TARGET_NODES[0]}"; }
@@ -648,6 +686,14 @@ if [[ $RC -eq 3 ]]; then
 fi
 if [[ $RC -eq 0 ]]; then
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" "$SHARED/$LOOK/verify.json")
+    TAKEN=""; [[ -z $XYZ || ${#TARGET_NODES[@]} -eq 0 ]] || TAKEN=$(taken_by "$XYZ" 2>/dev/null || true)
+    if [[ -n $TAKEN ]]; then
+        read -r TN TC TD <<< "$TAKEN"
+        echo "   the \"$TARGET\" seen at map $XYZ is where $TN ($TC) already is, $TD m away: that object, not the target"
+        REJECTED+=("${XYZ// /,}"); RC=3
+    fi
+fi
+if [[ $RC -eq 0 ]]; then
     echo "FOUND \"$TARGET\" from $NODE (place $ATTEMPT) at map ${XYZ:-?}; frames and scores in $SHARED/$LOOK"
     if [[ -n $XYZ ]]; then
         echo "== walking to the \"$TARGET\" itself"
