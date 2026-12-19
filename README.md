@@ -100,7 +100,7 @@ scene graph build. The same planner runs on the real Go2 in
 
 ![Frontier exploration of Replica room_0 in Isaac Sim, round 10: the map so far, the planned tour of viewpoints and the path to the next one](docs/images/explore_planner_sim_room_0.png)
 
-*Round 10 of a room_0 exploration in Isaac Sim: 29.3 m² known free space, 12.5 m walked. Blue: obstacles, orange: frontier, dashed: the tour of the next viewpoints.*
+*Round 10 of a room_0 exploration in Isaac Sim: 29.3 m² known free space, 12.5 m walked. Blue: obstacles seen up close, black: obstacles not yet seen up close, grey: unknown, orange: the cells the current plan targets, dashed: the tour of the next viewpoints.*
 
 **Scene updates:** `scripts/update_scene_graph.py` takes a saved scene graph and a new video of the same
 scene, finds added or removed objects, and changes only those nodes, following DoVSG's `update_scene()`.
