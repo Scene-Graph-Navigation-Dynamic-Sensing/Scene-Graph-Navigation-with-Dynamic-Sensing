@@ -66,5 +66,7 @@ runs:
   - {id: N1_laptop, task: go to the laptop, target: null, label: laptop, moves: {vase_45: [4.48, 1.88]}}
 
   - {id: C1_vase,   chain: C, task: go to the gold vase, target: vase, moves: {vase_45: [2.23, -0.02], pot_43: [0.90, 1.20]}}
-  - {id: C2_pot,    chain: C, task: go to the white pot next to the flowers,  target: pot}
+  # C2 asks for "the white pot", not "... next to the flowers": C1 moves the pot away from the flowers, so the old
+  # wording named no object in the room (2026-12-19: the planner then chose the white look-alike vase, vase_2)
+  - {id: C2_pot,    chain: C, task: go to the white pot,  target: pot}
   - {id: C3_vase,   chain: C, task: go to the gold vase, target: vase}
