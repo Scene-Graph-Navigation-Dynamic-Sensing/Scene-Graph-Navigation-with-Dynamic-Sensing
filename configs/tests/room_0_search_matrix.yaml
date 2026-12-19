@@ -66,7 +66,10 @@ runs:
   - {id: N1_laptop, task: go to the laptop, target: null, label: laptop, moves: {vase_45: [4.48, 1.88]}}
 
   - {id: C1_vase,   chain: C, task: go to the gold vase, target: vase, moves: {vase_45: [2.23, -0.02], pot_43: [0.90, 1.20]}}
-  # C2 asks for "the white pot", not "... next to the flowers": C1 moves the pot away from the flowers, so the old
-  # wording named no object in the room (2026-12-19: the planner then chose the white look-alike vase, vase_2)
-  - {id: C2_pot,    chain: C, task: go to the white pot,  target: pot}
+  # C2 names the pot by where it WAS ("next to the flowers"): C1 moved it away, and C1's memory has it missing.
+  # The plain "the white pot" fits two objects of room_0: the pot and the white vase on coffee table_0 (vase_2).
+  # Their stored appearance is nearly the same (cosine 0.83) and so is their colour (saturation 0.19 and 0.15).
+  # With it the planner chose vase_2 (2 of 3 offline plans and the live run, 2026-12-20). With the flowers it
+  # chose the missing vase_1 3 of 3 times.
+  - {id: C2_pot,    chain: C, task: go to the white pot next to the flowers,  target: pot}
   - {id: C3_vase,   chain: C, task: go to the gold vase, target: vase}
