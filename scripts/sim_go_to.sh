@@ -486,6 +486,32 @@ for c in cands:
 EOF
 }
 
+# exit 0 when the place "x y z" ($1) is within 0.5 m (xy) of one of the places "x,y,z" given after it
+near() {
+    python - "$@" <<'EOF'
+import math, sys
+p = [float(v) for v in sys.argv[1].split()]
+sys.exit(0 if any(math.hypot(p[0] - q[0], p[1] - q[1]) < 0.5
+                  for q in ([float(v) for v in s.split(",")] for s in sys.argv[2:] if s)) else 1)
+EOF
+}
+
+# of the memory nodes given, those within SEARCH_UNSEEN_M (0.5) m (xy) of a possible target that was not in view
+# (UNSEEN): a look that did not see that place does not rule out what stands there. room_0 C2, 2026-12-20: the
+# search saw the moved pot (the memory's stool_2) from afar, could not walk near enough to see it, and then marked
+# stool_2 searched with the rest of the room, so it never went back
+beside_unseen() {
+    python - "$SG" "$(IFS=';'; echo "${UNSEEN[*]}")" "$@" <<'EOF'
+import math, os, sys
+from scene_graph.storage.serializer import load_scene_graph
+cen = load_scene_graph(sys.argv[1]).get("node_centroids", {})
+unseen = [[float(v) for v in s.split(",")] for s in sys.argv[2].split(";") if s]
+lim = float(os.environ.get("SEARCH_UNSEEN_M", "0.5"))
+print(" ".join(k for k in sys.argv[3:] if cen.get(k) is not None
+               and any(math.hypot(cen[k][0] - u[0], cen[k][1] - u[1]) <= lim for u in unseen)))
+EOF
+}
+
 # --dynamic, every memory place searched: explore the room and check its frames for the target
 explore_fallback() {
     echo "== every place in memory searched: exploring the room (up to ${SEARCH_EXPLORE_ROUNDS:-6} rounds)"
@@ -560,10 +586,16 @@ EOF
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
 REJECTED=() TRIED=() SEEN_AT="" STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
+UNSEEN=() UNSEEN_DONE=()     # possible targets ("x,y,z") the robot walked toward but did not get in view; those gone back to
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
 GOAL_ARGS=()
+if [[ -z ${DYN_GOAL:-} && ${#UNSEEN[@]} -gt 0 ]]; then
+    # a possible target that the robot could not get in view: go back to it before any new place, once
+    DYN_GOAL=${UNSEEN[0]//,/ }; UNSEEN_DONE+=("${UNSEEN[0]}"); UNSEEN=("${UNSEEN[@]:1}")
+    echo "   going back to the possible \"$TARGET\" at map $DYN_GOAL: it was not in view last time"
+fi
 if [[ -n ${DYN_GOAL:-} ]]; then
     echo "== 1/4 goal: where the memory update saw the \"$TARGET\" ($DYN_GOAL)"
     GOAL_ARGS=(--goal_xyz $DYN_GOAL); NODE="seen:$TARGET"; NODE_CLASS=$TARGET; DYN_GOAL=""
@@ -676,6 +708,7 @@ if [[ $RC -eq 3 ]]; then
             echo "   not the \"$TARGET\" from there either"; REJECTED+=("${CAND// /,}")
         else
             echo "   that place was not in view: not ruled out"
+            near "$CAND" ${UNSEEN[@]+"${UNSEEN[@]}"} ${UNSEEN_DONE[@]+"${UNSEEN_DONE[@]}"} || UNSEEN+=("${CAND// /,}")
         fi
     done
 fi
@@ -705,6 +738,13 @@ if [[ $RC -eq 0 ]]; then
 fi
 [[ $RC -eq 3 ]] || { echo "verify_target.py failed (exit $RC)"; exit $RC; }
 SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('seen_nodes', [])))" "$SEEN_JSON")
+if [[ ${#UNSEEN[@]} -gt 0 && -n $SEEN ]]; then
+    KEEP=$(beside_unseen $SEEN || true)
+    if [[ -n $KEEP ]]; then
+        echo "   not marking $KEEP searched: beside a possible \"$TARGET\" that was not in view"
+        SEEN=$(for n in $SEEN; do [[ " $KEEP " == *" $n "* ]] || printf '%s ' "$n"; done)
+    fi
+fi
 echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
 for n in "$NODE" $SEEN; do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
 [[ -z $DYNAMIC ]] || memory_update
