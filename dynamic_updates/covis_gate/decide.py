@@ -32,6 +32,17 @@ def _embedding(obj) -> np.ndarray:
     return ft / max(np.linalg.norm(ft), 1e-8)
 
 
+def identity_of(obs_object: dict, identity: dict, cos: np.ndarray) -> int | None:
+    """tracking3d: index of the memory object whose 3D-tracker id this new object carries, or None. Only the
+    memory's own ids (below identity["limit"]) count; several matching memory objects: the most alike. The pair
+    also needs cosine >= identity["min_cosine"]."""
+    ids = {int(t) for t in obs_object.get("track_ids") or [] if 0 <= int(t) < identity["limit"]}
+    if not ids:
+        return None
+    cands = [i for i, s in enumerate(identity["mem"]) if s & ids and cos[i] >= identity.get("min_cosine", 0.0)]
+    return max(cands, key=lambda i: cos[i]) if cands else None
+
+
 def chow_labels(P: np.ndarray, coverage: np.ndarray, dcfg: dict) -> tuple[list, tuple]:
     lo, hi = T.chow_thresholds(dcfg["cost_false_removal"], dcfg["cost_missed_change"], dcfg["cost_defer"])
     labels = []
@@ -87,7 +98,7 @@ class ExcludingTree:
 
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
               n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None,
-              near: list | None = None) -> dict:
+              near: list | None = None, identity: dict | None = None) -> dict:
     """obs_parent_obs[u]: id (in the new video's graph) of what new-video object u stands on / is in, or None.
     It becomes a memory id through the "explains" matches (the root, the floor, keeps its id).
     receptacles_of[i]: memory object i's receptacle counts.
@@ -99,6 +110,9 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     old place from the side the robot looks from, and its own voxels next to the old place read as "present"
     (room_0's chair, 0.8 m: committed present from 30 % of its voxels). Such an object is matched as moved
     (s >= delta_weak) only to a new object within near_margin_m of its old box.
+    identity (tracking3d, see identity_of): {"mem": [set of 3D-tracker ids per memory object], "limit": ids below
+    it are the memory's, "min_cosine": float}. A new object the tracker gave a memory object's id is that object:
+    explained by it where it touches it, else moved to it (both still need min_cosine of embedding agreement).
     Returns rows per new-video object and the moved pairs."""
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial import cKDTree
@@ -106,6 +120,7 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     trees = [cKDTree(p) for p in mem_obj_pts]
     mem_emb = np.stack([_embedding(o) for o in memory_objects])
     rows, explained_by = [], {}
+    ident_moved: dict[int, int] = {}            # memory index -> new object index, moved by the 3D tracker's identity
     for u, (o, pts) in enumerate(zip(obs_objects, obs_pts)):
         cos = mem_emb @ _embedding(o)
         geo = np.array([np.isfinite(t.query(pts, k=1, distance_upper_bound=dcfg["match_distance_m"])[0]).mean()
@@ -119,6 +134,23 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
                "centroid": np.round(pts.mean(0), 3).tolist(), "novelty": round(novelty, 3),
                "best_memory": memory_objects[j]["class_id"], "cosine": round(float(cos[j]), 3),
                "geometric": round(float(geo[j]), 3), "score": round(float(score[j]), 3)}
+        i3 = identity_of(o, identity, cos) if identity else None
+        if i3 is not None:
+            row["identity"] = memory_objects[i3]["class_id"]
+            if geo[i3] >= dcfg["min_geometric"]:
+                j = i3                          # where it was: it explains its own memory object
+                row.update(best_memory=memory_objects[j]["class_id"], cosine=round(float(cos[j]), 3),
+                           geometric=round(float(geo[j]), 3), score=round(float(score[j]), 3))
+                row["decision"] = "explains"
+                row["memory_id"] = memory_objects[j]["class_id"]
+                explained_by.setdefault(j, []).append(u)
+                rows.append(row)
+                continue
+            if novelty >= dcfg["min_novelty"] and i3 not in ident_moved:
+                row["decision"] = "unexplained"    # moved: assigned below, before the Hungarian matching
+                ident_moved[i3] = u
+                rows.append(row)
+                continue
         # or: touching it (geo >= min_geometric) and looking just like it. room_0's stool, re-detected 0.26 m off
         # (geo 0.21, cosine 0.885, score 0.68), was added as a second stool
         if score_geo[j] >= dcfg["match_threshold"] or (score_geo[j] >= 0 and cos[j] >= dcfg.get("explain_cosine", 2.0)):
@@ -153,6 +185,19 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
         c = obs_pts[u].mean(0)
         return bool(np.all(c[:2] >= mem_obj_pts[i][:, :2].min(0) - g) and np.all(c[:2] <= mem_obj_pts[i][:, :2].max(0) + g))
     moved, pair_scores = {}, []
+    # the 3D tracker's identity: a memory object it found at a new place moved there (unless something re-detected
+    # it at its old place, then the identity is not trusted)
+    for i, u in ident_moved.items():
+        if i in explained_by:
+            rows[u]["identity_ignored"] = "the memory object was re-detected in place"
+            continue
+        moved[i] = u
+        rows[u]["moved_by"] = "identity"
+    if moved:
+        keep = [k for k, i in enumerate(absent) if i not in moved]
+        n_absent, n_weak = sum(k < n_absent for k in keep), sum(k < n_weak for k in keep)
+        absent = [absent[k] for k in keep]
+        unexplained = [u for u in unexplained if u not in moved.values()]
     if absent and unexplained:
         s = np.zeros((len(absent), len(unexplained)))
         weighted = np.zeros_like(s)

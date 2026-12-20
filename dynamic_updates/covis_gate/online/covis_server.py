@@ -104,6 +104,8 @@ class Server:
                 # the workers see both: YOLOE on cuda:0 (detect_gpu), CLIP on cuda:1 (embed_gpu)
                 os.environ["CUDA_VISIBLE_DEVICES"] = f"{ccfg['detect_gpu']},{ccfg['embed_gpu']}"
                 wcfg["semantic_decoding"]["device"] = "cuda:1"
+                if (wcfg.get("tracking3d") or {}).get("enabled"):     # DINOv3 + SigLIP beside the embedder
+                    wcfg["tracking3d"] = {**wcfg["tracking3d"], "device": "cuda:1"}
         try:
             self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
                                                {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"],
@@ -127,6 +129,9 @@ class Server:
         # source_dir None: the rgb of a window is written from the keyframe (names repeat across requests)
         self.manager = ObservationManager(self.model, self.engine, self.worker, ccfg, self.K,
                                           json.loads((cam_dir / "metadata.json").read_text()), source_dir=None)
+        from observe import tracking3d_identity
+
+        self.manager.identity = tracking3d_identity(cfg, self.model.objects)
         self.worker.wait_loaded()
         torch.cuda.synchronize()
         self.startup_s = round(time.time() - t, 1)

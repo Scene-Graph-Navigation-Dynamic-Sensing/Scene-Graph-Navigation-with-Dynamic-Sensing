@@ -110,6 +110,27 @@ class Job:
     loaded: bool = False
 
 
+def tracking3d_identity(cfg: dict, memory_objects: list) -> dict | None:
+    """decide.associate's `identity` (tracking3d.identity.enabled): each memory object's 3D-tracker ids, from the
+    seed memory the detection windows start from (object_fusion/tracking3d_ids.py)."""
+    import pickle
+
+    tcfg = cfg.get("tracking3d") or {}
+    icfg = tcfg.get("identity") or {}
+    if not (tcfg.get("enabled") and icfg.get("enabled") and tcfg.get("seed")):
+        return None
+    path = Path(tcfg["seed"])
+    path = path if path.is_absolute() else Path(__file__).resolve().parents[3] / path
+    if not path.exists():
+        logger.warning(f"[observe] tracking3d identity off: no seed memory {path}")
+        return None
+    data = pickle.loads(path.read_bytes())
+    ids = {k: set(v) for k, v in data["objects"].items()}
+    mem = [ids.get(str(o["class_id"]), set()) for o in memory_objects]
+    logger.info(f"[observe] tracking3d identity: {sum(bool(s) for s in mem)}/{len(mem)} memory objects carry ids")
+    return {"mem": mem, "limit": int(data["memory"].next_tid), "min_cosine": float(icfg.get("min_cosine", 0.5))}
+
+
 def _unit(v) -> np.ndarray:
     v = v.detach().cpu().numpy() if hasattr(v, "detach") else np.asarray(v)
     v = v.astype(np.float32).ravel()
@@ -401,6 +422,7 @@ class ObservationManager:
         emb = (emb / max(float(np.linalg.norm(emb)), 1e-8)).astype(np.float32)
         raw = dict(keep.raw)
         raw["semantic_embedding"], raw["num_detections"] = emb, keep.n_det + other.n_det
+        raw["track_ids"] = list(keep.raw.get("track_ids") or []) + list(other.raw.get("track_ids") or [])
         return Observed(uid=keep.uid, job=keep.job, raw=raw, pts=np.concatenate([keep.pts, other.pts]), emb=emb,
                         n_det=keep.n_det + other.n_det, parent_obs=keep.parent_obs,
                         grid_idx=sorted(set(keep.grid_idx) | set(other.grid_idx)), grid_cols={**other.grid_cols, **keep.grid_cols})
@@ -465,7 +487,8 @@ class ObservationManager:
         assoc = D.associate(m.objects, mem_obj_pts, list(labels), objs, [o.pts for o in observed],
                             [o.parent_obs for o in observed], m.root_id,
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
-                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near)
+                            mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near,
+                            identity=getattr(self, "identity", None))
         tt.append(time.perf_counter())
         self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
