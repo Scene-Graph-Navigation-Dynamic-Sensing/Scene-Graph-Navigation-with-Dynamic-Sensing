@@ -95,6 +95,10 @@ class Tracking3DIds:
         self.min_mask_px = int(fcfg.min_mask_px)
         self.fx = FeatureExtractor(fcfg, "cuda" if device.startswith("cuda") else device)
         self.trk = Tracker(TrackerConfig(device="cuda" if device.startswith("cuda") else device))
+        # its own CUDA stream: in the mapping run the detection, embedding and fusion threads share the GPU, and the
+        # tracker's scores came out NaN after ~100 frames there (never when the same frames ran alone)
+        self.stream = torch.cuda.Stream() if device.startswith("cuda") else None
+        self.nonfinite = 0
         self.identity_commit = bool(tcfg.get("identity_commit", True))
         self.seed_next_tid = 0
         self.frame = 0
@@ -144,14 +148,37 @@ class Tracking3DIds:
             masks = np.asarray(masks, bool)
             big = np.array([int(m.sum()) >= self.min_mask_px for m in masks], bool) if len(masks) else np.zeros(0, bool)
             sel = np.flatnonzero(big)
-            rec = self.fx(self.frame, np.ascontiguousarray(rgb, np.uint8), depth, c2w, cap.K, masks[sel])
-            tids = self.trk.step(rec.frame, rec.detections)
-            for k, tid in zip(rec.keep, tids):
+            import contextlib
+
+            import torch
+
+            with torch.cuda.stream(self.stream) if self.stream is not None else contextlib.nullcontext():
+                rec = self.fx(self.frame, np.ascontiguousarray(rgb, np.uint8), depth, c2w, cap.K, masks[sel])
+                keep, dets = self._finite(rec)
+                tids = self.trk.step(rec.frame, dets)
+                if self.stream is not None:
+                    self.stream.synchronize()
+            for k, tid in zip(keep, tids):
                 out[sel[k]] = self.trk.mem.resolve(int(tid))
             self.frame += 1
             self.frames_done += 1
             self.seconds += time.time() - t
         return out
+
+    def _finite(self, rec):
+        """The detections whose features are all finite (with their mask indices); the others are logged and left
+        to fusion as one-detection tracks."""
+        keep, dets = [], []
+        for k, d in zip(rec.keep, rec.detections):
+            bad = [f for f in ("token", "sig", "centroid", "extent", "dense")
+                   if getattr(d, f) is not None and not np.isfinite(getattr(d, f)).all()]
+            if bad:
+                self.nonfinite += 1
+                logger.warning(f"[tracking3d] frame {self.frame}: detection {int(k)} has non-finite {bad}; not tracked")
+                continue
+            keep.append(k)
+            dets.append(d)
+        return keep, dets
 
     def resolve(self, tid: int) -> int:
         return self.trk.mem.resolve(int(tid)) if tid >= 0 else tid
@@ -159,7 +186,7 @@ class Tracking3DIds:
     def stats(self) -> dict:
         return {"frames": self.frames_done, "seconds": round(self.seconds, 1),
                 "ms_per_frame": round(1000 * self.seconds / max(self.frames_done, 1), 1),
-                "nodes": len(self.trk.mem.nodes), "merges": sum(e == "merged" for _, _, e in self.trk.mem.events)}
+                "nodes": len(self.trk.mem.nodes), "nonfinite_detections": self.nonfinite, "merges": sum(e == "merged" for _, _, e in self.trk.mem.events)}
 
     def save_memory(self, path: Path, objects) -> None:
         """The tracker's memory and which object each id built: the seed of a later change detection."""

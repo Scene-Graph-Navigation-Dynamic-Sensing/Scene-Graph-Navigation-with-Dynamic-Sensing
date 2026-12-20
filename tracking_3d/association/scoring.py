@@ -40,6 +40,7 @@ def score_matrix(c: PairCues, cfg: ScoreConfig) -> np.ndarray:
 def assign(S: np.ndarray, new_threshold: float) -> np.ndarray:
     """Hungarian on log scores -> node index per detection, -1 = new object."""
     Nd, Nm = S.shape
+    S = np.where(np.isfinite(S), S, 0.0)        # a pair whose cues are not finite is not allowed (not a crash)
     cost = np.full((Nd, Nm + Nd), 1e6)
     cost[:, :Nm] = -np.log(np.maximum(S, 1e-9))
     cost[np.arange(Nd), Nm + np.arange(Nd)] = -np.log(new_threshold)

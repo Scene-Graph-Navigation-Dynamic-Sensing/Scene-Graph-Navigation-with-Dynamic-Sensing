@@ -71,6 +71,7 @@ def relocate(assign: np.ndarray, c: PairCues, dets: list[Detection], nodes: list
         if g:
             cost[row[i], j] = -(0.45 * A[i, j] + 0.3 * np.exp(-f) + 0.25 * np.exp(-sz))
     out = assign.copy()
+    cost = np.where(np.isfinite(cost), cost, 1e6)      # a pair with non-finite cues is not allowed
     for r, j in zip(*linear_sum_assignment(cost)):
         if cost[r, j] < 1e5:
             out[U[r]] = j
