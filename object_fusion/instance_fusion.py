@@ -532,6 +532,7 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             """Commits the tracks still open when the video ends."""
             with self._lock:
                 events = [self._commit(t, idx) for t in sorted(self._pending, key=self._last_seen.get)]
+                events += self._merge_same_identity(idx)
                 events += self._rematch(idx)
             self.flush_track_names()
             return [e for e in events if e is not None]
@@ -660,7 +661,13 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
                 return event
 
             best = None
-            if len(self.objects):
+            same = self._same_identity(key) if key >= 0 else None
+            if same is not None:
+                # tracking3d identity_commit: this id built an object before (the object left the view, or was
+                # occluded, and the 3D tracker knew it again): the track is that object, no matching needed
+                best = same
+                event["identity"] = self.object_label(same)
+            elif len(self.objects):
                 geometric, cosine, agg, threshold, passing = self._similarity(track, list(range(len(self.objects))))
                 closest = int(np.argmax(agg))
                 event.update(closest=self.object_label(closest), cosine=round(float(cosine[closest]), 3),
@@ -673,7 +680,8 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             if best is not None:
                 self.objects[best] = self.merge_obj_to_obj(self.objects[best], track, run_dbscan=False)
                 k = best
-                event["decision"] = f"merged into {self.object_label(k)}"
+                event["decision"] = (f"same 3D track as {self.object_label(k)}" if same is not None
+                                     else f"merged into {self.object_label(k)}")
             else:
                 self.objects.append(track)
                 k = len(self.objects) - 1
@@ -702,6 +710,49 @@ def build_instance_fusion_class(scene_graph_generation_root: str):
             if best is not None:  # the object grew: what did not match it before may now
                 self._rematch(idx)
             return event
+
+        def _identities(self, obj) -> set:
+            resolve = self.track_resolver
+            return {resolve(int(t)) for t in obj.get("track_ids") or [] if int(t) >= 0}
+
+        def _same_identity(self, key: int):
+            """tracking3d identity_commit: index of the object an earlier track of this identity built, or None."""
+            resolve = getattr(self, "track_resolver", None)
+            if resolve is None:
+                return None
+            r = resolve(int(key))
+            for k, obj in enumerate(self.objects):
+                if not obj.get("memory_ids") and r in self._identities(obj):
+                    return k
+            return None
+
+        def _merge_same_identity(self, idx: int) -> list[dict]:
+            """tracking3d identity_commit, at the end: the 3D tracker may merge two identities after both built an
+            object (a moved object's new track joined its old one). Objects sharing an identity are merged."""
+            if getattr(self, "track_resolver", None) is None:
+                return []
+            events, changed = [], True
+            while changed:
+                changed = False
+                own = [k for k, o in enumerate(self.objects) if not o.get("memory_ids")]
+                ids = {k: self._identities(self.objects[k]) for k in own}
+                for a in own:
+                    for b in own:
+                        if b <= a or not (ids[a] & ids[b]):
+                            continue
+                        event = {"track_id": None, "rematch_of": self.object_label(b), "committed_at": idx,
+                                 "detections": int(self.objects[b]["num_detections"]),
+                                 "decision": f"same 3D track as {self.object_label(a)}"}
+                        logger.info(f"identity merge {event['rematch_of']} -> {event['decision']}")
+                        self.objects[a] = self.merge_obj_to_obj(self.objects[a], self.objects[b], run_dbscan=False)
+                        del self.objects[b]
+                        self.commit_log.append(event)
+                        events.append(event)
+                        changed = True
+                        break
+                    if changed:
+                        break
+            return events
 
         def _reject_track(self, track) -> str:
             """object_fusion.track_validation, at commit, on the whole track (3D voxels + averaged embedding):

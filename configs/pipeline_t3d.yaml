@@ -1,0 +1,18 @@
+# pipeline.yaml with the 3D tracker (tracking_3d/) giving the track ids, for mapping and change detection.
+# Only the differences are here (scripts/run_static_scene_graph.py load_config merges them onto `base`).
+#
+#   mapping:           python scripts/run_static_scene_graph.py --config configs/pipeline_t3d.yaml ...
+#                      also saves outputs/scene_graphs/<scene>_t3d.pkl (the tracker's memory)
+#   change detection:  SEARCH_CONFIG=configs/pipeline_t3d.yaml (set tracking3d.seed to that memory's _t3d.pkl)
+base: pipeline.yaml
+
+tracking3d:
+  enabled: true
+  device: cuda                 # DINOv3 ViT-S+/16 + SigLIP so400m (~2 GB) on the detector's GPU
+  identity_commit: true        # a track id that built an object before goes straight into it
+  # change detection: start the tracker from the mapped memory, so a window gives a memory object its mapping id
+  # (at its old place, or relocated). Relative to the repository root.
+  seed: outputs/scene_graphs/explore_room_0_v2_t3d_t3d.pkl
+  identity:                    # dynamic_updates/covis_gate/decide.py associate
+    enabled: true
+    min_cosine: 0.5            # an identity match also needs this much embedding agreement

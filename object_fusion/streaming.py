@@ -208,8 +208,19 @@ class StreamingFusion:
     def __init__(self, cfg: dict, fusion, detector, novic, frame_names: list[str], load_image, frame_voxels,
                  prepare=None, on_update=None, det_viz_dir: Path | None = None, obj_min_detections: int = 1,
                  keep_frame_records: bool = True, queue_size: int = 64, extra_embedders=(),
-                 live_interval_s: float = 0.0, session_monitor=None):
+                 live_interval_s: float = 0.0, session_monitor=None, dataset_dir: Path | None = None):
         self.cfg, self.fusion, self.detector, self.novic = cfg, fusion, detector, novic
+        # tracking3d.enabled: the 3D tracker's ids replace BoT-SORT's (object_fusion/tracking3d_ids.py); it reads
+        # depth and poses from dataset_dir
+        self.id_tracker = None
+        if dataset_dir is not None:
+            from object_fusion import tracking3d_ids
+
+            if tracking3d_ids.enabled(cfg):
+                self.id_tracker = tracking3d_ids.tracker_for(cfg)
+                self.dataset_dir = Path(dataset_dir)
+                if self.id_tracker.identity_commit:
+                    fusion.track_resolver = self.id_tracker.resolve
         self.frame_names, self.load_image, self.frame_voxels = frame_names, load_image, frame_voxels
         self.prepare, self.on_update = prepare, on_update
         self.det_viz_dir, self.obj_min_detections = det_viz_dir, obj_min_detections
@@ -247,6 +258,14 @@ class StreamingFusion:
                 t1 = time.time()
                 boxes, masks, confs, track_ids, crops, weights = detect_frame(self.cfg, image, self.detector,
                                                                               self.tracked)
+                if self.id_tracker is not None:
+                    t3 = time.time()
+                    new_ids = self.id_tracker.ids(self.dataset_dir, idx, image, masks)
+                    ev = getattr(self.detector, "evidence", None)
+                    if ev is not None and hasattr(ev, "rekey"):     # YOLOE naming reads labels by track id
+                        ev.rekey(track_ids, new_ids)
+                    track_ids = new_ids
+                    split["tracking3d"] = split.get("tracking3d", 0.0) + time.time() - t3
                 t2 = time.time()
                 if self.det_viz_dir is not None:
                     save_detection_debug_frame(self.det_viz_dir, idx, image, boxes, confs, list(masks))
@@ -258,7 +277,8 @@ class StreamingFusion:
                                                "confs": confs})
                 self._to_embed.put((idx, name, boxes, masks, confs, track_ids, crops, weights))
                 if idx % 20 == 0 or idx == len(self.frame_names) - 1:
-                    extra = f", {len(set(track_ids[track_ids >= 0]))} tracks" if self.tracked else ""
+                    extra = (f", {len(set(track_ids[track_ids >= 0]))} tracks"
+                             if self.tracked or self.id_tracker is not None else "")
                     logger.info(f"[detection] frame {idx + 1}/{len(self.frame_names)}: {len(boxes)} detections{extra}")
         except BaseException as e:  # noqa: BLE001 -- re-raised on the calling thread
             self._errors.append(e)

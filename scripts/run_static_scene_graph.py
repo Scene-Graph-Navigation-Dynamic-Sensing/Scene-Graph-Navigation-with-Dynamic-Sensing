@@ -73,9 +73,21 @@ from scripts.eval_pose import (
 logger = logging.getLogger("run_static_scene_graph")
 
 
+def _merge_config(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge_config(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def load_config(path: Path) -> dict:
+    """A config file; with a top-level `base: <file>` (relative to this file) it holds only what differs from
+    that config, merged section by section (configs/pipeline_t3d.yaml)."""
+    path = Path(path)
     with open(path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    base = cfg.pop("base", None) if isinstance(cfg, dict) else None
+    return _merge_config(load_config(path.parent / base), cfg) if base else cfg
 
 
 class StageTimer:
@@ -621,6 +633,9 @@ def main():
     if not config_path.is_absolute():
         config_path = REPO_ROOT / config_path
     cfg = load_config(config_path)
+    if cfg.get("tracking3d"):
+        # a map starts from an empty tracker memory; tracking3d.seed is for change detection on a map
+        cfg["tracking3d"] = {**cfg["tracking3d"], "seed": None}
     # deterministic: two runs of the same video should give the same map. Run-to-run differences came from GPU
     # numerics (cuDNN picking algorithms at run time), which can flip a threshold and cascade through fusion.
     if cfg.get("deterministic", True):
@@ -875,7 +890,7 @@ def main():
             obj_min_detections=fusion_cfg["obj_min_detections"],
             extra_embedders=extra_embedders,
             live_interval_s=fusion_cfg.get("live_scene_graph_interval_s", 0.0),
-            session_monitor=session_monitor)
+            session_monitor=session_monitor, dataset_dir=dataset_dir)
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):
             stream.run()
         view_dataset = voxel_map()
@@ -940,6 +955,10 @@ def main():
         REPO_ROOT / cfg["outputs"]["scene_graphs_dir"], scene_name, scene_graph, objects, node_embeddings,
         view_dataset=view_dataset,
     )
+    if streaming and stream.id_tracker is not None:
+        # tracking3d: the tracker's memory, the seed of a change detection on this map (tracking3d.seed)
+        stream.id_tracker.save_memory(pkl_path.with_name(f"{scene_name}_t3d.pkl"), objects)
+        logger.info(f"[tracking3d] {stream.id_tracker.stats()}")
 
     # ─── Stage 8: Instance visualization ───
     # Open3D's offscreen renderer needs a working EGL. When it has none (e.g. the NVIDIA driver was

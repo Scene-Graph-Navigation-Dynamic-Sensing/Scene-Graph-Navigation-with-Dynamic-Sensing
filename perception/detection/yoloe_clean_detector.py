@@ -46,18 +46,33 @@ class TrackEvidence:
     def __init__(self):
         self._lock = threading.Lock()
         self._by_track: dict[int, list] = defaultdict(list)
+        self._by_id: dict[int, list] = defaultdict(list)    # the 3D tracker's ids (rekey)
+        self.rekeyed = False
 
     def add(self, track_id: int, evidence) -> None:
         with self._lock:
             self._by_track[int(track_id)].append(evidence)
 
+    def rekey(self, old_ids, new_ids) -> None:
+        """tracking3d: this frame's detections get the 3D tracker's ids (object_fusion/tracking3d_ids.py). Each
+        detection's evidence (the last one track() added under its BoT-SORT id) is filed under its new id, and
+        get() reads the new ids from then on. Call right after track(), on the frame's detections."""
+        with self._lock:
+            self.rekeyed = True
+            for old, new in zip(old_ids, new_ids):
+                lst = self._by_track.get(int(old))
+                if int(old) >= 0 and int(new) >= 0 and lst:
+                    self._by_id[int(new)].append(lst[-1])
+
     def get(self, track_ids) -> list:
         with self._lock:
-            return [e for t in set(int(t) for t in track_ids or []) for e in self._by_track.get(t, [])]
+            src = self._by_id if self.rekeyed else self._by_track
+            return [e for t in set(int(t) for t in track_ids or []) for e in src.get(t, [])]
 
     def clear(self) -> None:
         with self._lock:
             self._by_track.clear()
+            self._by_id.clear()
 
 
 class CleanYOLOEDetector:

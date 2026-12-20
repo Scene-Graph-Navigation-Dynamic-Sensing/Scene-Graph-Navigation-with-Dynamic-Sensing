@@ -1,0 +1,171 @@
+"""tracking_3d identities for the pipeline's detections (config section `tracking3d`).
+
+With `tracking3d.enabled`, the 3D tracker (tracking_3d/, DINOv3 + SigLIP appearance, 3D shape, relocation and
+merging of moved objects) gives every detection its track id in place of BoT-SORT's. Instance fusion then groups
+detections by these ids as before (object_fusion/instance_fusion.py add_frame), and with `identity_commit` a track
+whose id was committed before goes straight into that object instead of being matched again.
+
+The tracker reads each frame's depth and camera pose from the processed capture the frame belongs to
+(data/processed/<scene>/point, poses, metadata.json): the same metric depth and gravity-aligned poses the voxel map
+is built from, so its world frame is the map's.
+
+One tracker lives per process (`tracker_for`), so a change-detection worker that runs many short detection windows
+keeps one memory across them. `tracking3d.seed` (a <scene>_t3d.pkl saved by the mapping run, see `save_memory`)
+starts that memory from the mapped objects: a window then gives a memory object its mapping-time id when it sees
+it again, at its old place or (relocation) at a new one. Ids below `seed_next_tid` are the memory's; ids from
+the windows are numbered after them.
+
+    tracking3d:
+      enabled: true
+      device: cuda                 # DINOv3, SigLIP and the batched geometry
+      identity_commit: true        # a track id seen before goes into the object it built
+      seed: null                   # <scene>_t3d.pkl: start from a mapped memory (change detection)
+"""
+from __future__ import annotations
+
+import json
+import logging
+import pickle
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+_LOCK = threading.Lock()
+_TRACKERS: dict[str, "Tracking3DIds"] = {}
+
+
+def enabled(cfg: dict) -> bool:
+    return bool((cfg.get("tracking3d") or {}).get("enabled"))
+
+
+def tracker_for(cfg: dict) -> "Tracking3DIds":
+    """The process's tracker for this configuration (built, and seeded, on first use)."""
+    tcfg = cfg.get("tracking3d") or {}
+    key = json.dumps(tcfg, sort_keys=True, default=str)
+    with _LOCK:
+        if key not in _TRACKERS:
+            _TRACKERS[key] = Tracking3DIds(tcfg)
+        return _TRACKERS[key]
+
+
+def reset_trackers() -> None:
+    """Forget the process's trackers (a mapping run starts from an empty memory)."""
+    with _LOCK:
+        _TRACKERS.clear()
+
+
+class _Capture:
+    """Depth, pose and intrinsics of a processed capture's frames."""
+
+    def __init__(self, dataset_dir: Path):
+        self.dir = Path(dataset_dir)
+        meta = json.loads((self.dir / "metadata.json").read_text())
+        self.K = np.asarray(meta["K"], dtype=np.float64).reshape(3, 3)
+
+    def depth_pose(self, i: int) -> tuple[np.ndarray, np.ndarray]:
+        point = np.load(self.dir / "point" / f"{i:06d}.npy")
+        depth = point[..., 2].astype(np.float32)
+        mpath = self.dir / "mask" / f"{i:06d}.npy"
+        valid = np.isfinite(depth) & (depth > 0)
+        if mpath.exists():
+            valid &= np.load(mpath).astype(bool)
+        depth[~valid] = 0.0
+        return depth, np.loadtxt(self.dir / "poses" / f"{i:06d}.txt")
+
+
+class Tracking3DIds:
+    def __init__(self, tcfg: dict):
+        import torch
+
+        from tracking_3d import Tracker, TrackerConfig
+        from tracking_3d.config import FeatureConfig
+        from tracking_3d.features.extract import FeatureExtractor
+
+        t0 = time.time()
+        device = str(tcfg.get("device", "cuda"))
+        if device.startswith("cuda:"):          # tracking_3d's GPU lifting uses the current CUDA device
+            torch.cuda.set_device(torch.device(device))
+        fcfg = FeatureConfig()
+        for k, v in (tcfg.get("features") or {}).items():
+            setattr(fcfg, k, v)
+        self.min_mask_px = int(fcfg.min_mask_px)
+        self.fx = FeatureExtractor(fcfg, "cuda" if device.startswith("cuda") else device)
+        self.trk = Tracker(TrackerConfig(device="cuda" if device.startswith("cuda") else device))
+        self.identity_commit = bool(tcfg.get("identity_commit", True))
+        self.seed_next_tid = 0
+        self.frame = 0
+        self.seconds = 0.0
+        self.frames_done = 0
+        self._captures: dict[str, _Capture] = {}
+        self._lock = threading.Lock()
+        seed = Path(tcfg["seed"]) if tcfg.get("seed") else None
+        if seed is not None and not seed.is_absolute():
+            seed = Path(__file__).resolve().parents[1] / seed
+        if seed is not None and not seed.exists():
+            logger.warning(f"[tracking3d] no seed memory {seed}: starting from an empty memory")
+            seed = None
+        if seed is not None:
+            self._seed(seed)
+        logger.info(f"[tracking3d] tracker ready on {device} in {time.time() - t0:.1f} s"
+                    + (f", memory of {len(self.trk.mem.nodes)} objects from {seed}" if seed is not None else ""))
+
+    def _seed(self, path: Path) -> None:
+        from tracking_3d.memory import CONFIRMED, DORMANT
+
+        data = pickle.loads(path.read_bytes())
+        mem = data["memory"]
+        for n in mem.nodes:                 # every mapped object starts as present where the map left it
+            if n.state == DORMANT:
+                n.state = CONFIRMED
+            n.r = max(n.r, 0.9)
+        self.trk.mem = mem
+        self.seed_next_tid = mem.next_tid
+        # frame numbers go on after the mapping's (the merge checks compare frame numbers)
+        self.frame = 1 + max((n.last_seen for n in mem.nodes), default=0) + 1000
+
+    def _capture(self, dataset_dir) -> _Capture:
+        key = str(dataset_dir)
+        if key not in self._captures:
+            self._captures = {key: _Capture(Path(dataset_dir))}    # one capture at a time
+        return self._captures[key]
+
+    def ids(self, dataset_dir, idx: int, rgb: np.ndarray, masks: np.ndarray) -> np.ndarray:
+        """Track ids of one frame's masks (frame idx of dataset_dir); -1 for a mask the tracker cannot use (too
+        small, or too few depth points): fusion keeps it as a one-detection track."""
+        out = np.full(len(masks), -1, np.int64)
+        with self._lock:
+            t = time.time()
+            cap = self._capture(dataset_dir)
+            depth, c2w = cap.depth_pose(idx)
+            masks = np.asarray(masks, bool)
+            big = np.array([int(m.sum()) >= self.min_mask_px for m in masks], bool) if len(masks) else np.zeros(0, bool)
+            sel = np.flatnonzero(big)
+            rec = self.fx(self.frame, np.ascontiguousarray(rgb, np.uint8), depth, c2w, cap.K, masks[sel])
+            tids = self.trk.step(rec.frame, rec.detections)
+            for k, tid in zip(rec.keep, tids):
+                out[sel[k]] = self.trk.mem.resolve(int(tid))
+            self.frame += 1
+            self.frames_done += 1
+            self.seconds += time.time() - t
+        return out
+
+    def resolve(self, tid: int) -> int:
+        return self.trk.mem.resolve(int(tid)) if tid >= 0 else tid
+
+    def stats(self) -> dict:
+        return {"frames": self.frames_done, "seconds": round(self.seconds, 1),
+                "ms_per_frame": round(1000 * self.seconds / max(self.frames_done, 1), 1),
+                "nodes": len(self.trk.mem.nodes), "merges": sum(e == "merged" for _, _, e in self.trk.mem.events)}
+
+    def save_memory(self, path: Path, objects) -> None:
+        """The tracker's memory and which object each id built: the seed of a later change detection."""
+        obj_ids = {str(o.get("class_id")): sorted({self.resolve(int(t)) for t in o.get("track_ids") or [] if t >= 0})
+                   for o in objects}
+        tmp = Path(path).with_suffix(".tmp")
+        tmp.write_bytes(pickle.dumps({"memory": self.trk.mem, "objects": obj_ids}, protocol=pickle.HIGHEST_PROTOCOL))
+        tmp.replace(path)
+        logger.info(f"[tracking3d] memory of {len(self.trk.mem.nodes)} objects saved to {path}")

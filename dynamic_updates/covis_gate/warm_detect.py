@@ -167,7 +167,7 @@ class WarmPipeline:
             frame_voxels=lambda i: (voxel_map().pixel_index_mappings[i], voxel_map().pixel_index_masks[i]),
             prepare=prepare, on_update=None, det_viz_dir=viz_root / "detection" if cfg["outputs"].get("window_debug_frames", True) else None,
             obj_min_detections=fcfg["obj_min_detections"], extra_embedders=self.extra_embedders,
-            live_interval_s=0.0)
+            live_interval_s=0.0, dataset_dir=dataset_dir)
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):
             stream.run()
         view_dataset = voxel_map()
