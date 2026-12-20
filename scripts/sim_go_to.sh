@@ -708,7 +708,11 @@ if [[ $RC -eq 3 ]]; then
             echo "   not the \"$TARGET\" from there either"; REJECTED+=("${CAND// /,}")
         else
             echo "   that place was not in view: not ruled out"
-            near "$CAND" ${UNSEEN[@]+"${UNSEEN[@]}"} ${UNSEEN_DONE[@]+"${UNSEEN_DONE[@]}"} || UNSEEN+=("${CAND// /,}")
+            # only a name match is worth going back to: a sighting in one frame only was noise both times in
+            # room_0 C2 (rt_unseen_20261220), and going back cost 2 of its 5 places
+            if [[ ${C#*|} != *"1 frame(s) only"* ]]; then
+                near "$CAND" ${UNSEEN[@]+"${UNSEEN[@]}"} ${UNSEEN_DONE[@]+"${UNSEEN_DONE[@]}"} || UNSEEN+=("${CAND// /,}")
+            fi
         fi
     done
 fi
