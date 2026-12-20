@@ -108,3 +108,20 @@ def test_a_near_chair_is_not_matched_to_one_far_away():
     far = [obs_pts[0] + np.array([0.0, -1.5, 0.0])]
     out = _associate_near((memory, mem_pts, labels, obs, far, obs_parent, remaining), near=[0])
     assert out["labels"] == {"chair_0": "present"} and [r["decision"] for r in out["rows"]] == ["added"]
+
+
+def test_a_pair_under_the_threshold_does_not_take_a_moved_object():
+    """room_0 C1 (2026-12-20): carpet_1 -> the moved pot (s 0.565) outweighed vase_1 -> the pot (s 0.86) once each was
+    weighted by its receptacle prior; the carpet pair was then dropped as too weak, and the pot was added as new."""
+    rng = np.random.default_rng(5)
+    pot = rng.uniform([0, 0, 0.7], [0.2, 0.2, 0.9], (300, 3))
+    carpet = rng.uniform([3, 0, 0], [3.2, 0.2, 0.2], (300, 3))     # same size as the pot: shape 1.0, s 0.3 from it
+    wall = rng.uniform([-1, 3, 0], [4, 3.05, 2], (2000, 3))
+    memory = [_obj("pot_0", 0), _obj("carpet_0", 1)]
+    obs = [_obj("o_pot", 0)]
+    obs_pts = [pot + np.array([1.5, 1.0, -0.7]) + rng.normal(0, 0.002, pot.shape)]
+    receptacles = [{"table_0": 10}, {"floor_0": 10}]   # the pot is always on the table, the carpet on the floor
+    out = D.associate(memory, [pot, carpet], ["absent", "absent"], obs, obs_pts, ["floor_0"], "floor_0", receptacles,
+                      2, cKDTree(wall), CFG)
+    assert out["labels"]["pot_0"] == "moved" and out["labels"]["carpet_0"] == "removed"
+    assert not any(r["decision"] == "added" for r in out["rows"])

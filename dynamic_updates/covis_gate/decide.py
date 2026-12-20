@@ -166,6 +166,13 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
                 pair_scores.append({"memory": memory_objects[i]["class_id"], "new": obs_objects[u]["class_id"],
                                     "cosine": round(cos, 3), "shape": round(shp, 3), "s": round(float(s[a, b]), 3),
                                     "receptacle_prior": round(prior, 3), "new_parent": obs_parent[u]})
+        # a pair under its threshold is no move: left in, it could win the assignment and then be dropped, taking
+        # a real move's object with it. room_0 C1 (rt_unseen_20261220): carpet_1 -> the moved pot (s 0.565, prior
+        # 0.154) outweighed vase_1 -> the pot (s 0.86, prior 0.077); the pair was dropped, and the pot was added
+        # as a new footstool while vase_1 was removed
+        need = np.array([dcfg["delta"] if a < n_absent else dcfg.get("delta_weak", dcfg["delta"])
+                         for a in range(len(absent))])[:, None]
+        weighted = np.where(s >= need, weighted, 0.0)
         ra, cb = linear_sum_assignment(-weighted)
         for a, b in zip(ra, cb):
             if s[a, b] >= (dcfg["delta"] if a < n_absent else dcfg.get("delta_weak", dcfg["delta"])):
