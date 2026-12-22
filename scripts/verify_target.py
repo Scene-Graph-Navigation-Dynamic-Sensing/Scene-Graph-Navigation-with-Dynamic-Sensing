@@ -39,16 +39,19 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
-from task_planning.object_search import (candidate_classes, instance_margin, localize, localize_clusters, obstacle_points,
-                                         search_params, target_found, target_probs, visible_nodes)
+from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize, localize_clusters,
+                                         localize_views, nearest_view, neighbour_frames, obstacle_points, search_params,
+                                         target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
 
 
 def load_graph(scene_graph_pkl):
     """(node id -> lower-case class, node id -> centroid in the map frame,
-    node id -> image embedding, embedding space "clip" / "yoloe") of a saved
-    scene graph (dovsg must be importable)."""
+    node id -> image embedding, embedding space "clip" / "yoloe", ids of the
+    missing objects) of a saved scene graph (dovsg must be importable). A
+    missing object (scene_graph/storage/missing_objects.py) has a class and an
+    embedding but no centroid."""
     from scene_graph.storage.serializer import load_scene_graph
     d = load_scene_graph(scene_graph_pkl)
     node_class = {k: n.node_class.strip().lower() for k, n in d["scene_graph"].object_nodes.items()}
@@ -56,7 +59,12 @@ def load_graph(scene_graph_pkl):
                  if v is not None}
     embeddings = {k: np.asarray(v, dtype=np.float32) for k, v in (d.get("node_embeddings") or {}).items()
                   if v is not None}
-    return node_class, centroids, embeddings, d["embedding_space"]
+    missing = {r["id"]: r for r in d.get("missing_objects") or []}
+    for k, r in missing.items():
+        node_class[k] = r["class"].strip().lower()
+        if r["embedding"] is not None:
+            embeddings[k] = np.asarray(r["embedding"], dtype=np.float32)
+    return node_class, centroids, embeddings, d["embedding_space"], set(missing)
 
 
 def load_views(rec_dir: Path, names: list[str]):
@@ -121,11 +129,38 @@ def load_models(cfg: dict, space: str = "clip"):
     return detector, decoder, sd_cfg.get("crop_mode", "bbox")
 
 
-def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decoder, crop_mode: str | None,
+def on_object(depth: np.ndarray, box_mask) -> tuple:
+    """(depth kept on the detection's mask only, its box), for localize(): behind a thin object the box holds
+    mostly background (room_0, 2026-12-10: the vase 4.9 m away was placed on the wall, 1.35 m behind it)."""
+    box, mask = box_mask
+    if mask is None or mask.shape != depth.shape or not (depth[mask] > 0).any():
+        return depth, box
+    return np.where(mask, depth, 0), box
+
+
+def backed_by_memory(probs, margins, dets: list, seen_at: list, K, min_prob: float, radius: float = 0.5):
+    """probs with a detection within radius m (floor plane) of a place where the memory update saw the target
+    (seen_at) raised to min_prob when it looks more like the target instance than like any other node, whatever
+    its name scores: the update already named the object there. dets: (pose, depth, bbox) per detection.
+    room_0, 2026-12-10: the vase on the floor, seen from 1 m, was a "toy" in 3 of 4 frames (margin +0.017 to
+    +0.032), where the update had just added a vase; the white pot's margin is -0.088 or less."""
+    probs = np.array(probs, dtype=np.float32)
+    for i, (m, d) in enumerate(zip(margins, dets)):
+        if m < 0 or probs[i] >= min_prob:
+            continue
+        p = localize([d], K)
+        if p is not None and any(np.hypot(*(p[:2] - s[:2])) < radius for s in seen_at):
+            probs[i] = min_prob
+    return probs
+
+
+def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
-                       logit_scale: float = 100.0, min_margin: float = 0.03):
-    """(target probability per kept crop, their boxes, number of detections,
+                       logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None,
+                       margins: list | None = None):
+    """(target probability per kept crop, their (box, mask), number of detections,
     probabilities from the name alone) for one RGB frame.
+    class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
     memory = (node embeddings (M, F), is-target (M,)): a crop that does not
     look like a remembered target instance gets probability 0, and one that
     looks like it by at least strong_margin counts as the target (at least
@@ -136,22 +171,26 @@ def frame_target_probs(rgb: np.ndarray, class_text: np.ndarray, detector, decode
 
     dets = detector.detect(rgb)
     if getattr(decoder, "space", None) == "yoloe":       # each detection's own YOLOE embedding
-        kept = [(d.embedding, d.bbox) for d in dets]
+        kept = [(d.embedding, (d.bbox, d.mask)) for d in dets]
     else:
-        kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), d.bbox) for d in dets]
+        kept = [(extract_crop(rgb, d.bbox, d.mask, mode=crop_mode), (d.bbox, d.mask)) for d in dets]
         kept = [(c, b) for c, b in kept if c.size]
     if not kept:
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
-    raw = target_probs(emb, class_text, logit_scale=logit_scale)
+    raw = np.max([target_probs(emb, t, logit_scale=logit_scale) for t in class_text], axis=0)
+    if near is not None:        # the target's best probability in this frame, also where another name won
+        near.append(max(float(target_probs(emb, t, logit_scale=logit_scale, must_win=False).max()) for t in class_text))
     probs = raw
     if memory is not None:
         margin = instance_margin(emb, *memory)
+        if margins is not None:
+            margins.extend(margin)
         probs = np.where(margin >= min_margin, raw, 0.0)
         if strong_margin is not None and strong_margin >= 0:
             probs = np.where(margin >= strong_margin, np.maximum(probs, min_prob), probs)
         probs = probs.astype(np.float32)
-    return probs, [np.asarray(b, dtype=float) for _, b in kept], len(dets), raw
+    return probs, [(np.asarray(b, dtype=float), m) for _, (b, m) in kept], len(dets), raw
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -171,7 +210,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "candidate_xyz, to look again from closer (a vase 3 m away scored 0.47 in room_0)")
     p.add_argument("--no_instance_match", action="store_true",
                    help="text match only: do not require crops to look like a remembered target instance")
+    p.add_argument("--target_nodes", nargs="*", default=[],
+                   help="the memory nodes that are the target (the planner's target_ids). Every other node, also of "
+                        "the same class, is then a look-alike for the instance test: room_0 holds three vases. "
+                        "Default: all nodes of the target's class")
+    p.add_argument("--searched", nargs="*", default=[],
+                   help="memory nodes the search has looked at: when every remembered target instance is among "
+                        "them (its place was seen without it) the instance test is looser (moved_margin), since the "
+                        "target has moved and may look different where it is now (room_0 test R1_vase, 2026-12-09: "
+                        "the vase, moved to the floor, was rejected as 'instance mismatch'). Not off: the name alone "
+                        "took the flower vase on the coffee table for it (M1_vase)")
+    p.add_argument("--rejected", default="",
+                   help="places (map frame, 'x,y,z;x,y,z') looked at from close by and found not to be the target: "
+                        "a target seen there does not count")
+    p.add_argument("--seen_at", default="",
+                   help="places (map frame, 'x,y,z;x,y,z') where the memory update saw the target: a detection there "
+                        "that matches the remembered instance counts whatever its name scores")
+    p.add_argument("--check_place", default="",
+                   help="a place (map frame, 'x,y,z'): writes place_in_view, whether the camera saw it")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
+    p.add_argument("--max_found_range", type=float, default=3.0,
+                   help="seen only from further away than this (m): a candidate to look at from close by, not found")
     p.add_argument("--strong_margin", type=float, default=None,
                    help="A crop matching a remembered target instance by this much counts as the target whatever "
                         "its name scores (negative: off)")
@@ -198,11 +257,12 @@ def main() -> int:
     K, size, views = loaded if loaded is not None else (None, None, {})
     if views:   # only frames with depth can place the target
         frames = [f for f in frames if f.name in views]
+    all_frames = frames
     if len(frames) > args.max_frames:
         frames = [frames[i] for i in np.linspace(0, len(frames) - 1, args.max_frames).round().astype(int)]
 
     ensure_dovsg_importable(cfg["external"]["scene_graph_generation_root"])
-    node_class, centroids, embeddings, space = load_graph(args.scene_graph)
+    node_class, centroids, embeddings, space, missing = load_graph(args.scene_graph)
     sp = search_params(space)
     for k in ("min_prob", "weak_prob", "strong_margin"):
         if getattr(args, k) is None:
@@ -212,7 +272,15 @@ def main() -> int:
     target = classes[0]
     memory = None
     ids = sorted(embeddings)
-    is_target = np.array([node_class.get(i) == target for i in ids], dtype=bool)
+    chosen = {n for n in args.target_nodes if n in embeddings}
+    is_target = np.array([i in chosen if chosen else node_class.get(i) == target for i in ids], dtype=bool)
+    # the memory may know the target under another word (the "pot" is a "vase" there): a crop with that name
+    # passes the name test too, and the instance test tells it from the others of that name
+    aliases = sorted({node_class[n].strip().lower() for n in chosen} - {target})
+    classes = [c for c in classes if c not in aliases]
+    gone = is_target.any() and all(i in set(args.searched) | missing for i, t in zip(ids, is_target) if t)
+    if gone:
+        logger.info(f"every remembered target instance was searched without it or is missing: margin {sp['moved_margin']}")
     if not args.no_instance_match and is_target.any():
         memory = (np.stack([embeddings[i] for i in ids]), is_target)
         logger.info(f"instance match against {', '.join(i for i, t in zip(ids, is_target) if t)}")
@@ -221,28 +289,49 @@ def main() -> int:
     if args.alignment:
         T = np.asarray(json.loads(Path(args.alignment).read_text())["map_to_sim"], dtype=float)
 
+    def places(text):       # map frame 'x,y,z;...' -> points in the sim frame
+        return [T[:3, :3] @ np.array(r.split(","), dtype=float) + T[:3, 3] for r in text.split(";") if r]
+    seen_at = places(args.seen_at)
+
     models = load_models(cfg, space)
     if models is None:
         return 1
-    class_text = models[1].embed_text(classes)
+    class_text = [models[1].embed_text([name] + classes[1:]) for name in [target] + aliases]
 
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
+    score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,
+                      logit_scale=sp["logit_scale"], min_margin=sp["moved_margin" if gone else "min_margin"])
+    soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, memory=memory,
-                                                      strong_margin=args.strong_margin, min_prob=args.min_prob,
-                                                      logit_scale=sp["logit_scale"], min_margin=sp["min_margin"])
+        near, margins = [], []
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, margins=margins, **score_args)
+        if seen_at and margins and f.name in views:
+            probs = backed_by_memory(probs, margins, [(views[f.name][0], *on_object(views[f.name][1], b)) for b in boxes],
+                                     seen_at, K, args.min_prob)
+        soft[f.name] = near[0] if near else 0.0
         per_frame.append(probs)
         raw_frames.append(raw)
         report.append({"frame": f.name, "detections": n_det,
                        "best_target_prob": float(probs.max()) if len(probs) else 0.0})
         if f.name in views:
             pose, depth = views[f.name]
-            hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.min_prob]
-            raw_hits += [(pose, depth, b) for p, b in zip(raw, boxes) if p >= args.min_prob]
-            weak_hits += [(pose, depth, b) for p, b in zip(probs, boxes) if p >= args.weak_prob]
+            hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            raw_hits += [(pose, *on_object(depth, b)) for p, b in zip(raw, boxes) if p >= args.min_prob]
+            weak_hits += [(pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
     found = target_found(per_frame, min_prob=args.min_prob, min_frames=args.min_frames)
+    # nothing certain, but the target came close in a frame: score the frames next to it, which the even
+    # sampling skipped. Neighbours are nearly one view, so they only give places to look at from closer
+    # (room_0 test U3_basket, 2026-12-09: "shoe" beat "basket" 0.57 to 0.26 in the one sampled frame, and
+    # the frames 5 and 10 later, not sampled, gave the basket 0.8)
+    near_hits = []
+    if not found and views:
+        by_name = {f.name: f for f in all_frames}
+        for name in neighbour_frames([f.name for f in all_frames], soft):
+            rgb = np.asarray(Image.open(by_name[name]).convert("RGB"))
+            probs, boxes, _, _ = frame_target_probs(rgb, class_text, *models, **score_args)
+            near_hits += [(views[name][0], *on_object(views[name][1], b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
                "instance_match": memory is not None,
                "min_prob": args.min_prob, "min_frames": args.min_frames}
@@ -255,18 +344,41 @@ def main() -> int:
         sim_centroids = {k: (T[:3, :3] @ c + T[:3, 3]) for k, c in centroids.items()}
         summary["seen_nodes"] = sorted(visible_nodes(sim_centroids, list(views.values()), K, size))
         Ti = np.linalg.inv(T)
+        one_view = []
+        rejected = places(args.rejected)
+        if args.check_place:    # its own point only, hidden does not count: a place not seen is not ruled out
+            summary["place_in_view"] = bool(visible_nodes({"p": places(args.check_place)[0]}, list(views.values()), K, size,
+                                                          near=0.0, ring_min=0))
         if found:
-            p_sim = localize(hits, K)
-            if p_sim is not None:
-                summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ p_sim + Ti[:3, 3]]
+            # min_frames frames must see the target at one place, not each a different look-alike
+            groups = localize_views(hits, K)
+            kept = drop_rejected(groups, rejected)
+            if groups and not kept:
+                found = summary["found"] = False
+                summary["not_found_why"] = "seen only at places already rejected from close by"
+            groups = kept
+            if groups and groups[0][1] >= args.min_frames and (
+                    dist := nearest_view(groups[0][0], hits, K=K)) > args.max_found_range:
+                # the robot has to walk there anyway: look again from close by before calling it found
+                found = summary["found"] = False
+                summary["not_found_why"] = f"seen from {dist:.1f} m only"
+                one_view = [(p, n, f"seen in {n} frames from {dist:.1f} m") for p, n in groups]
+            elif groups and groups[0][1] >= args.min_frames:
+                summary["target_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ groups[0][0] + Ti[:3, 3]]
+                summary["target_frames"] = groups[0][1]
+            elif groups:
+                found = summary["found"] = False
+                summary["not_found_why"] = f"no place seen in {args.min_frames} frames: {[n for _, n in groups]}"
+                one_view = [(p, n, f"seen in {n} frame(s) only") for p, n in groups]
         if not found:
             # every place the target may be, best first: name matches that failed the instance check
             # (min_frames frames), then weak detections; the search tries the first not yet rejected
             # (in room_0 a rejected look-alike hid the real vase when only one was kept)
-            cands = []
+            cands = list(one_view)
             if memory is not None and target_found(raw_frames, min_prob=args.min_prob, min_frames=args.min_frames):
                 cands += [(p, n, "name match, instance mismatch") for p, n in localize_clusters(raw_hits, K)]
             cands += [(p, n, f"weak: {n} detection(s) >= {args.weak_prob}") for p, n in localize_clusters(weak_hits, K)]
+            cands += [(p, n, f"near miss: {n} neighbouring frame(s)") for p, n in localize_clusters(near_hits, K)]
             seen = []
             summary["candidates"] = []
             for p_sim, n, why in cands:

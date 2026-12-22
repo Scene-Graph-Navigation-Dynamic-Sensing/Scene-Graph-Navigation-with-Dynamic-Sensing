@@ -61,7 +61,9 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
     for o, r in zip(added, added_rows):
         r["added_as"] = o["class_id"]
     new_objects += added
+    t_map = time.perf_counter()
     vd = targeted.ChangedMap(model.map, gone_idx, new_colours)
+    t_graph = time.perf_counter()
     if removed or moved or added or seen_again(model.scene["scene_graph"], final):  # a stale object seen again is placed again
         graph, orphans = update_scene_graph(model.scene["scene_graph"], removed + list(moved), new_objects, vd, cfg,
                                             status=final)
@@ -69,7 +71,10 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
         graph, orphans = copy.deepcopy(model.scene["scene_graph"]), []
     return {"graph": graph, "objects": new_objects, "vd": vd, "removed": removed, "moved": moved, "added": added,
             "orphans": orphans, "deferred": [c for c, l in final.items() if l == "deferred"],
-            "seconds": round(time.perf_counter() - t, 2)}
+            "seconds": round(time.perf_counter() - t, 2),
+            "seconds_split": {"objects": round(t_map - t, 2), "map": round(t_graph - t_map, 2),
+                              "graph": round(time.perf_counter() - t_graph, 2),
+                              "relations": getattr(graph, "relations_timing", None)}}
 
 
 def save_built(built: dict, scene_name: str, sg_dir, base: tuple | None = None) -> dict:
@@ -77,17 +82,21 @@ def save_built(built: dict, scene_name: str, sg_dir, base: tuple | None = None) 
     loaded payload): only the changes against it are written (serializer.save_scene_graph_changes); None: in full."""
     from scene_graph.storage.serializer import save_scene_graph, save_scene_graph_changes, scene_graph_to_relations
 
+    t = time.perf_counter()
     graph = built["graph"]
     new_parent = {r["child"]: r["parent"] for r in scene_graph_to_relations(graph) if r["relation"] in ("on", "inside")}
     objects = built["objects"]
     for o in objects:
         o.pop("mask", None)
     emb = {o["class_id"]: np.asarray(o["semantic_embedding"], np.float32) for o in objects if "semantic_embedding" in o}
+    t_write = time.perf_counter()
     if base is not None:
         pkl, js = save_scene_graph_changes(sg_dir, scene_name, graph, objects, emb, built["vd"], base[0], base[1])
     else:
         pkl, js = save_scene_graph(sg_dir, scene_name, graph, objects, emb, view_dataset=built["vd"])
+    t_end = time.perf_counter()
     return {"new_parent": new_parent, "saved": [str(pkl), str(js)],
+            "seconds": {"prepare": round(t_write - t, 2), "write": round(t_end - t_write, 2)},
             "inferred_removed": list(getattr(graph, "inferred_removed", ())),
             "added": [{"class_id": o["class_id"], "class_name": o["class_name"], "voxels": len(o["indexes"]),
                        "novic_label": o.get("novic_label")} for o in built["added"]],
@@ -196,12 +205,23 @@ def _graph_ping() -> bool:
 
 
 def _graph_build(final: dict, rows: list, moved: dict, observed: list) -> dict:
+    import os
+
     assoc = {"rows": rows, "moved": moved}
-    built = build_graph(_G["model"], _G["cfg"], final, assoc, observed)
+    prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile each build into this folder (speed work)
+    if prof_dir:
+        import cProfile
+
+        prof = cProfile.Profile()
+        built = prof.runcall(build_graph, _G["model"], _G["cfg"], final, assoc, observed)
+        Path(prof_dir).mkdir(parents=True, exist_ok=True)
+        prof.dump_stats(str(Path(prof_dir) / f"graph_build_{time.time():.0f}.prof"))
+    else:
+        built = build_graph(_G["model"], _G["cfg"], final, assoc, observed)
     _G["built"] = built
     return {"removed": built["removed"], "moved": {c: r["centroid"] for c, r in built["moved"].items()},
             "added": [o["class_id"] for o in built["added"]], "deferred": built["deferred"], "seconds": built["seconds"],
-            "orphans": built["orphans"]}
+            "seconds_split": built["seconds_split"], "orphans": built["orphans"]}
 
 
 def _graph_save(scene_name: str, sg_dir: str) -> dict:
@@ -273,7 +293,7 @@ class GraphWorker:
             try:
                 res = fut.result()
                 self.built_signature = sig
-                self.history.append({**{k: res[k] for k in ("removed", "moved", "added", "seconds")},
+                self.history.append({**{k: res[k] for k in ("removed", "moved", "added", "seconds", "seconds_split")},
                                      "latency_s": round(time.perf_counter() - t_sub, 2),
                                      "t_since_start": round(time.perf_counter() - self.t0, 2)})
                 if self.live:       # queued before the next build, which replaces the built graph in the process

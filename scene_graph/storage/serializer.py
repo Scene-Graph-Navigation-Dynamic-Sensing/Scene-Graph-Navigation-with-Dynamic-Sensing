@@ -396,6 +396,10 @@ def load_scene_graph(pkl_path: Path) -> dict:
     else:
         payload.setdefault("change_depth", 0)
     payload["fingerprint"] = _fingerprint(pkl_path, payload)
+    if payload.pop("indexes_as_arrays", False):     # saved by perf/realtime-update's write_scene_payload
+        for o in payload.get("instance_objects") or []:
+            if isinstance(o, dict) and isinstance(o.get("indexes"), np.ndarray):
+                o["indexes"] = o["indexes"].tolist()
     # Pickles saved before navigation/ was added have no "voxel_map" key --
     # tolerate that instead of a KeyError so existing callers (task_planning)
     # that never touch it are unaffected; navigation/planner.py surfaces a

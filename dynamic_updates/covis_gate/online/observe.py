@@ -59,6 +59,10 @@ OBSERVE_DEFAULTS = {
                                        # vocabulary named room_0's vase "armadillo", the moved chair "pillow"
     "detect_gpu": None,                # GPU (physical index) for the detection workers; None: the server's. The server holds
                                        # ~11.5 GB of a 16 GB card on room_0, and YOLOE-26x + CLIP (~4.5 GB) did not fit beside it
+    "window_debug_frames": False,      # write each window frame's detections as an image (viz/detection): 1.2 s a 30-frame
+                                       # window, and nothing in the server reads them
+    "embed_gpu": None,                 # GPU (physical index) for the workers' CLIP crop embedder; None: detect_gpu. On one
+                                       # GPU, CLIP's batches slowed YOLOE from 112 to 395 ms a frame (dyn6 replay, 2026-12-09)
     "observe_workers": 1,              # detection worker processes (each ~4 GB of GPU memory). 2 helps only with GPU to spare:
                                        # on a GPU another job kept at 100 % (2026-10-23) two workers made a window 2x slower
     "detect_window": 6,
@@ -388,6 +392,7 @@ class ObservationManager:
         job.loaded = True
         self.log.append({"event": "done", "job": job.id, "s": round(job.t_done - job.t_submit, 2),
                          "objects": [o.uid for o in job.observed], "stages_s": job.result.get("stages_s"),
+                         "voxel_map_s": job.result.get("voxel_map_s"),
                          "t": round(time.perf_counter() - self.engine.t_start, 2)})
         logger.info(f"[observe] job {job.id} done in {job.t_done - job.t_submit:.1f}s: "
                     f"{[o.raw['class_id'] for o in job.observed]}")
@@ -484,13 +489,16 @@ class ObservationManager:
     def associate(self, labels: list, dcfg: dict, observed: list | None = None, weak: list | None = None,
                   near: list | None = None) -> dict:
         m = self.m
+        tt = [time.perf_counter()]
         if observed is None:
             with self._lock:
                 observed = list(self.observed)
         self.observed_used = observed
         remaining_tree = self._nearby.tree([o.pts for o in observed], dcfg["novelty_distance_m"],
                                            [n for n in range(m.n_obj) if labels[n] == "absent"])
+        tt.append(time.perf_counter())
         mem_obj_pts = self._mem_obj_pts
+        tt.append(time.perf_counter())
         objs = []
         for o in observed:
             d = dict(o.raw)
@@ -502,6 +510,7 @@ class ObservationManager:
                             [m.dyn.rec(c)["receptacles"] for c in m.names], m.n_receptacles, remaining_tree, dcfg,
                             mem_parent=m.parent_of if dcfg.get("group_moves", True) else None, weak=weak, near=near,
                             mem_trees=self._mem_trees)
+        tt.append(time.perf_counter())
         self._parts(assoc["rows"], observed)
         for r in assoc["rows"]:
             if r["decision"] == "added" and len(observed[r["index"]].grid_idx) < self.cfg["min_added_voxels"]:
@@ -513,5 +522,9 @@ class ObservationManager:
                 r["support_share"] = round(self.novelty.support_share(observed[r["index"]].pts), 3)
                 if r["decision"] == "added" and r["support_share"] < self.cfg["min_support_share"]:
                     r["decision"] = f"unsupported: {r['support_share']:.0%} on persistent new geometry"
+        tt.append(time.perf_counter())
         assoc["observed"] = observed
+        assoc["seconds"] = dict(zip(("tree", "object_points", "decide", "checks"), np.round(np.diff(tt), 2).tolist()))
+        assoc["seconds"]["memory_points"] = int(len(m.pts))
+        logger.info(f"[observe] associate {assoc['seconds']}")
         return assoc

@@ -72,16 +72,25 @@ class Source:
         return pc @ T[:3, :3].T + T[:3, 3], z[ok]
 
 
+def zed_step(raw: Path) -> int:
+    """Pixel step from the recording to the pipeline's 640x360: 2 for a 1280x720 recording, 1 for a 640x360 one."""
+    return max(1, round(int(yaml.safe_load((raw / "camera.yaml").read_text())["width"]) / 640))
+
+
 def camera(raw: Path):
-    """K and (h, w) at half the ZED resolution: the pipeline's 640x360."""
+    """K and (h, w) at the pipeline's 640x360."""
     cam = yaml.safe_load((raw / "camera.yaml").read_text())
-    f = 2
+    f = zed_step(raw)
     K = np.array([[cam["fx"] / f, 0, cam["cx"] / f], [0, cam["fy"] / f, cam["cy"] / f], [0, 0, 1]])
     return K, (int(cam["height"]) // f, int(cam["width"]) // f)
 
 
 def zed_depth(raw: Path, names: list[str]):
-    return lambda i: np.load(raw / "depth" / f"{names[i]}.npy")[::2, ::2].astype(np.float64)
+    f = zed_step(raw)
+    if (raw / "depth" / f"{names[0]}.png").exists():             # sim recordings: 16-bit millimetres, 0 = none
+        from PIL import Image
+        return lambda i: np.asarray(Image.open(raw / "depth" / f"{names[i]}.png"))[::f, ::f].astype(np.float64) / 1000.0
+    return lambda i: np.load(raw / "depth" / f"{names[i]}.npy")[::f, ::f].astype(np.float64)
 
 
 def map_depth(proc: Path):
@@ -140,6 +149,89 @@ def two_view(src: Source, pairs, stride: int) -> tuple[np.ndarray, np.ndarray]:
         good = np.isfinite(dj) & (dj > 0.2)
         Z.append(z[ok][good]); R.append(dj[good] - z[ok][good])
     return (np.concatenate(Z), np.concatenate(R)) if Z else (np.zeros(0), np.zeros(0))
+
+
+def refined(src: Source, i: int, j: int, stride: int, iters: int = 12) -> np.ndarray | None:
+    """World correction that aligns frame i's points with frame j's surface (projective point-to-plane ICP, the
+    alignment a pose refinement could reach); None when too few points match."""
+    P, _ = src.points(i, stride)
+    h, w = src.hw
+    d = src.depth(j)
+    Tj = src.c2w(j)
+    vv, uu = np.mgrid[0:h, 0:w]
+    C = np.stack([(uu - src.K[0, 2]) / src.K[0, 0] * d, (vv - src.K[1, 2]) / src.K[1, 1] * d, d], -1)
+    n = np.full_like(C, np.nan)
+    n[2:-2, 2:-2] = np.cross(C[2:-2, 4:] - C[2:-2, :-4], C[4:, 2:-2] - C[:-4, 2:-2])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    X = np.eye(4)
+    for it in range(iters):
+        q = P @ X[:3, :3].T + X[:3, 3]
+        u, v, z, ok = project(q, Tj, src.K, h, w)
+        W = np.linalg.inv(Tj)
+        pc = (q @ W[:3, :3].T + W[:3, 3])[ok]
+        t, m = C[v[ok], u[ok]], n[v[ok], u[ok]]
+        e = np.einsum("ij,ij->i", t - pc, m)
+        good = np.isfinite(e) & (np.linalg.norm(t - pc, axis=1) < (0.3 if it < 4 else 0.12))
+        if good.sum() < 300:
+            return None
+        A = np.hstack([np.cross(pc[good], m[good]), m[good]]); b = e[good]
+        wt = 1 / np.maximum(np.abs(b), 0.01)
+        x = np.linalg.lstsq(A * np.sqrt(wt)[:, None], b * np.sqrt(wt), rcond=None)[0]
+        a = np.linalg.norm(x[:3]); D = np.eye(4); D[:3, 3] = x[3:]
+        if a > 1e-9:
+            k = x[:3] / a; S = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+            D[:3, :3] = np.eye(3) + np.sin(a) * S + (1 - np.cos(a)) * S @ S
+        X = Tj @ D @ W @ X
+    c = src.c2w(i)[:3, 3]
+    if np.linalg.norm(X[:3, :3] @ c + X[:3, 3] - c) > 0.4:      # slid away along a flat scene
+        return None
+    return X
+
+
+def zed_only(args) -> int:
+    """Real recordings without a processed run: ZED depth with the robot's own poses, and with each pair aligned
+    (what is left is the depth sensor's error). Pooled over the recordings, with a per-recording spread."""
+    pooled = {"ZED depth, robot poses": [], "ZED depth, each pair aligned (ICP)": []}
+    lines, fits = [f"# Real ZED 2i depth error on {', '.join(r.name for r in args.raw)}", ""], {}
+    per = []
+    for raw in args.raw:
+        names = sorted(p.stem for p in (raw / "depth").iterdir() if p.suffix in (".npy", ".png"))
+        K, hw = camera(raw)
+        src = Source(raw.name, names, K, hw, zed_depth(raw, names), odom_poses(raw, names))
+        pairs = pairs_for(src, args.pairs, args.min_gap, args.max_dist, args.max_angle)
+        raw_r, ali_r, shift = [], [], []
+        for i, j in pairs:
+            X = refined(src, i, j, args.stride * 2)
+            if X is None:
+                continue
+            raw_r.append(two_view(src, [(i, j)], args.stride))
+            moved = Source(raw.name, names, K, hw, src.depth, lambda k, i=i, X=X: X @ src.c2w(k) if k == i else src.c2w(k))
+            ali_r.append(two_view(moved, [(i, j)], args.stride))
+            c = src.c2w(i)[:3, 3]; shift.append(np.linalg.norm(X[:3, :3] @ c + X[:3, 3] - c))
+        if not raw_r:
+            lines.append(f"- {raw.name}: {len(names)} frames, {len(pairs)} pairs, none aligned"); continue
+        for lab, rs in zip(pooled, (raw_r, ali_r)):
+            pooled[lab] += rs
+        row = []
+        for rs in (raw_r, ali_r):
+            Z, R = (np.concatenate(v) for v in zip(*rs))
+            row.append([core_sigma(R[(Z >= lo) & (Z < hi)]) for lo, hi in ((0.75, 1.25), (1.75, 2.5))])
+        lines.append(f"- {raw.name}: {len(names)} frames, {len(raw_r)} of {len(pairs)} pairs aligned, median pose "
+                     f"correction {100 * np.median(shift):.1f} cm; 2 sigma at 1 m / 2 m: robot poses "
+                     f"{200 * row[0][0]:.1f} / {200 * row[0][1]:.1f} cm, aligned {200 * row[1][0]:.1f} / {200 * row[1][1]:.1f} cm")
+    lines.append("")
+    for lab, rs in pooled.items():
+        if not rs:
+            continue
+        Z, R = (np.concatenate(v) for v in zip(*rs))
+        fit = fit_sigma(Z, R); fits[lab] = fit
+        lines += two_view_table(lab, Z, R, fit) + ["", f"fitted sigma0, k1, k2 = {fit[0]}, {fit[1]:.4f}, {fit[2]:.4f}: "
+                  "2 sigma = " + ", ".join(f"{200 * sigma(z, fit):.0f} cm at {z} m" for z in (1.0, 2.0, 3.0)) + ".", ""]
+    args.out.write_text("\n".join(lines) + "\n")
+    args.out.with_suffix(".json").write_text(json.dumps({k: list(v) for k, v in fits.items()}, indent=1))
+    print("\n".join(lines))
+    return 0
 
 
 def core_sigma(r: np.ndarray) -> float:
@@ -208,8 +300,10 @@ def da3_vs_zed(da3, zed, n: int, n_frames: int) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--raw", type=Path, required=True, help="recording: rgb/, depth/*.npy (ZED, metres), poses/")
-    ap.add_argument("--da3", type=Path, required=True, help="processed run whose point maps hold DA3 depth")
+    ap.add_argument("--raw", type=Path, nargs="+", required=True,
+                    help="recording(s): rgb/, depth/ (*.npy metres or *.png mm), poses/; several only without --da3")
+    ap.add_argument("--da3", type=Path, help="processed run whose point maps hold DA3 depth; without it only the "
+                    "recordings' own depth and poses are measured")
     ap.add_argument("--slam", type=Path, help="processed run whose poses are DROID-SLAM's (default: --da3)")
     ap.add_argument("--pairs", type=int, default=150)
     ap.add_argument("--stride", type=int, default=4)
@@ -219,6 +313,11 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
+    if args.da3 is None:
+        return zed_only(args)
+    if len(args.raw) != 1:
+        ap.error("--da3 takes one --raw recording")
+    args.raw = args.raw[0]
     names = json.loads((args.da3 / "capture.json").read_text())["frame_names"]
     K, hw = camera(args.raw)
     slam = args.slam or args.da3

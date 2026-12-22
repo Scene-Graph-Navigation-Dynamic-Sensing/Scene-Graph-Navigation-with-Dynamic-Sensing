@@ -236,8 +236,14 @@ class Nav2:
 
     def go(self, x: float, y: float, yaw: float, timeout: float = 240) -> int:
         escape(os.environ.get("NAV2_MAP_YAML"))
-        return docker(ROS + f"source {NAV2_WS}; /usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
-                      f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60)
+        # the walked trail of all goals of this Nav2 run, beside its map
+        trail = Path(os.environ["NAV2_MAP_YAML"]).parent / "trail.txt" if os.environ.get("NAV2_MAP_YAML") else None
+        env = f"NAV2_TRAIL={str(trail).replace(str(SHARED), C_SHARED, 1)} " if trail else ""
+        rc = docker(ROS + f"source {NAV2_WS}; {env}/usr/bin/python3 -u {C_SHARED}/nav2_goal.py "
+                    f"{x:.3f} {y:.3f} {yaw:.3f} {timeout:.0f}", timeout=timeout + 60, quiet=False)
+        if rc == 4:
+            drive_free(os.environ.get("NAV2_MAP_YAML"), trail)
+        return rc
 
     def stop(self) -> None:
         docker(NAV2_KILL)
@@ -277,11 +283,81 @@ def escape(map_yaml: str | None, too_close: float = 0.25, want: float = 0.32) ->
     if best is None:
         print(f"   escape: {clear[r, c]:.2f} m from an obstacle and no straight way out")
         return False
-    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {best[0]:.3f} {best[1]:.3f} 60", timeout=90)
+    rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {best[0]:.3f} {best[1]:.3f} 60", timeout=90, quiet=False)
     nx, ny, _, _ = robot_pose()
     print(f"   escape: {clear[r, c]:.2f} m from an obstacle at ({x:.2f}, {y:.2f}); walked to ({nx:.2f}, {ny:.2f}) "
           f"(target {best[0]:.2f}, {best[1]:.2f}, exit {rc})")
     return rc == 0
+
+
+def drive_free(map_yaml: str | None, trail: Path | None, min_m: float = 0.25) -> bool:
+    """After a stuck walk: drive straight, without turning, out of the spot. Back along the walked trail
+    first, then to the other sides, until the robot is min_m away from where it was stuck. Nav2's own
+    spin and back-up did not free it ("Collision Ahead"), and escape() only knows the saved map."""
+    from navigation.nav2_goal_pose import load_nav2_map, ways_out
+    pts = []
+    if trail is not None and trail.exists():
+        pts = [tuple(map(float, ln.split())) for ln in trail.read_text().splitlines() if len(ln.split()) == 2]
+    clear_at = None
+    if map_yaml and Path(map_yaml).exists():
+        from scipy import ndimage
+        free, res, origin = load_nav2_map(map_yaml)
+        clear = ndimage.distance_transform_edt(free) * res
+
+        def clear_at(px, py):
+            r, c = int((py - origin[1]) / res), int((px - origin[0]) / res)
+            return float(clear[r, c]) if 0 <= r < clear.shape[0] and 0 <= c < clear.shape[1] else 0.0
+    x, y, _, yaw = robot_pose()
+    for tx, ty, name in ways_out((x, y, yaw), pts, clear_at):
+        rc = docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/nav2_escape_drive.py {tx:.3f} {ty:.3f} 30", timeout=60, quiet=False)
+        nx, ny, _, _ = robot_pose()
+        moved = math.hypot(nx - x, ny - y)
+        print(f"   drive free ({name}): from ({x:.2f}, {y:.2f}) to ({nx:.2f}, {ny:.2f}), {moved:.2f} m (exit {rc})")
+        if moved >= min_m:
+            return True
+    print("   drive free: no way out")
+    return False
+
+
+def turn_to(a: float, may_move: bool = True) -> tuple[int, bool]:
+    """Turn the Go2 to heading a (sim frame) with scripts/sim_turn.py (in C_SHARED). (exit code, moved): moved
+    when a blocked turn made it walk to a spot with more room first, only with may_move."""
+    def turn(h):
+        return docker(ROS + f"/usr/bin/python3 -u {C_SHARED}/sim_turn.py {math.atan2(math.sin(h), math.cos(h)):.3f} 40",
+                      timeout=70)
+    # turning needs more room than planning: the body's corners sweep ~0.41 m (0.72 x 0.38 m);
+    # pressed against a wall the turn one way does not move at all (room_0, 2026-12-07)
+    escape(os.environ.get("NAV2_MAP_YAML"), too_close=0.45, want=0.45)
+    rc, moved = turn(a), False
+    if rc and may_move:     # against something the map may not show: to a spot with more room
+        moved = True
+        if escape(os.environ.get("NAV2_MAP_YAML"), too_close=9.0, want=0.6):
+            rc = turn(a)
+    if rc:      # blocked one way: the long way round, in 3 equal steps (sim_turn turns the short way)
+        _, _, _, now = robot_pose()
+        err = math.atan2(math.sin(a - now), math.cos(a - now))
+        rest = -math.copysign(2 * math.pi - abs(err), err)
+        for j in range(1, 4):
+            rc = turn(now + rest * j / 3)
+            if rc:
+                break
+        print(f"   turn blocked, the other way round: exit {rc}")
+    return rc, moved
+
+
+def face(gx: float, gy: float) -> int:
+    """Turn in place to the point (sim frame); again when the turn moved the robot. 0 when facing it."""
+    rc, may_move = 3, True
+    for _ in range(2):
+        x, y, _, yaw = robot_pose()
+        a = math.atan2(gy - y, gx - x)
+        if abs(math.atan2(math.sin(a - yaw), math.cos(a - yaw))) < 0.2:
+            return 0
+        rc, moved = turn_to(a, may_move)
+        may_move = may_move and not moved
+        if rc:
+            break
+    return rc
 
 
 # navigate_to_pose_w_replanning_and_recovery.xml of Nav2 Humble with time and speed for a slow sim

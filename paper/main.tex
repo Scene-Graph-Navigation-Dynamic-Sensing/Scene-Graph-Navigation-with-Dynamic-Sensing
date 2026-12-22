@@ -149,6 +149,8 @@ object or floor below it).
 description as ``unknown object'' entries with size and support; vanished ones are not places to go.
 
 \textbf{Search ranking.} Candidates are ranked by semantic similarity (YOLOE text--embedding cosine) and presence. A
+When the memory holds no place for the target itself, the robot visits appeared regions, most likely first, before any
+furniture the LLM guesses. A
 named candidate of the target class at a vanished place, not re-observed present in the new visit, has its score
 multiplied by $\max(P,0.05)$ and is searched last.
 
@@ -172,10 +174,11 @@ simulated Go2 and ZED camera. The memory is built from one recorded loop with YO
 basket, a ceramic jar and a bird figurine (unrecognised: not named as such in memory) and a vase (recognised) are moved to random floor
 cells the memory saw empty; a chair stays as an unchanged control. The robot explores (new visit), covis updates the
 graph, and each target is searched from a fresh simulator with Nav2~\cite{macenski2020nav2}, at most 5 places, the LLM
-being Qwen2.5-7B~\cite{qwen2025}. Success: the verifier reports the target within 1\,m of its true position.
-\todo{Requests must name objects as a person would (``find the swan figurine''), not by Replica's labels, several of
-which do not match appearance (instance 79, a bird figurine, is labelled ``candle''). Targets must be unique in the room
-(room~0 has two vases), or any instance must count. Re-run H3 with such requests.}
+being Qwen2.5-7B~\cite{qwen2025}. Success: the verifier reports the target within 0.6\,m of its true position and no
+other movable object is clearly nearer. Requests name objects by appearance, not by Replica's labels, and when the room
+holds several instances any of them counts.
+\todo{Re-run H3 with this protocol (driver ready). The recognised target becomes the two stools, both moved, instead of
+the vase: room~0 has three vases.}
 
 \textbf{E4, grounding (3RScan / 3DSSG).} 98 grounding queries over 3RScan scans~\cite{wald2019rio,wald2020_3dssg}; exact
 McNemar test~\cite{mcnemar1947} against the full room JSON; growth fitted as tokens $=a\,n^b$ over 1--32 merged scans.
@@ -220,8 +223,8 @@ the memory recording, 2 at a doorway, 2 high on walls and 2 at lamps whose light
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/depth_budget.pdf}
-\caption{Static two-view depth residual ($2\sigma$, 1.4826\,MAD) against covis's tolerance. Perfect depth with
-DROID-SLAM poses fits; monocular DA3 depth does not.}
+\caption{Static two-view depth residual ($2\sigma$, 1.4826\,MAD) against the default and our tolerance. The real
+ZED~2i fits ours once the two views are aligned, but not with the robot's own poses; monocular DA3 depth never fits.}
 \label{fig:depth}
 \end{figure}
 Fig.~\ref{fig:depth} measures the residual between two views of static geometry for four depth and pose sources:
@@ -229,8 +232,14 @@ perfect depth, DA3~\cite{lin2025da3} monocular depth, ground-truth poses and DRO
 error (44\,cm at 2\,m with true poses) is larger than the tolerance; widening the tolerance to DA3's level cut
 unrecognised recall from 10/16 to 1/16 and raised false changes to 7.4 per episode. Fine-grained change evidence needs
 sensor depth.
-\todo{Measure the real ZED~2i depth error on a static real recording (script ready). The Go2 recording used here turned
-out to be simulated.}
+
+On the real robot the limit is the pose, not the sensor. Over five Go2 recordings in real rooms (142 view pairs), the
+ZED~2i residual with the robot's own poses is 15, 24 and 27\,cm at 1, 2 and 3\,m, far above our tolerance (3, 7 and
+11\,cm). Aligning each pair by point-to-plane ICP (median correction 7--16\,cm per recording) leaves 2, 5 and 10\,cm,
+just inside it. The same procedure on a simulated recording leaves 0.3--0.4\,cm. Because ICP minimises the residual it is
+scored on, the aligned values are a lower bound. The tails stay heavy: 8--13\% of aligned points between 0.75 and
+3.5\,m still read as seen through, so the multi-frame minimum matters more than in simulation.
+\todo{Run the hypotheses on real recordings with pose refinement on; report false changes in an unchanged room.}
 
 \subsection{Object search}
 \begin{figure}[t]
@@ -314,8 +323,8 @@ lands where the memory never looked (behind a stool), so no hypothesis is raised
 
 % ======================================================================
 \section{Limitations}
-Results use simulated, perfect depth; the real ZED error is not yet measured, and monocular depth is too noisy for this
-evidence. A change in space the memory never saw cannot be detected. Hypotheses carry no name, so the planner relies on
+Detection and search results use simulated, perfect depth. Real ZED~2i depth fits the tolerance only after the views are
+aligned, so the method needs pose refinement on the robot, and monocular depth is too noisy for this evidence. A change in space the memory never saw cannot be detected. Hypotheses carry no name, so the planner relies on
 size, support and place unless a describer is added. The detection threshold was tuned on the test episodes.
 \todo{Update after held-out and real-robot results.}
 

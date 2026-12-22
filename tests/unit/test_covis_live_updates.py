@@ -30,7 +30,7 @@ class _Pool:
     def step(self):
         name, args, f = self.tasks.pop(0)
         self.log.append((name, args[0]))
-        f.set_result({"removed": [k for k, v in args[0].items() if v == "removed"], "moved": {}, "added": [], "seconds": 0.0}
+        f.set_result({"removed": [k for k, v in args[0].items() if v == "removed"], "moved": {}, "added": [], "seconds": 0.0, "seconds_split": {}}
                      if name == "_graph_build" else {})
 
 

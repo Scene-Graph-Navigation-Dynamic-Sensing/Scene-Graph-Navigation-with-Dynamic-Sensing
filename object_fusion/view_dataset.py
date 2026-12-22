@@ -59,6 +59,16 @@ def _frame_inliers(recorder_dir: str, cnt: int, nb_neighbors: int, std_ratio: fl
     return mask, np.amin(world, axis=0), np.amax(world, axis=0)
 
 
+def sum_rows_by_index(inverse, values, n: int):
+    """np.add.at(np.zeros((n, k)), inverse, values) by one bincount per column: the same float64 sums, added in the
+    same order, ~10x faster (add.at was 1.8 of a 9 s voxel map for a 30-frame window)."""
+    import numpy as np
+
+    inverse = np.asarray(inverse).ravel()
+    values = np.asarray(values, dtype=np.float64)
+    return np.stack([np.bincount(inverse, weights=values[:, j], minlength=n) for j in range(values.shape[1])], axis=1)
+
+
 def _frame_voxels(recorder_dir: str, cnt: int, mask, lower, higher, resolution: float, voxel_num):
     """Pass 2, one frame: ViewDataset.voxelize() -- the pixel -> voxel index map
     and each voxel's mean colour in this frame."""
@@ -78,8 +88,7 @@ def _frame_voxels(recorder_dir: str, cnt: int, mask, lower, higher, resolution: 
     mapping[index_mask] = (voxels[..., 0] * voxel_num[1] * voxel_num[2] + voxels[..., 1] * voxel_num[2]
                            + voxels[..., 2])
     unique, inverse, counts = np.unique(mapping[index_mask], return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, 3))
-    np.add.at(summed, inverse, color[index_mask])
+    summed = sum_rows_by_index(inverse, color[index_mask], unique.size)
     return mapping, index_mask, summed / counts[:, np.newaxis], unique
 
 
@@ -132,8 +141,7 @@ def build_view_dataset_parallel(recorder_dir: str, scene_graph_generation_root: 
     all_colours = np.vstack([c for _, _, c, _ in second])
     all_indexes = np.hstack([u for _, _, _, u in second])
     unique, inverse, counts = np.unique(all_indexes, return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, all_colours.shape[1]))
-    np.add.at(summed, inverse, all_colours)
+    summed = sum_rows_by_index(inverse, all_colours, unique.size)
     vd.indexes_colors_mapping_dict = dict(zip(unique, summed / counts[:, np.newaxis]))
     return vd
 
@@ -162,9 +170,45 @@ def load_view_dataset_for_transfer(workers: int = 1, **kwargs):
     return vd
 
 
-def restore_view_dataset(vd):
-    keys, values = vd.__dict__.pop("_packed_colours")
-    vd.indexes_colors_mapping_dict = dict(zip(keys.tolist(), values))
+def restore_view_dataset(vd, colours: bool = True):
+    """Undo load_view_dataset_for_transfer(). colours=False keeps the colour map packed (indexes_colors_mapping_dict
+    stays empty) until restore_colours(): streaming fusion does not read it, and building the 1 M-entry dict while
+    the detection and embedding threads run took 7.9 s for the GIL instead of 0.4 s (covis window, 30 frames)."""
+    if colours:
+        return restore_colours(vd)
+    import types
+
+    import numpy as np
+
+    keys, values = vd._packed_colours
+    if len(keys) > 1 and np.any(keys[1:] < keys[:-1]):
+        order = np.argsort(keys, kind="stable")
+        vd._packed_colours = keys, values = keys[order], values[order]
+
+    def index_to_pcd(self, indexes):
+        """DoVSG ViewDataset.index_to_pcd() with the colours looked up in the packed arrays (the same rows)."""
+        import open3d as o3d
+
+        idx = np.asarray(indexes, dtype=np.int64).ravel()
+        pos = np.minimum(np.searchsorted(keys, idx), max(len(keys) - 1, 0))
+        if len(idx) and (len(keys) == 0 or np.any(keys[pos] != idx)):
+            raise KeyError(int(idx[keys[pos] != idx][0]) if len(keys) else int(idx[0]))
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(self.index_to_point(indexes))
+        pcd.colors = o3d.utility.Vector3dVector(np.asarray(values[pos], dtype=np.float32).reshape(-1, 3))
+        return pcd
+
+    vd.index_to_pcd = types.MethodType(index_to_pcd, vd)      # instance attribute: the class method is untouched
+    return vd
+
+
+def restore_colours(vd):
+    """Build indexes_colors_mapping_dict from the packed colours (restore_view_dataset(colours=False))."""
+    packed = vd.__dict__.pop("_packed_colours", None)
+    vd.__dict__.pop("index_to_pcd", None)
+    if packed is not None:
+        keys, values = packed
+        vd.indexes_colors_mapping_dict = dict(zip(keys.tolist(), values))
     return vd
 
 

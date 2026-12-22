@@ -402,3 +402,35 @@ Layout 0 found three faults, now fixed:
 - **Infinigen re-check (v9 = v6 settings + these fixes):** identical to v6 (21/32 caught, 10/16 unnamed, 1.1 false per episode). The fixes add no false changes.
 
 Harness fixes: the planner gives the Ollama client no tools (it wrote tool calls as text) and asks once more on an unusable answer; a hypothesis chosen as the receptacle no longer crashes `plan()`; the Go2 wedged itself against the couch for good, so every search now starts from a fresh sim (`docker restart`, objects placed again, the Go2 at its spawn). H3 results: pending (4 layouts running; 10–12 are needed for the paired test).
+
+### Real ZED 2i depth error (2026-12-22): the sensor fits, the robot's poses do not
+`measure_depth_noise.py --raw run_2 explore_6 explore_7 explore_9 explore_11 --pairs 30` on the real Go2 recordings
+(server: `/mnt/ravindu/rvk_HDD/Ravindu/go2_data`), 142 of 150 pairs aligned. 2 sigma of the core spread:
+
+| Depth + poses | 1 m | 2 m | 3 m |
+|---|---:|---:|---:|
+| ZED 2i, robot poses (slam_toolbox + TF) | 15 cm | 24 cm | 27 cm |
+| ZED 2i, each pair aligned by ICP | 1.6 cm | 5.4 cm | 10.4 cm |
+| covis default tolerance | 15 cm | 33 cm | 55 cm |
+| v5/v6 tolerance | 3.4 cm | 6.6 cm | 10.6 cm |
+
+- Known-answer control, simulated layout 1 recording: 0.3 / 0.4 cm at 1 / 2 m after alignment.
+- Median pose correction 7-16 cm per recording: **the pose error decides what covis can see on the robot**. covis's pose
+  refinement has to be on, and checked, for the v5/v6 tolerance.
+- The aligned row is a lower bound (ICP minimises the same residual). 8-13% of aligned points at 0.75-3.5 m still read
+  THROUGH under the v5 tolerance. Next: false changes on two real recordings of one unchanged room.
+
+### H3 layouts 0-3 looked at again (2026-12-22): not a test of the hypotheses yet
+- 0 of 6 unrecognised targets found, with and without hypotheses. Layouts 2 and 3 have no searches (grey camera).
+- Layout 0's new visit kept 12 frames (layout 1: ~200), so it could show almost nothing.
+- Two of six targets had an appeared region within 0.3 m, and neither search got there: one lost to a grey camera, one
+  out of time at place 4, with the region still unvisited.
+- Both "vase" successes of layout 1 were the plant stand (0.03 m from it, 0.9 m from the vase).
+
+Driver changes: a visit needs `--min_frames` (60) or is explored again; lost searches are repeated and not recorded;
+finds are scored by the nearest object (`judge()`, `--rejudge` for old results); requests by appearance (basket, ceramic
+jar, bird figurine; both stools as the recognised target); a free-space check. Planner: without a place for the target in
+the memory, appeared regions come before guessed furniture (`TASK_HYP_FIRST=0` for the old order, condition `hyp_llm`).
+
+**The planner prompt changed with the merge of `perf/realtime-update`** (scores in the prompt instead of a tool, a MATCHES
+line), so the H4 grounding numbers above belong to the old prompt and have to be measured again.

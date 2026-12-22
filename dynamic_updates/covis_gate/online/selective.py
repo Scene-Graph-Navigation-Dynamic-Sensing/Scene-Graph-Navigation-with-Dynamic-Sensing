@@ -111,9 +111,10 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     from PIL import Image
 
     from object_fusion._dovsg_import import ensure_dovsg_importable
-    from object_fusion.view_dataset import _frame_voxels
+    from object_fusion.view_dataset import _frame_voxels, sum_rows_by_index
     from scripts.compare_video_poses import edge_free_mask
 
+    t_build = time.time()
     ensure_dovsg_importable(scene_graph_generation_root)
     from dovsg.memory.view_dataset import Bounds, ViewDataset
 
@@ -149,13 +150,21 @@ def fast_view_dataset_for_transfer(workers: int = 1, recorder_dir: str = "", sce
     all_colours = np.vstack([c for _, _, c, _ in second])
     all_indexes = np.hstack([u for _, _, _, u in second])
     unique, inverse, counts = np.unique(all_indexes, return_inverse=True, return_counts=True)
-    summed = np.zeros((unique.size, all_colours.shape[1]))
-    np.add.at(summed, inverse, all_colours)
-    colours = dict(zip(unique, summed / counts[:, np.newaxis]))
-    vd._packed_colours = (np.fromiter(colours.keys(), dtype=np.int64, count=len(colours)),
-                          np.asarray(list(colours.values()), dtype=np.float32))
+    summed = sum_rows_by_index(inverse, all_colours, unique.size)
+    # packed straight from the arrays (the dict this went through had the same keys, order and float32 rows)
+    vd._packed_colours = (unique.astype(np.int64), (summed / counts[:, np.newaxis]).astype(np.float32))
     vd.indexes_colors_mapping_dict = {}
+    vd._build_times = (t_build, time.time())     # when this process started and finished it (time.time())
     return vd
+
+
+def _warm_fast_voxel_map(sgg_root: str) -> bool:
+    from object_fusion._dovsg_import import ensure_dovsg_importable
+
+    ensure_dovsg_importable(sgg_root)
+    import dovsg.memory.view_dataset  # noqa: F401
+    import scripts.compare_video_poses  # noqa: F401
+    return True
 
 
 def _init_selective(cfg: dict, log_path: str, policy: dict):
@@ -170,9 +179,12 @@ def _init_selective(cfg: dict, log_path: str, policy: dict):
     from object_fusion.streaming import StreamingFusion
 
     RS.StreamingFusion = make_policy_class(StreamingFusion)
+    pipe = warm_detect._STATE["pipeline"]
     if fast:
         RS.load_view_dataset_for_transfer = fast_view_dataset_for_transfer
-    pipe = warm_detect._STATE["pipeline"]
+        # the voxel-map process imports what fast_view_dataset_for_transfer needs now, not in the first window
+        # (it started 2.6 s late there: DoVSG's view_dataset pulls in open3d)
+        pipe.pool.submit(_warm_fast_voxel_map, cfg["external"]["scene_graph_generation_root"])
     if pipe.error is None and getattr(pipe.novic, "space", None) != "yoloe":
         # CLIP in batches of 32 instead of 8 (+ empty_cache after each): the same embeddings (max difference 6e-8),
         # 2.1x faster per crop on this GPU.
@@ -183,7 +195,8 @@ def _init_selective(cfg: dict, log_path: str, policy: dict):
             import torch
 
             pipe.detector.track = _on_stream(pipe.detector.track, torch.cuda.Stream())
-            pipe.novic.embed_crops = _on_stream(pipe.novic.embed_crops, torch.cuda.Stream())
+            pipe.novic.embed_crops = _on_stream(pipe.novic.embed_crops,
+                                                torch.cuda.Stream(device=torch.device(getattr(pipe.novic, "device", "cuda"))))
 
 
 def _on_stream(fn, stream):

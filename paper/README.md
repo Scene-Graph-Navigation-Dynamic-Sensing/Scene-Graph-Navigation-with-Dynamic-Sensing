@@ -17,7 +17,7 @@ seen-floor map, the H4 growth fit). Orange boxes and [TBD] in the PDF mark the o
 | Abstract, intro, Table II, Fig. 3 | H3 search results (10-12 layouts, McNemar, path ratio) |
 | Setup, Table II | Baseline B3 (detection-only belief search) and the oracle |
 | Change detection | Held-out Infinigen episodes with the v6 settings fixed |
-| Depth budget | Real ZED 2i depth error (`evaluation/dynamic/measure_depth_noise.py`) |
+| Depth budget | False changes on real recordings of an unchanged room, with pose refinement (the ZED 2i error itself is measured) |
 | Prompt size | Held-out query split and a second LLM |
 | Ablations | Without vanished / appeared; ranking only vs prompt; seen-empty test off |
 | Qualitative, Fig. 6 | Real Go2 trial |

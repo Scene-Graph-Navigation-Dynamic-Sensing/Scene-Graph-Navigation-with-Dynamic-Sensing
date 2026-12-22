@@ -53,6 +53,38 @@ def shape_overlap(a: np.ndarray, b: np.ndarray, dist: float) -> float:
     return float(np.isfinite(d).mean())
 
 
+class ExcludingTree:
+    """Nearest-neighbour queries over a KD-tree's points minus some of them (`excluded`, a boolean mask), without
+    building a new tree: a tree over a room's millions of memory voxels took 3.8 s to build (room_0, 6.6 M) at every
+    update. Only query(pts, k=1, distance_upper_bound) is offered, with cKDTree's meaning (inf where no kept point is
+    within the bound)."""
+
+    def __init__(self, tree, excluded: np.ndarray, k: int = 16):
+        self.tree, self.excluded, self.k = tree, np.asarray(excluded, bool), k
+
+    def query(self, pts, k: int = 1, distance_upper_bound: float = np.inf):
+        assert k == 1, "ExcludingTree answers k=1 only"
+        pts = np.asarray(pts, np.float64)
+        if not self.excluded.any():
+            return self.tree.query(pts, k=1, distance_upper_bound=distance_upper_bound)
+        n = self.tree.n
+        kk = min(self.k, n)
+        d, i = self.tree.query(pts, k=kk, distance_upper_bound=distance_upper_bound)
+        d, i = d.reshape(len(pts), kk), i.reshape(len(pts), kk)
+        found = np.isfinite(d)
+        keep = found & ~self.excluded[np.minimum(i, n - 1)]
+        best = np.where(keep, d, np.inf).min(axis=1)
+        idx = np.where(keep.any(1), i[np.arange(len(pts)), np.argmax(keep, axis=1)], n)
+        # all kk neighbours found and excluded: a kept point may lie further but still within the bound
+        for r in np.flatnonzero(found.all(1) & ~keep.any(1)):
+            cand = np.asarray(self.tree.query_ball_point(pts[r], distance_upper_bound), np.int64)
+            cand = cand[~self.excluded[cand]]
+            if cand.size:
+                dd = np.linalg.norm(self.tree.data[cand] - pts[r], axis=1)
+                best[r], idx[r] = dd.min(), cand[int(np.argmin(dd))]
+        return best, idx
+
+
 def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, root_id, receptacles_of,
               n_receptacles, remaining_tree, dcfg, mem_parent: dict | None = None, weak: list | None = None,
               near: list | None = None, mem_trees: list | None = None) -> dict:
@@ -139,6 +171,8 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
         for a, b in zip(ra, cb):
             if s[a, b] >= (dcfg["delta"] if a < n_absent else dcfg.get("delta_weak", dcfg["delta"])):
                 moved[absent[a]] = unexplained[b]
+    duplicates = _same_name_duplicates(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, rows, moved,
+                                       mem_emb, set(weak or []) | set(near or []), dcfg)
     group_moved = _group_moves(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, rows,
                                moved, mem_emb, mem_parent, dcfg) if mem_parent else []
     for i, u in moved.items():
@@ -147,6 +181,9 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
     for r in rows:
         if r["decision"] == "unexplained":
             r["decision"] = "added"
+    for u, cid in duplicates.items():
+        rows[u]["decision"] = "duplicate"
+        rows[u]["memory_id"] = cid
     final = {}
     for i, lab in enumerate(labels):
         cid = memory_objects[i]["class_id"]
@@ -156,7 +193,53 @@ def associate(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_par
             final[cid] = "removed" if lab == "absent" else lab
     return {"rows": rows, "moved": {memory_objects[i]["class_id"]: u for i, u in moved.items()},
             "labels": final, "redetected_in_place": redetected, "pair_scores": pair_scores,
-            "group_moved": group_moved}
+            "group_moved": group_moved, "duplicates": duplicates}
+
+
+def _same_name_duplicates(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, rows, moved, mem_emb,
+                          barely_seen: set, dcfg) -> dict:
+    """A new object left unexplained that has the name of a memory object still in the map, lies within
+    duplicate_margin_m of its box and looks like it (cosine >= duplicate_cosine) is that object, not a second one.
+    room_0 chain C, 2026-12-19: a search moved the gold vase's voxels to where it was found, 0.16 m off the vase.
+    The next update saw the vase beside them (no overlap; pair s 0.750 against delta_weak 0.752) and added it as
+    vase_3, and the next search rejected the vase as more like vase_3 than vase_0.
+    A barely seen memory object (weak / near) is matched as moved (added to `moved` in place): its voxels are
+    stale. Any other is kept, and the new object is dropped as a duplicate. Returns {new index: memory id} of the
+    dropped ones."""
+    margin = dcfg.get("duplicate_margin_m", 0.3)
+    min_cos = dcfg.get("duplicate_cosine", 2.0)
+    taken = set(moved.values())
+    out = {}
+    for r in rows:
+        u = r["index"]
+        if r["decision"] != "unexplained" or u in taken:
+            continue
+        name = str(obs_objects[u].get("class_name", "")).strip().lower()
+        c = obs_pts[u].mean(0)
+        e = _embedding(obs_objects[u])
+        best = None
+        for i, o in enumerate(memory_objects):
+            if labels[i] == "absent" or i in moved or len(mem_obj_pts[i]) == 0:
+                continue
+            if str(o.get("class_name", "")).strip().lower() != name:
+                continue
+            lo, hi = mem_obj_pts[i][:, :2].min(0) - margin, mem_obj_pts[i][:, :2].max(0) + margin
+            if not (np.all(c[:2] >= lo) and np.all(c[:2] <= hi)):
+                continue
+            cos = float(mem_emb[i] @ e)
+            if cos >= min_cos and (best is None or cos > best[0]):
+                best = (cos, i)
+        if best is None:
+            continue
+        cos, i = best
+        r["duplicate_of"] = memory_objects[i]["class_id"]
+        r["duplicate_cosine"] = round(cos, 3)
+        if i in barely_seen:
+            moved[i] = u
+            taken.add(u)
+        else:
+            out[u] = memory_objects[i]["class_id"]
+    return out
 
 
 def _group_moves(memory_objects, mem_obj_pts, labels, obs_objects, obs_pts, obs_parent_obs, rows, moved,

@@ -131,11 +131,18 @@ class WarmPipeline:
                           scene_graph_generation_root=cfg["external"]["scene_graph_generation_root"],
                           resolution=fcfg["voxel_resolution"])
         box, lock = {}, threading.Lock()
+        job.add_done_callback(lambda _: box.setdefault("job_s", round(time.time() - t0, 2)))
 
         def voxel_map():
             with lock:
                 if "vd" not in box:
-                    box["vd"] = RS.restore_view_dataset(job.result())
+                    vd = job.result()
+                    t = time.time()
+                    box["vd"] = RS.restore_view_dataset(vd, colours=False)   # colours after streaming
+                    box["restore_s"] = round(time.time() - t, 2)
+                    built = vd.__dict__.pop("_build_times", None)
+                    if built:      # build start and end in the voxel process, from the job's start
+                        box["build_s"] = [round(built[0] - t0, 2), round(built[1] - t0, 2)]
             return box["vd"]
 
         waited = time.time()
@@ -158,16 +165,33 @@ class WarmPipeline:
             cfg, fusion, self.detector, self.novic, frame_names=[f"{i:06d}" for i in range(num_frames)],
             load_image=lambda i: np.asarray(Image.open(dataset_dir / "rgb" / f"{i:06d}.jpg"), dtype=np.uint8),
             frame_voxels=lambda i: (voxel_map().pixel_index_mappings[i], voxel_map().pixel_index_masks[i]),
-            prepare=prepare, on_update=None, det_viz_dir=viz_root / "detection",
+            prepare=prepare, on_update=None, det_viz_dir=viz_root / "detection" if cfg["outputs"].get("window_debug_frames", True) else None,
             obj_min_detections=fcfg["obj_min_detections"], extra_embedders=self.extra_embedders,
             live_interval_s=0.0)
         with timer.stage("4-6_voxel_map_detect_fuse_streaming"):
             stream.run()
         view_dataset = voxel_map()
+        t = time.time()
+        from object_fusion.view_dataset import restore_colours
+
+        restore_colours(view_dataset)
+        box["colours_s"] = round(time.time() - t, 2)
         with timer.stage("6_instance_fusion_finalize"):
             objects, _ = fusion.finalize(obj_min_detections=fcfg["obj_min_detections"])
+        import os
+
+        prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile the window's graph build (speed work)
+        if prof_dir:
+            import cProfile
+
+            prof = cProfile.Profile()
+            prof.enable()
         objects, scene_graph, node_embeddings = RS.build_graph_from_objects(
             cfg, objects, view_dataset, self.novic, self.everyday_names, timer=timer, namer=self.namer)
+        if prof_dir:
+            prof.disable()
+            Path(prof_dir).mkdir(parents=True, exist_ok=True)
+            prof.dump_stats(str(Path(prof_dir) / f"window_graph_{scene_name}.prof"))
         self._rename(objects)
         for obj in objects:
             obj.pop("mask", None)
@@ -175,7 +199,9 @@ class WarmPipeline:
                             view_dataset=view_dataset)
         timer.save(dataset_dir / "stage_timings.json")
         return {"models_loaded_in_background_s": self.load_s, "waited_for_models_s": waited,
-                "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()}}
+                "pipeline_s": round(time.time() - t0, 1), "stages_s": {k: round(v, 1) for k, v in timer.stages.items()},
+                "voxel_map_s": {"job_done_at": box.get("job_s"), "restore": box.get("restore_s"),
+                                "colours": box.get("colours_s"), "built": box.get("build_s")}}
 
     def _rename(self, objects: list):
         """cfg["rename_vocab"] (a list of names): each object's class_name becomes the name its CLIP embedding is

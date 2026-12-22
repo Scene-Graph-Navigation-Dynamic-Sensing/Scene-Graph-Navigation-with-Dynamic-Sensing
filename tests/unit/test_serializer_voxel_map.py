@@ -44,3 +44,19 @@ def test_load_scene_graph_roundtrips_voxel_map(tmp_path):
 
     data = load_scene_graph(pkl_path)
     assert data["voxel_map"] == voxel_map
+
+
+def test_branch_packed_files_still_load(tmp_path):
+    # memories written by perf/realtime-update before the merge: the voxel arrays under main's keys and each
+    # object's indexes as an int64 array, flagged "indexes_as_arrays"
+    pkl_path = tmp_path / "branch.pkl"
+    with open(pkl_path, "wb") as f:
+        pickle.dump({"scene_graph": None, "node_embeddings": {}, "node_centroids": {}, "indexes_as_arrays": True,
+                     "instance_objects": [{"class_id": "cup_0", "indexes": np.array([5, 7], np.int64)},
+                                          {"class_id": "floor_0"}],
+                     "voxel_map": {"resolution": 0.05, "bounds": (0, 1, 0, 1, 0, 1),
+                                   "voxel_indexes": np.array([3, 9], np.int64),
+                                   "voxel_colors": np.zeros((2, 3), np.float32)}}, f)
+    data = load_scene_graph(pkl_path)
+    assert data["instance_objects"][0]["indexes"] == [5, 7] and "indexes_as_arrays" not in data
+    assert data["voxel_map"]["voxel_indexes"].tolist() == [3, 9]

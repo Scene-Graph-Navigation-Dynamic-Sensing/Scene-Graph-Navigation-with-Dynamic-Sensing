@@ -57,9 +57,19 @@ EXTRA_CLASSES = (
 #   weak_prob        not found, but this high: look again from closer
 #   min_margin       instance_match(): nearer a target instance by this much
 #   strong_margin    ... by this much: the target, whatever its name scores
+#   moved_margin     min_margin once every remembered place of the target was seen without it: a moved
+#                    target looks less like its memory. From two room_0 looks (2026-12-09): the vase on
+#                    the floor -0.02..+0.04 (one poor crop -0.08), other crops named "vase" -0.10 or less
+#                    but for one at -0.035.
+# YOLOE's min_margin and moved_margin are measured on room_0 (2026-12-10, one object, three looks): the vase
+# on the floor from 1 m, whole in view, -0.005..+0.044, cut off by the image edge -0.07..-0.05; its look-alikes
+# (two white vases, the flowers) -0.078 or less. The value carried over from CLIP (0.062) rejected the right vase
+# from 1 m: other vases in the memory narrow the margin. 0 means: nearer the target than any other node.
 SEARCH_PARAMS = {
-    "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05},
-    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.062, "strong_margin": 0.116},
+    "clip": {"logit_scale": 100.0, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.03, "strong_margin": 0.05,
+             "moved_margin": -0.05},
+    "yoloe": {"logit_scale": 84.1, "min_prob": 0.5, "weak_prob": 0.3, "min_margin": 0.0, "strong_margin": 0.116,
+              "moved_margin": -0.03},
 }
 
 
@@ -96,10 +106,11 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 
 def target_probs(crop_embeddings: np.ndarray, class_text_embeddings: np.ndarray,
-                 target_index: int = 0, logit_scale: float = 100.0) -> np.ndarray:
+                 target_index: int = 0, logit_scale: float = 100.0, must_win: bool = True) -> np.ndarray:
     """Zero-shot classification of each crop over the given classes (CLIP's
     softmax over scaled cosines). Returns, per crop, the target's
-    probability, or 0 when another class scores higher than the target.
+    probability, or 0 when another class scores higher than the target
+    (must_win=False: its probability either way).
 
     crop_embeddings: (N, F) image embeddings. class_text_embeddings: (C, F)
     text embeddings of the class names, the target at target_index."""
@@ -110,6 +121,8 @@ def target_probs(crop_embeddings: np.ndarray, class_text_embeddings: np.ndarray,
     logits -= logits.max(axis=1, keepdims=True)
     probs = np.exp(logits)
     probs /= probs.sum(axis=1, keepdims=True)
+    if not must_win:
+        return probs[:, target_index].astype(np.float32)
     wins = probs.argmax(axis=1) == target_index
     return np.where(wins, probs[:, target_index], 0.0).astype(np.float32)
 
@@ -225,7 +238,8 @@ def visible_nodes(centroids: dict, views: list, K, image_size, max_range: float 
     stand) were visible in some view. Without (2), a chair whose top shows
     over a table would count as searched while the floor next to it, where
     the target may now be, was hidden. A node within near m (floor plane)
-    of the robot counts as seen too: the robot stood right at it."""
+    of the robot counts as seen too, hidden or not, when the camera was turned
+    towards it: a look-around stopped by furniture has not seen what is behind it."""
     if not centroids:
         return set()
     ids = list(centroids)
@@ -238,7 +252,9 @@ def visible_nodes(centroids: dict, views: list, K, image_size, max_range: float 
     seen = set()
     for pose, depth in views:
         dist = np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
-        seen.update(ids[k] for k in np.flatnonzero(dist < near))
+        bearing = np.arctan2(pts[:, 1] - pose[1], pts[:, 0] - pose[0]) - pose[2]
+        facing = np.abs(np.arctan2(np.sin(bearing), np.cos(bearing))) <= np.arctan2(image_size[0] / 2, K[0])
+        seen.update(ids[k] for k in np.flatnonzero((dist < near) & (facing | (dist < 0.3))))
         centre_seen |= _visible(pts, pose, depth, K, image_size, max_range, slack, margin)
         ring_seen |= _visible(ring, pose, depth, K, image_size, max_range, slack, margin)
     ring_count = ring_seen.reshape(len(ids), RING_DIRS).sum(axis=1)
@@ -258,6 +274,9 @@ def localize(detections: list, K, mount=GO2_LEFT_CAMERA, max_range: float = 6.0)
         cx_, cy_, hw, hh = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 4, (y2 - y1) / 4
         patch = depth[int(max(cy_ - hh, 0)):int(cy_ + hh) + 1, int(max(cx_ - hw, 0)):int(cx_ + hw) + 1]
         patch = patch[(patch > 0) & (patch < max_range)]
+        if patch.size == 0:     # depth kept on the object's mask only, and the mask misses the box's centre
+            patch = depth[int(max(y1, 0)):int(y2) + 1, int(max(x1, 0)):int(x2) + 1]
+            patch = patch[(patch > 0) & (patch < max_range)]
         if patch.size == 0:
             continue
         pts.append(camera_points_to_world(cx_, cy_, float(np.median(patch)), pose, K, mount))
@@ -280,6 +299,52 @@ def localize_clusters(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_C
         else:
             groups.append([p])
     return sorted(((np.median(np.array(g), axis=0), len(g)) for g in groups), key=lambda t: -t[1])
+
+
+def localize_views(detections: list, K, radius: float = 0.5, mount=GO2_LEFT_CAMERA, max_range: float = 6.0):
+    """Like localize_clusters(), for detections = (frame id, pose, depth, bbox): returns
+    [(median point, number of distinct frames in the group), ...], most frames first.
+    The views of one object agree on where it is: two frames that each show a different
+    look-alike are two groups of one frame (room_0 test R2_pot, 2026-12-09: a jar by the sofa
+    and the pot on the coffee table, 2 m apart, counted as 2 views of the pot)."""
+    groups: list[tuple[list, set]] = []
+    for fid, *d in detections:
+        p = localize([tuple(d)], K, mount, max_range)
+        if p is None:
+            continue
+        for pts, frames in groups:
+            if np.hypot(*(np.median(pts, axis=0)[:2] - p[:2])) < radius:
+                pts.append(p)
+                frames.add(fid)
+                break
+        else:
+            groups.append(([p], {fid}))
+    return sorted(((np.median(np.array(pts), axis=0), len(frames)) for pts, frames in groups), key=lambda t: -t[1])
+
+
+def nearest_view(point, detections: list, radius: float = 0.5, K=None) -> float:
+    """The shortest floor-plane distance from which one of the detections = (frame id, pose, depth, bbox)
+    within radius of point was made."""
+    d = [np.hypot(point[0] - pose[0], point[1] - pose[1]) for _, pose, depth, box in detections
+         if (p := localize([(pose, depth, box)], K)) is not None and np.hypot(*(p[:2] - point[:2])) < radius]
+    return float(min(d, default=np.inf))
+
+
+def drop_rejected(groups: list, rejected: list, radius: float = 0.5) -> list:
+    """The (point, n) groups not within radius (floor plane) of a place already looked at from close by
+    and rejected. points and rejected places in the same frame."""
+    return [(p, n) for p, n in groups
+            if all(np.hypot(p[0] - r[0], p[1] - r[1]) >= radius for r in rejected)]
+
+
+def neighbour_frames(names: list, scored: dict, min_prob: float = 0.1, reach: int = 2, most: int = 4) -> list:
+    """The frames to score next to near misses. names: every usable frame in order; scored: name -> the
+    target's best probability there (whether or not it won). Returns the unscored frames within reach of
+    the (at most `most`) best scored frames of at least min_prob, in order."""
+    at = {n: i for i, n in enumerate(names)}
+    best = sorted((n for n, p in scored.items() if p >= min_prob and n in at), key=lambda n: -scored[n])[:most]
+    near = {j for n in best for j in range(at[n] - reach, at[n] + reach + 1) if 0 <= j < len(names)}
+    return [names[j] for j in sorted(near) if names[j] not in scored]
 
 
 def next_place(centroids: dict, searched: Iterable[str], robot_xy, skip_classes: Iterable[str] = (),

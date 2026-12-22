@@ -57,7 +57,7 @@ def test_embedder_factory_called_at_most_once():
     assert embedder.embed_text_calls == 2  # but embed_text runs each call
 
 
-# ── planner wiring: the tool is offered only for a graph with YOLOE node embeddings ──
+# ── planner wiring: the scores go into the prompt, only for a graph with YOLOE node embeddings ──
 from types import SimpleNamespace
 
 import pytest
@@ -67,10 +67,10 @@ import task_planning.planner as planner
 
 class RecordingClient:
     def __init__(self):
-        self.tools = "unset"
+        self.prompts = []
 
     def generate(self, system_prompt, user_prompt, tools=None, temperature=None):
-        self.tools = tools
+        self.prompts.append(user_prompt)
         return 'THOUGHT: the mug.\nCALL: tool_navigate_to_receptacle("mug_2")'
 
 
@@ -80,21 +80,24 @@ def _plan_with_space(monkeypatch, space):
             "node_embeddings": {"mug_2": np.ones(512, dtype=np.float32)}, "embedding_space": space}
     monkeypatch.setattr(planner, "load_scene_graph", lambda path: data)
     monkeypatch.setattr(planner, "build_room_json", lambda g, with_relations=True: {"table_0": {"contains": []}})
+    import semantic_decoding.yoloe_embedder as ye
+    text = SimpleNamespace(embed_text=lambda t: np.ones((len(t), 512), dtype=np.float32))
+    monkeypatch.setattr(ye.YOLOEEmbedder, "from_config", classmethod(lambda cls, *a, **k: text))
     client = RecordingClient()
     result = planner.plan("room.pkl", "the red mug", client, semantic_decoding_cfg={"yoloe_text_weights": "x.pt"})
     return client, result
 
 
-def test_planner_offers_the_yoloe_tool_for_a_yoloe_graph(monkeypatch):
+def test_planner_gives_the_yoloe_scores_for_a_yoloe_graph(monkeypatch):
     client, result = _plan_with_space(monkeypatch, "yoloe")
-    assert [t.__name__ for t in client.tools] == ["get_yoloe_similarity"]
+    assert "LOOKS LIKE THE REQUEST" in client.prompts[0] and "mug_2 (mug): 1.000" in client.prompts[0]
     assert result.receptacle_id == "mug_2"
 
 
 @pytest.mark.parametrize("space", ["clip", None])
-def test_planner_turns_the_tool_off_for_a_graph_without_yoloe_embeddings(monkeypatch, space):
+def test_planner_gives_no_scores_for_a_graph_without_yoloe_embeddings(monkeypatch, space):
     client, result = _plan_with_space(monkeypatch, space)
-    assert client.tools is None
+    assert "LOOKS LIKE THE REQUEST" not in client.prompts[0]
     assert result.receptacle_id == "mug_2"
 
 

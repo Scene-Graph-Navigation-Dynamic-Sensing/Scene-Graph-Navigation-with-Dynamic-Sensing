@@ -8,11 +8,14 @@ Per layout (seeded):
   3. the new visit: a short Nav2 exploration from S (sim_explore.py --max_rounds, depth kept)
   4. its recordings -> data/raw -> run_static_scene_graph --pose_only (sim depth and poses) -> covis against the
      memory with hypotheses (run_covis_update.py --set hypotheses=true + --covis settings)
-  5. for every target, both conditions, each from a fresh sim with the layout placed again (the Go2 at S): scripts/sim_go_to.sh "find the <class>"
+  5. for every target and condition (--conds), each from a fresh sim with the layout placed again (the Go2 at S): scripts/sim_go_to.sh "find the <class>"
      --search N --nav2 --target <class> on the updated graph; TASK_LLM=ollama, TASK_HYPOTHESES 0 or 1
-Success: the search reports FOUND within --success_m of the target's true position (from the mover). Path: metres
-walked by the Go2's odometry during the search. Results: <out>/results.jsonl (one line per search; a rerun skips
-what is there), report with tests: --report.
+Success (judge()): the search reports FOUND within --success_m of the target's true position (from the mover), and no
+other movable object is nearer to that spot. Searches lost to the sim (grey camera, a fall) are not recorded, so a
+rerun does them again. Path: metres walked by the Go2's odometry during the search. Results: <out>/results.jsonl (one line per search; a rerun skips
+what is there), report with tests: --report (--rejudge scores the stored finds again with the current rule).
+Conditions: named = no hypotheses; hyp = appeared regions as places, searched before guessed furniture;
+hyp_llm = the same places in the order the LLM picks them (ablation).
 
     python evaluation/dynamic/h3_isaac_trials.py --out /mnt/.../h3 --layouts 4
     python evaluation/dynamic/h3_isaac_trials.py --out /mnt/.../h3 --report
@@ -37,11 +40,17 @@ CONTAINER = "isaac-go2-ros2"
 ROS = "source /opt/ros/humble/setup.bash; "
 PY = sys.executable
 MEMORY = "room0_yoloe_memory"
-# (mover id, class asked for, group): unrecognised = the memory graph does not name it as that class
-TARGETS = [("basket_75", "basket", "unrecognised"), ("pot_43", "pot", "unrecognised"),
-           ("candle_79", "candle", "unrecognised"), ("vase_45", "vase", "recognised")]
-UNCHANGED = [("chair_73", "chair", "unchanged")]
-DISTRACTORS = ["book_12", "book_90"]          # moved too, never searched for
+# (mover id, name asked for, group, the ids that count as found): unrecognised = the memory graph does not name it as
+# that class. Named as a person would, by looks: Replica labels the jar "pot" and the bird figurine "candle". The
+# request must fit nothing else in the room: both stools move and either counts; room_0 has three vases, so none is asked for.
+TARGETS = [("basket_75", "basket", "unrecognised", ("basket_75",)), ("pot_43", "ceramic jar", "unrecognised", ("pot_43",)),
+           ("candle_79", "bird figurine", "unrecognised", ("candle_79",)),
+           ("stool_39", "stool", "recognised", ("stool_39", "stool_41"))]
+UNCHANGED = [("chair_73", "chair", "unchanged", ("chair_73", "chair_74"))]
+DISTRACTORS = ["stool_41", "vase_45", "book_12", "book_90"]          # moved too, never searched for
+CONDS = {"named": {"TASK_HYPOTHESES": "0"}, "hyp": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "1"},
+         "hyp_llm": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "0"}}
+LOST = (5, 6)                                 # sim_go_to.sh: the Go2 fell over / the camera renders grey
 START = (0.76, 0.04, 0.0)                     # the Go2's spawn in room_0
 COVIS = "sigma_k1=0.01 sigma_k2=0.002 hyp_vanish_min_frames=4"
 
@@ -64,6 +73,23 @@ while not os.path.exists(stop):
     if time.time() - t > 2: json.dump({"dist": st["d"], "last": st["last"]}, open(out, "w")); t = time.time()
 json.dump({"dist": st["d"], "last": st["last"]}, open(out, "w"))
 '''
+
+
+def judge(found, truth: dict, accept, success_m: float, clear_m: float = 0.15) -> bool:
+    """found (x, y, ...) is the target: within success_m of an accepted object, with no other movable object
+    nearer by clear_m or more (a book beside a chair is not the find: chair centres are ~0.4 m from where it is seen).
+    Distance alone passed a "vase" on the plant stand, 0.90 m from the vase and 0.03 m from the stand (layout 1)."""
+    if not found:
+        return False
+    d = {o: math.hypot(found[0] - p[0], found[1] - p[1]) for o, p in truth.items()}
+    mine = min((d[o] for o in accept if o in d), default=math.inf)
+    other = min((v for o, v in d.items() if o not in set(accept)), default=math.inf)
+    return mine <= success_m and mine < other + clear_m
+
+
+def free_gb(p: Path) -> float:
+    import shutil
+    return shutil.disk_usage(p).free / 1e9
 
 
 def sh(cmd: str, log: Path, timeout: float | None = None, env: dict | None = None) -> int:
@@ -152,21 +178,39 @@ def place(objs: list[str], rng: random.Random, pos: dict, cells: list, log: Path
     return moved
 
 
-def new_visit(L: Path, name: str, rounds: int, gpu: str, log: Path) -> Path | None:
+def explore(L: Path, moved: dict, rounds: int, min_frames: int, log: Path) -> Path | None:
+    """The new visit's recording as L/raw. Layouts 2 and 3 were lost to a grey camera and layout 0 kept 12 frames
+    (2026-12-17), too few to show a change: up to three tries, each from a fresh sim."""
+    import shutil
+    raw = L / "raw"
+    kept = lambda: len(list((raw / "depth").glob("*"))) if (raw / "depth").is_dir() else 0
+    if kept() >= min_frames:
+        return raw
+    for attempt in range(3):
+        shutil.rmtree(raw, ignore_errors=True)
+        reset_world(moved, log)
+        mark = time.time()
+        rc = sh(f"{PY} scripts/sim_explore.py --nav2 --max_rounds {rounds} --keep_depth --out_dir {L}/explore", log, 3600)
+        recs = sorted(p for p in SHARED.glob("explore_*_[0-9][0-9]") if p.stat().st_mtime > mark and (p / "frames.csv").exists())
+        if recs:
+            sh(f"{PY} -c 'import sys; from pathlib import Path; from scripts.explore_to_dataset import build_dataset; "
+               f"print(build_dataset([Path(p) for p in sys.argv[1:]], Path(\"{raw}\"), min_move=0.05, min_turn=5.0, "
+               f"source=\"h3 new visit\"))' {' '.join(map(str, recs))}", log, 600)
+        archive(mark, L / "shared")                      # copied into raw: off the root disk
+        if kept() >= min_frames:
+            return raw
+        print(f"[{L.name}] exploration {attempt + 1}/3: exit {rc}, {kept()} frames (need {min_frames})", flush=True)
+    return None
+
+
+def new_visit(L: Path, name: str, moved: dict, rounds: int, min_frames: int, gpu: str, log: Path) -> Path | None:
     """Exploration from S as the new visit -> data/processed/<name> -> covis + hypotheses. Returns the graph."""
     upd = REPO / "outputs" / "scene_graphs" / f"{name}_upd.pkl"
     if upd.exists() and (upd.parent / f"{name}_upd_hypotheses.json").exists():
         return upd
-    mark = time.time()
-    rc = sh(f"{PY} scripts/sim_explore.py --nav2 --max_rounds {rounds} --keep_depth --out_dir {L}/explore", log, 3600)
-    recs = sorted(p for p in SHARED.glob("explore_*_[0-9][0-9]") if p.stat().st_mtime > mark and (p / "frames.csv").exists())
-    if not recs:
-        sh(f"echo 'exploration exit {rc}, no recordings'", log); return None
-    raw = L / "raw"
-    sh(f"{PY} -c 'import sys; from pathlib import Path; from scripts.explore_to_dataset import build_dataset; "
-       f"print(build_dataset([Path(p) for p in sys.argv[1:]], Path(\"{raw}\"), min_move=0.05, min_turn=5.0, "
-       f"source=\"h3 new visit\"))' {' '.join(map(str, recs))}", log, 600)
-    archive(mark, L / "shared")                          # copied into raw: off the root disk
+    raw = explore(L, moved, rounds, min_frames, log)
+    if raw is None:
+        return None
     proc = REPO / "data" / "processed" / f"{name}_new"
     (L / "processed").mkdir(exist_ok=True)
     if not proc.exists():
@@ -181,17 +225,17 @@ def new_visit(L: Path, name: str, rounds: int, gpu: str, log: Path) -> Path | No
     return upd if upd.exists() else None
 
 
-def search(L: Path, upd: Path, grid: Path | None, cls: str, hyp: bool, n_places: int, gpu: str, log: Path,
+def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places: int, gpu: str, log: Path,
            timeout: float) -> dict:
     (SHARED / "h3_odom.py").write_text(ODOM_LOGGER)
     odom = f"{C_SHARED}/h3_odom_{os.getpid()}.json"
     (SHARED / f"h3_odom_{os.getpid()}.json.stop").unlink(missing_ok=True)
     docker(f"/usr/bin/python3 {C_SHARED}/h3_odom.py {odom}", log, detach=True)
-    slog = L / f"search_{cls}_{'hyp' if hyp else 'named'}.log"
+    slog = L / f"search_{cls.replace(' ', '_')}_{cond}.log"
     t0 = mark = time.time()
     rc = sh(f"bash scripts/sim_go_to.sh {json.dumps('find the ' + cls)} {MEMORY} --scene_graph {upd} --search {n_places} "
-            f"--nav2 --target {cls} > {slog} 2>&1", log, timeout,
-            {"TASK_LLM": "ollama", "TASK_HYPOTHESES": "1" if hyp else "0", "SEARCH_FRESH": "1",
+            f"--nav2 --target {json.dumps(cls)} > {slog} 2>&1", log, timeout,
+            {"TASK_LLM": "ollama", **CONDS[cond], "SEARCH_FRESH": "1",
              "CUDA_VISIBLE_DEVICES": gpu, **({"NAV2_GRID": str(grid)} if grid else {})})
     (SHARED / f"h3_odom_{os.getpid()}.json.stop").touch()
     time.sleep(4)
@@ -214,17 +258,37 @@ def search(L: Path, upd: Path, grid: Path | None, cls: str, hyp: bool, n_places:
             "planned": planned, "log": str(slog)}
 
 
+def check_disk(out: Path) -> None:
+    """A layout writes ~2 GB to the HDD and passes its recordings through the root disk; both were full on 2026-12-22."""
+    for p, need in ((out, 5.0), (SHARED, 3.0)):
+        if free_gb(p) < need:
+            sys.exit(f"only {free_gb(p):.1f} GB free at {p} (need {need:.0f}): free some space, then rerun")
+
+
+def rejudge(rows: list, args) -> list:
+    """The stored finds scored with the current rule (the rows on disk stay as they are)."""
+    accept = {t[0]: t[3] for t in TARGETS + UNCHANGED}
+    kept = []
+    for r in rows:
+        if r["rc"] in LOST:
+            continue
+        lay = json.loads((Path(r["log"]).parent / "layout.json").read_text())
+        kept.append({**r, "success": judge(r["found_xyz"], lay["truth"], accept.get(r["target"], (r["target"],)), args.success_m)})
+    return kept
+
+
 def run_layouts(args) -> None:
+    check_disk(args.out.parent if not args.out.exists() else args.out)
     out = args.out; out.mkdir(parents=True, exist_ok=True)
     res_path = out / "results.jsonl"
     done = {(r["layout"], r["target"], r["cond"]) for r in map(json.loads, res_path.read_text().splitlines())} \
         if res_path.exists() else set()
     mem_sg = REPO / "outputs" / "scene_graphs" / f"{MEMORY}.pkl"
     for k in range(args.layouts):
-        name = f"h3L{k}"
+        name = f"{args.tag}L{k}"
         L = out / name; L.mkdir(exist_ok=True)
         log = L / "driver.log"
-        todo = [(t, c) for t in TARGETS + UNCHANGED for c in (False, True) if (k, t[0], "hyp" if c else "named") not in done]
+        todo = [(t, c) for t in TARGETS + UNCHANGED for c in args.conds if (k, t[0], c) not in done]
         if not todo:
             continue
         if args.max_searches:
@@ -239,23 +303,27 @@ def run_layouts(args) -> None:
             truth = positions(log)
             lay_path.write_text(json.dumps({"moved": moved, "truth": truth}, indent=1))
         lay = json.loads(lay_path.read_text())
-        if not (REPO / "outputs" / "scene_graphs" / f"{name}_upd_hypotheses.json").exists():
-            reset_world(lay["moved"], log)               # the new visit starts from the spawn too
-        upd = new_visit(L, name, args.rounds, args.gpu, log)
+        if missing := [t[0] for t in TARGETS if t[0] not in lay["moved"]]:
+            print(f"[{name}] no room found for {missing}: their searches are left out", flush=True)
+            todo = [(t, c) for t, c in todo if t[0] not in missing]
+        upd = new_visit(L, name, lay["moved"], args.rounds, args.min_frames, args.gpu, log)
         if upd is None:
             print(f"[{name}] new visit / covis failed: {log}", flush=True); continue
         grids = sorted((L / "explore").glob("**/grid.npz"))
         grid = grids[-1] if grids else None
-        for (oid, cls, group), hyp in todo:
-            for attempt in range(2):
+        for (oid, cls, group, accept), cond in todo:
+            check_disk(args.out)
+            for _ in range(3):                           # lost to the sim: again from a fresh one
                 reset_world(lay["moved"], log)
-                r = search(L, upd, grid, cls, hyp, args.places, args.gpu, log, args.search_timeout)
-                if r["rc"] in (5, 6) and attempt == 0:   # fell over / grey camera: once more from a fresh sim
-                    continue
-                break
+                r = search(L, upd, grid, cls, cond, args.places, args.gpu, log, args.search_timeout)
+                if r["rc"] not in LOST:
+                    break
+            else:
+                print(f"[{name}] {cls} {cond}: lost to the sim three times (exit {r['rc']}), not recorded", flush=True)
+                continue
             tx, ty = lay["truth"][oid]
-            ok = bool(r["found_xyz"]) and math.hypot(r["found_xyz"][0] - tx, r["found_xyz"][1] - ty) <= args.success_m
-            row = {"layout": k, "target": oid, "class": cls, "group": group, "cond": "hyp" if hyp else "named",
+            ok = judge(r["found_xyz"], lay["truth"], accept, args.success_m)
+            row = {"layout": k, "target": oid, "class": cls, "group": group, "cond": cond,
                    "moved": oid in lay["moved"], "truth_xy": [tx, ty], "success": ok, **r}
             with res_path.open("a") as f:
                 f.write(json.dumps(row) + "\n")
@@ -270,6 +338,8 @@ def mcnemar(b: int, c: int) -> float:
 
 def report(args) -> None:
     rows = [json.loads(l) for l in (args.out / "results.jsonl").read_text().splitlines()]
+    if args.rejudge:
+        rows = rejudge(rows, args)
     by = {(r["layout"], r["target"], r["cond"]): r for r in rows}
     lines = [f"# H3 in Isaac Sim: object search with and without change hypotheses (Replica room_0)", "",
              "| group | pairs | success, named only | success, + hypotheses | discordant (named / hyp) | McNemar p | "
@@ -306,10 +376,14 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=8, help="exploration rounds of the new visit")
     ap.add_argument("--seen_floor", type=Path, help="memory_seen_floor.py output: where targets may go")
     ap.add_argument("--places", type=int, default=5, help="places a search may try")
-    ap.add_argument("--success_m", type=float, default=1.0)
+    ap.add_argument("--success_m", type=float, default=0.6)
     ap.add_argument("--search_timeout", type=float, default=1800.0, help="seconds one search may take")
     ap.add_argument("--gpu", default="1")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--rejudge", action="store_true", help="with --report: score the stored finds again")
+    ap.add_argument("--conds", nargs="+", default=["named", "hyp"], choices=sorted(CONDS))
+    ap.add_argument("--tag", default="h3b", help="names the layouts' graphs; h3 is the 2026-12-17 run's")
+    ap.add_argument("--min_frames", type=int, default=60, help="frames a new visit must keep (layout 1 kept ~200)")
     ap.add_argument("--max_searches", type=int, default=0, help="smoke test: at most this many searches per layout")
     args = ap.parse_args()
     report(args) if args.report else run_layouts(args)

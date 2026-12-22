@@ -132,14 +132,24 @@ def background_groups(pts: np.ndarray, owner: np.ndarray, reliable: np.ndarray, 
     bg_rows = np.where((owner == -1) & reliable)[0]
     if len(bg_rows) == 0:
         return {}
-    tree = cKDTree(pts[bg_rows])
+    # The background voxels within r of the object's (sampled) voxels: a tree on those few thousand voxels, queried
+    # by the background voxels in the object's box grown by r. The same set as a ball query around every object voxel,
+    # which returned ~160 M neighbour ids as Python lists (15.9 s of a 41 s memory load, room_0).
+    bg = pts[bg_rows]
+    r = ecfg["background_radius_m"]
     out = {}
     for i in targets:
         mine = pts[owner == i]
+        if len(mine) == 0:
+            continue
         if len(mine) > 3000:
             mine = mine[np.random.default_rng(0).choice(len(mine), 3000, replace=False)]
-        hits = tree.query_ball_point(mine, ecfg["background_radius_m"])
-        rows = np.unique(np.concatenate([np.asarray(h, np.int64) for h in hits])) if len(hits) else np.zeros(0, np.int64)
+        lo, hi = mine.min(0) - r, mine.max(0) + r
+        near = np.flatnonzero(np.all((bg >= lo) & (bg <= hi), axis=1))
+        if len(near) == 0:
+            continue
+        d, _ = cKDTree(mine).query(bg[near], k=1, distance_upper_bound=r * (1 + 1e-6))
+        rows = near[d <= r]                                  # as query_ball_point: within r, r itself included
         if len(rows) >= ecfg["background_min_voxels"]:
             out[i] = bg_rows[rows]
     return out

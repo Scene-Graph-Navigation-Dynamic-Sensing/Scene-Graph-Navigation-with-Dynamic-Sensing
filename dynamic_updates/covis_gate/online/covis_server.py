@@ -44,10 +44,12 @@ def rename_vocab(memory: str) -> list:
     names = set(EXTRA_CLASSES) | {"stool", "vase", "ottoman", "bed", "side table", "coffee table", "plant pot"}
     path = REPO_ROOT / "outputs" / "scene_graphs" / f"{memory}.json"
     if path.exists():
-        nodes = json.loads(path.read_text())
-        nodes = nodes if isinstance(nodes, list) else nodes.get("nodes", [])
-        names |= {n["node_class"] for n in nodes if isinstance(n, dict) and n.get("node_class")}
-    return sorted(names - {"floor", "wall", "ceiling", "person"})
+        todo = [json.loads(path.read_text())]          # the support tree: a node holds its children
+        while todo:
+            n = todo.pop()
+            names.add(n["node_class"])
+            todo += n.get("children", [])
+    return sorted(names - {"floor", "wall", "ceiling", "person", "unknown"})
 
 
 class Server:
@@ -86,14 +88,22 @@ class Server:
         job_root = Path(ccfg["job_dir"])
         job_root.mkdir(parents=True, exist_ok=True)
         wcfg = warm_detect.run_config(cfg, job_root / "viz")
+        wcfg["outputs"]["window_debug_frames"] = bool(ccfg["window_debug_frames"])
         if ccfg["rename_detections"]:
             wcfg["rename_vocab"] = rename_vocab(args.memory)
         if ccfg["detect_min_name_score"] >= 0:
             wcfg["label_mapper"]["min_name_score"] = ccfg["detect_min_name_score"]
+        # a window's graph is read only for what each object stands on (observe._load): walls, "attached to",
+        # "above" were 5.2 of its 10 s (dyn6 replay)
+        wcfg["scene_graph"]["extra_relations"] = {**(wcfg["scene_graph"].get("extra_relations") or {}), "enabled": False}
         # the workers are spawned here: they see detect_gpu as their only GPU (cuda:0); this process keeps its own
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         if ccfg.get("detect_gpu") is not None:
             os.environ["CUDA_VISIBLE_DEVICES"] = str(ccfg["detect_gpu"])
+            if ccfg.get("embed_gpu") is not None and ccfg["embed_gpu"] != ccfg["detect_gpu"]:
+                # the workers see both: YOLOE on cuda:0 (detect_gpu), CLIP on cuda:1 (embed_gpu)
+                os.environ["CUDA_VISIBLE_DEVICES"] = f"{ccfg['detect_gpu']},{ccfg['embed_gpu']}"
+                wcfg["semantic_decoding"]["device"] = "cuda:1"
         try:
             self.worker = selective.WorkerPool(ccfg["observe_workers"], wcfg, job_root,
                                                {"every": ccfg["embed_every"], "growth": ccfg["embed_growth"],
@@ -103,7 +113,16 @@ class Server:
                 os.environ.pop("CUDA_VISIBLE_DEVICES", None)
             else:
                 os.environ["CUDA_VISIBLE_DEVICES"] = visible
-        self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
+        prof_dir = os.environ.get("COVIS_PROFILE_DIR")       # cProfile the memory load (speed work)
+        if prof_dir:
+            import cProfile
+
+            prof = cProfile.Profile()
+            self.model = prof.runcall(MemoryModel, REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
+            Path(prof_dir).mkdir(parents=True, exist_ok=True)
+            prof.dump_stats(str(Path(prof_dir) / "memory_load.prof"))
+        else:
+            self.model = MemoryModel(REPO_ROOT, cfg, ccfg, args.memory, "cuda", args.memory_data)
         self.engine = OnlineCovis(self.model, ccfg, self.K)
         # source_dir None: the rgb of a window is written from the keyframe (names repeat across requests)
         self.manager = ObservationManager(self.model, self.engine, self.worker, ccfg, self.K,
@@ -119,6 +138,7 @@ class Server:
         self._live_written = 0
         self.next_idx, self.last_idx, self.batches = 0, 0, 0
         self.n_timings = 0
+        self.n_log = 0             # detection-job log entries reported by earlier places
 
     def push(self, dataset_dir: Path) -> dict:
         t = time.perf_counter()
@@ -191,10 +211,12 @@ class Server:
             logger.info(f"[flush frame {e['frame']:4d}] {e['object']}: {e['previous']} -> {e['label']} (P {e['P']}, coverage {e['coverage']})")
             man.on_events([e], self.last_idx)
         finish_s = time.perf_counter() - t_fin
-        man.final_regions(self.last_idx)
+        # the windows of objects still undecided go in before the last region check, which submits what is due:
+        # scheduled after it they waited for the first job and ran as a second one (dyn6 replay: +14 s)
         for i in range(m.n_obj):
             if eng.labels[i] == "deferred" and eng.best_frame[i] >= 0:
                 man._schedule(int(eng.best_frame[i]), f"deferred {m.names[i]}", self.last_idx)
+        man.final_regions(self.last_idx)
         man.step(self.last_idx, flush=True)
         t_wait = time.perf_counter()
         while not man.settled() or man.triggers:
@@ -207,9 +229,19 @@ class Server:
         t_up = time.perf_counter()
         labels, assoc, final = self._decisions()
         eng.labels[:] = labels
+        t_assoc = time.perf_counter()
+        n_hist = len(self.publisher.history)
+        busy = self.publisher.running is not None        # a build from an earlier request still running
         self.publisher.request(final, assoc)
         self.publisher.wait()
+        t_built = time.perf_counter()
         saved = self.publisher.save(name, m.sg_dir)
+        t_saved = time.perf_counter()
+        builds = self.publisher.history[n_hist:]
+        graph_timing = {"associate_s": round(t_assoc - t_up, 2), "associate_split_s": (assoc or {}).get("seconds"), "build_wait_s": round(t_built - t_assoc, 2),
+                        "earlier_build_running": busy, "builds": builds,
+                        "save_s": round(t_saved - t_built, 2), "save_split_s": saved.get("seconds")}
+        logger.info(f"[graph {name}] {graph_timing}")
         man.windows_used = 0                       # the next place gets its own detection windows
         timings = eng.timings[self.n_timings:]
         self.n_timings = len(eng.timings)
@@ -233,6 +265,9 @@ class Server:
                       "added": [o["class_id"] for o in saved["added"]], "deferred": [c for c, l in final.items() if l == "deferred"],
                       "saved": saved["saved"]},
             "update": {"jobs_wait_s": round(jobs_wait_s, 2), "graph_wait_s": round(time.perf_counter() - t_up, 2),
+                       "graph": graph_timing,
+                       # detection jobs of this place; "t" = seconds since the server started, last keyframe at t_last_keyframe
+                       "t_last_keyframe": round(t_fin - eng.t_start, 2), "jobs": man.log[self.n_log:],
                        "after_last_keyframe_s": round(time.perf_counter() - t_fin, 2)},
             # what each detected object was taken for: explains <memory id> / moved / added / tentative / ignored /
             # in the memory map already, with the scores behind it
@@ -246,6 +281,7 @@ class Server:
         out = REPO_ROOT / "outputs" / "covis_live" / name
         out.mkdir(parents=True, exist_ok=True)
         (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        self.n_log = len(man.log)
         for c, l in final.items():
             if l != "present":
                 logger.info(f"[final {name}] {c}: {l}")

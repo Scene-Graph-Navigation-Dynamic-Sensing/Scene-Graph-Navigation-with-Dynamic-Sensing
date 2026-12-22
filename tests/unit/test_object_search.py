@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from task_planning.object_search import SEARCHED_NOTE, mark_searched, target_found, target_probs
-from task_planning.planner import parse_response
+from task_planning.planner import parse_matches, parse_response
 from task_planning.prompts import SYSTEM_PROMPT
 
 ROOM = {
@@ -89,6 +89,40 @@ def test_localize_takes_the_median_point():
     p = localize([(POSE, depth, box)] * 3, K)
     assert np.allclose(p, camera_points_to_world(640.0, 360.0, 2.0, POSE, K))
     assert localize([(POSE, np.zeros((720, 1280)), box)], K) is None
+
+
+def test_localize_views_counts_frames_per_place():
+    from task_planning.object_search import localize_views
+    near, far = np.full((720, 1280), 2.0), np.full((720, 1280), 4.0)
+    box = (600, 320, 680, 400)
+    # two frames of one object, and a look-alike 2 m behind it in a third frame
+    groups = localize_views([("a", POSE, near, box), ("a", POSE, near, box), ("b", POSE, near, box),
+                             ("c", POSE, far, box)], K)
+    assert [n for _, n in groups] == [2, 1]
+    assert np.allclose(groups[0][0], camera_points_to_world(640.0, 360.0, 2.0, POSE, K))
+    # one frame each of two objects 2 m apart is no place seen twice
+    assert [n for _, n in localize_views([("a", POSE, near, box), ("b", POSE, far, box)], K)] == [1, 1]
+
+
+def test_drop_rejected_keeps_other_places():
+    from task_planning.object_search import drop_rejected
+    groups = [(np.array([3.8, 1.0, 0.9]), 6), (np.array([5.4, 2.1, 0.3]), 4)]
+    assert [n for _, n in drop_rejected(groups, [np.array([3.84, 1.05, 0.87])])] == [4]
+    assert len(drop_rejected(groups, [])) == 2
+
+
+def test_neighbour_frames_surround_near_misses_only():
+    from task_planning.object_search import neighbour_frames
+    names = [f"{i:03d}" for i in range(0, 60, 5)]
+    assert neighbour_frames(names, {"005": 0.0, "030": 0.26, "055": 0.05}) == ["020", "025", "035", "040"]
+    assert neighbour_frames(names, {"005": 0.0}) == []
+
+
+def test_target_probs_must_win_false_keeps_a_runner_up():
+    text = np.eye(2, dtype=np.float32)
+    crop = np.array([[0.70, 0.71]], dtype=np.float32)
+    assert target_probs(crop, text)[0] == 0.0
+    assert 0.2 < target_probs(crop, text, must_win=False)[0] < 0.5
 
 
 def test_candidate_classes_puts_target_first_and_drops_its_variants():
@@ -187,3 +221,46 @@ def test_node_with_hidden_floor_around_it_is_not_seen():
     assert visible_nodes({"chair": chair}, [(POSE, depth)], K, (1280, 720)) == set()
     open_room = np.full((720, 1280), 9.0)
     assert visible_nodes({"chair": chair}, [(POSE, open_room)], K, (1280, 720)) == {"chair"}
+
+
+def test_parse_matches_names_the_target_nodes_only_when_the_answer_is_one():
+    ids = {"vase_0", "vase_1", "table_0"}
+    call = '\nCALL: tool_navigate_to_receptacle("vase_1")'
+    assert parse_matches("THOUGHT: x\nMATCHES: vase_1" + call, ids, "vase_1") == ["vase_1"]
+    assert parse_matches("THOUGHT: x\nMATCHES: [vase_0, vase_1]" + call, ids, "vase_1") == ["vase_0", "vase_1"]
+    assert parse_matches("THOUGHT: x\nMATCHES: none" + call, ids, "vase_1") == []
+    assert parse_matches("THOUGHT: x" + call, ids, "vase_1") == []
+    # the answer is only a likely place
+    assert parse_matches("THOUGHT: x\nMATCHES: vase_0" + call, ids, "table_0") == []
+    assert parse_response("THOUGHT: x\nMATCHES: vase_1" + call, ids) == ("x", "vase_1")
+
+
+def test_a_node_behind_the_robot_is_not_seen_by_standing_next_to_it():
+    depth = np.full((720, 1280), 0.5)
+    x, y, yaw = POSE[:3]
+    at = lambda d: (x + d * np.cos(yaw), y + d * np.sin(yaw), 0.1)  # noqa: E731
+    assert visible_nodes({"front": at(0.9), "behind": at(-0.9)}, [(POSE, depth)], K, (1280, 720)) == {"front"}
+
+
+def test_depth_on_the_mask_places_a_thin_object_in_front_of_the_wall():
+    from scripts.verify_target import on_object
+
+    depth = np.full((720, 1280), 4.3)       # the wall
+    mask = np.zeros((720, 1280), bool)
+    mask[300:500, 638:643] = True           # a thin neck, 3.2 m away
+    depth[mask] = 3.2
+    box = np.array([600.0, 300.0, 680.0, 500.0])
+    wall, vase = localize([(POSE, depth, box)], K), localize([(POSE, *on_object(depth, (box, mask)))], K)
+    assert abs(np.hypot(*(wall - vase)[:2]) - 1.1) < 1e-6
+
+
+def test_a_detection_counts_where_the_memory_update_saw_the_target():
+    from scripts.verify_target import backed_by_memory
+
+    depth = np.full((720, 1280), 2.0)
+    d = (POSE, depth, np.array([600.0, 300.0, 680.0, 500.0]))
+    here = localize([d], K)
+    far = here + np.array([1.0, 0.0, 0.0])
+    assert backed_by_memory([0.1], [0.02], [d], [here], K, 0.5)[0] == 0.5      # named "toy", looks like the vase
+    assert backed_by_memory([0.1], [-0.09], [d], [here], K, 0.5)[0] < 0.5      # a look-alike
+    assert backed_by_memory([0.1], [0.02], [d], [far], K, 0.5)[0] < 0.5        # the update saw it elsewhere

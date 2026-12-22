@@ -79,9 +79,11 @@ def load_nav2_map(yaml_path):
     return img > 250, res, origin
 
 
-def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3):
+def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3,
+              avoid=None, avoid_m: float = 0.8):
     """A free pose about stop_distance from goal_xy with clearance m to the nearest
-    non-free cell, nearest robot_xy, facing the goal. None when there is none."""
+    non-free cell, nearest robot_xy, facing the goal. None when there is none.
+    avoid: (x, y) of a goal the robot could not reach; nothing within avoid_m of it is picked."""
     from scipy.ndimage import distance_transform_edt
     clear = distance_transform_edt(free) * res
     best = None
@@ -92,6 +94,8 @@ def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, cleara
             x, y = goal_xy[0] + r * math.cos(a), goal_xy[1] + r * math.sin(a)
             c, rw = int((x - origin[0]) / res), int((y - origin[1]) / res)
             if not (0 <= rw < free.shape[0] and 0 <= c < free.shape[1]) or clear[rw, c] < clearance:
+                continue
+            if avoid is not None and math.hypot(x - avoid[0], y - avoid[1]) < avoid_m:
                 continue
             d = math.hypot(x - robot_xy[0], y - robot_xy[1])
             if best is None or d < best[0]:
@@ -125,6 +129,31 @@ def safe_pose(free, res, origin, pose, goal_xy, clearance: float = 0.45, search_
     return x, y, math.atan2(gy - y, gx - x)
 
 
+def ways_out(pose, trail, clear_at=None, back_m: float = 0.5, side_m: float = 0.4):
+    """Points to drive a stuck robot to, best first: [(x, y, name), ...].
+
+    pose: (x, y, yaw); trail: [(x, y), ...] it walked, oldest first; clear_at(x, y): metres to the nearest
+    obstacle of the map, or None. First the trail's newest point at least back_m away (the robot
+    came from there, so it is free), unless the trail is too far off to be where it came from.
+    Then back, left, right and forward of the body, the one with most room in the map first."""
+    x, y, yaw = pose
+    out = []
+    for tx, ty in reversed(list(trail)):
+        d = math.hypot(tx - x, ty - y)
+        if d >= back_m:
+            if d <= 2 * back_m:
+                out.append((tx, ty, "the way it came"))
+            break
+    sides = []
+    for name, a in (("back", math.pi), ("left", math.pi / 2), ("right", -math.pi / 2), ("forward", 0.0)):
+        sx, sy = x + side_m * math.cos(yaw + a), y + side_m * math.sin(yaw + a)
+        room = clear_at(sx, sy) if clear_at else 1.0
+        if room >= 0.2:                 # nearer, the body (0.38 m wide) does not fit
+            sides.append((min(room, 1.0), sx, sy, name))
+    sides.sort(key=lambda s: -s[0])     # stable: equal room keeps back, left, right, forward
+    return out + [(sx, sy, name) for _, sx, sy, name in sides]
+
+
 def main() -> int:
     plan = json.load(open(sys.argv[1]))
     T = json.load(open(sys.argv[2]))["transform"]
@@ -137,11 +166,17 @@ def main() -> int:
         g = map_pose_to_sim((goal[0], goal[1], 0.0), T) if goal else None
         if goal:
             end = map_pose_to_sim(tuple(plan["waypoints"][-1]), T)
-            if math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
+            avoid = os.environ.get("NAV2_AVOID_GOAL")      # "x y" (sim frame): the goal the last walk did not reach
+            avoid = tuple(float(v) for v in avoid.split()[:2]) if avoid else None
+            if avoid or math.hypot(end[0] - g[0], end[1] - g[1]) > stop + 0.3:
                 robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
-                ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance)
+                ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance,
+                                 avoid=avoid)
+                if ring is None and avoid:
+                    return 1        # no other side to stand on
                 if ring is not None:
-                    print(f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
+                    print("another side of the target" if avoid else
+                          f"A* stopped {math.hypot(end[0] - g[0], end[1] - g[1]):.1f} m from the target; "
                           "goal picked on a ring in the Nav2 map", file=sys.stderr)
                     pose = ring
         moved = safe_pose(free, res, origin, pose, g[:2] if g else None, clearance)

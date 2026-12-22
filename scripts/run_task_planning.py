@@ -102,11 +102,13 @@ def main() -> None:
     # (<scene>_hypotheses.json next to the pkl; appeared ones, prompt rule 8) as places to go
     hyps = args.hypotheses or os.environ.get("TASK_HYPOTHESES", "") not in ("", "0")
 
+    # TASK_HYP_FIRST=0: leave their order among the places to the LLM (ablation)
     def run(c):
         for attempt in range(2):     # an answer without a parseable CALL line (a small local model): ask once more
             try:
                 return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
-                            with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps)
+                            with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps,
+                            hypotheses_first=os.environ.get("TASK_HYP_FIRST", "1") != "0")
             except ValueError as e:
                 if attempt or "Every node" in str(e):
                     raise
@@ -115,9 +117,11 @@ def main() -> None:
     t0 = time.time()
     try:
         task_plan = run(client)
-    except Exception as e:  # noqa: BLE001 -- only quota and network errors are retried below
-        # quota used up, or Gemini unreachable (a DNS failure on the server stopped a search once)
-        quota = any(k in str(e) for k in ("429", "RESOURCE_EXHAUSTED", "quota")) or any(
+    except Exception as e:  # noqa: BLE001 -- only quota, overload and network errors are retried below
+        # quota used up, Gemini overloaded (503 "high demand" stopped a test run once), or Gemini
+        # unreachable (a DNS failure on the server stopped a search once)
+        quota = any(k in str(e) for k in ("429", "RESOURCE_EXHAUSTED", "quota", "500", "503", "UNAVAILABLE",
+                                          "INTERNAL", "overloaded")) or any(
             "ConnectError" in type(x).__name__ or "Timeout" in type(x).__name__ for x in (e, e.__cause__, e.__context__) if x)
         if client is ollama or not quota or ollama.is_stub:
             raise

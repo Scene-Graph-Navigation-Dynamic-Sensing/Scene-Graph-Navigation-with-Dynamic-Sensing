@@ -14,7 +14,6 @@ import urllib.request
 
 
 class OllamaClient:
-    supports_tools = False          # generate() ignores tools: the planner must not offer any
     def __init__(self, model: str = "qwen2.5:7b-instruct", host: str = "http://127.0.0.1:11434",
                  timeout_s: float = 300.0):
         self.model, self.host, self.timeout_s = model, host.rstrip("/"), timeout_s

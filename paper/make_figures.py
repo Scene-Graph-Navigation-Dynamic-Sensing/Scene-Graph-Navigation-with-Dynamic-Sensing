@@ -112,14 +112,18 @@ def frame():
 def depth_budget():
     z = np.array([1.0, 2.0, 3.0])
     rows = {"perfect depth + perfect poses": [0.01, 0.01, 0.01], "perfect depth + DROID-SLAM": [0.07, 0.13, 0.18],
-            "DA3 + perfect poses": [0.22, 0.44, 0.65], "DA3 + DROID-SLAM": [0.29, 0.58, 0.86]}
-    fig, ax = plt.subplots(figsize=(3.45, 1.9))
-    for (k, v), c, m in zip(rows.items(), [GREEN, BLUE, ORANGE, RED], "osD^"):
-        ax.plot(z, np.array(v) * 100, marker=m, ms=3.5, lw=1.1, c=c, label=k)
+            "DA3 + perfect poses": [0.22, 0.44, 0.65], "DA3 + DROID-SLAM": [0.29, 0.58, 0.86],
+            # five real Go2 recordings, 142 pairs (measure_depth_noise.py --raw run_2 explore_6 7 9 11, 2026-12-22)
+            "real ZED 2i, views aligned": [0.016, 0.054, 0.104], "real ZED 2i + robot poses": [0.15, 0.24, 0.27]}
+    fig, ax = plt.subplots(figsize=(3.45, 2.5))
+    for (k, v), c, m, ls in zip(rows.items(), [GREEN, BLUE, ORANGE, RED, "k", "0.45"], "osD^vP", ["-"] * 4 + ["-."] * 2):
+        ax.plot(z, np.array(v) * 100, marker=m, ms=3.5, lw=1.1, c=c, ls=ls, label=k)
     zz = np.linspace(0.8, 3.2, 50)
-    ax.plot(zz, 2 * (0.005 + 0.06 * zz + 0.01 * zz ** 2) * 100, "k--", lw=1.0, label=r"covis tolerance $2\sigma(z)$")
+    ax.plot(zz, 2 * (0.005 + 0.06 * zz + 0.01 * zz ** 2) * 100, "k--", lw=1.0, label=r"covis default tolerance")
+    ax.plot(zz, 2 * (0.005 + 0.01 * zz + 0.002 * zz ** 2) * 100, "k:", lw=1.0, label="our tolerance")
+    ax.set_ylim(0, 135)
     ax.set_xlabel("depth z (m)"); ax.set_ylabel(r"$2\sigma$ residual (cm)"); ax.set_xlim(0.8, 3.2)
-    ax.grid(alpha=0.3, lw=0.4); ax.legend(frameon=False, loc="upper left")
+    ax.grid(alpha=0.3, lw=0.4); ax.legend(frameon=False, loc="upper left", ncol=2, fontsize=5.6, columnspacing=1.0)
     fig.savefig(F / "depth_budget.pdf", bbox_inches="tight"); plt.close(fig)
 
 
