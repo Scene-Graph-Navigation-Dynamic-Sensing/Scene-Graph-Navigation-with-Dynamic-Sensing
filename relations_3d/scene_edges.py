@@ -41,10 +41,12 @@ ONE_PER_SUBJECT = ({"on", "inside"}, {"attached to"})
 
 
 def _wall_match(planes: dict, walls: list, max_m: float) -> dict:
-    """RelateAnything3D wall id -> graph wall id. planes: {id: (axis, offset)} (wall at x or y = offset);
-    walls: graph.walls ({id, normal, offset}: normal . p + offset = 0)."""
+    """RelateAnything3D wall id -> graph wall id. planes: {id: (direction, offset)}, direction 0..3 = normal
+    +x, +y, -x, -y (structure.py), the wall at x = offset (even) or y = offset (odd); walls: graph.walls
+    ({id, normal, offset}: normal . p + offset = 0)."""
     out = {}
-    for sid, (axis, off) in planes.items():
+    for sid, (direction, off) in planes.items():
+        axis = int(direction) % 2
         best, best_d = None, max_m
         for w in walls:
             n = np.asarray(w["normal"], float)

@@ -29,7 +29,7 @@ def _edge(s, r, o, sc=0.9):
 def test_graph_edges_maps_tracks_floor_and_walls():
     track = [_edge(3, "on", 7), _edge(7, "on", FLOOR), _edge(9, "mounted_on", WALL0), _edge(11, "near", 7),
              _edge(12, "near", 7, 0.95), _edge(3, "on", CEILING), _edge(99, "on", 7), _edge(9, "mounted_on", WALL0 + 1)]
-    planes = {WALL0: (0, 2.1), WALL0 + 1: (1, 5.0)}
+    planes = {WALL0: (2, 2.1), WALL0 + 1: (3, 5.0)}         # directions -x and -y (structure.py: 0..3)
     edges, stats = scene_edges.graph_edges(track, OBJECTS, lambda t: t, {"vase_0", "table_0", "painting_0", "lamp_0"},
                                            "floor_0", planes, WALLS)
     got = {(e["subject"], e["predicate"], e["object"]): e["score"] for e in edges}
