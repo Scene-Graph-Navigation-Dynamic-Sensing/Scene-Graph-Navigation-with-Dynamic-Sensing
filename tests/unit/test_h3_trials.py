@@ -24,8 +24,8 @@ def test_a_small_object_beside_the_target_does_not_overrule_it():
 
 
 def test_only_search_frames_are_thinned():
-    names = [f"{i:06d}.jpg" for i in range(10)] + ["frames.csv"]
-    assert thin("/x/search_a_1/frames", names) == {f"{i:06d}.jpg" for i in range(10) if i % 5}
+    names = [f"{i:06d}.jpg" for i in range(30)] + ["frames.csv"]
+    assert thin("/x/search_a_1/frames", names) == {f"{i:06d}.jpg" for i in range(30) if i % 20}
     assert thin("/x/explore_a_00/frames", names) == set() and thin("/x/search_a_1", ["verify.json"]) == set()
 
 

@@ -68,3 +68,10 @@ def test_a_visit_with_drifting_poses_is_straightened():
     assert all(r["used"] for r in rows)
     assert max(np.linalg.norm(a[:3, 3] - b[:3, 3]) for a, b in zip(noisy, true)) > 0.05
     assert max(np.linalg.norm(a[:3, 3] - b[:3, 3]) for a, b in zip(got, true)) < 0.015
+
+
+def test_the_aligned_visit_goes_back_to_the_map_frame():
+    from scripts.align_visit_poses import back_to_map_frame
+    robot = [drift([0.3 * k, 0.1 * k * k, 0.4], 20.0 * k) for k in range(6)]
+    got = back_to_map_frame([drift([0.5, -0.2, 0.1], 12.0) @ p for p in robot], robot)
+    assert np.allclose(got, robot, atol=1e-9)

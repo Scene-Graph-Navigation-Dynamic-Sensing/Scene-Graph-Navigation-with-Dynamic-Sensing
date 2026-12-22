@@ -52,6 +52,18 @@ def align_visit(poses: list, points: list, cfg: dict, voxel: float = 0.02) -> tu
     return out, rows
 
 
+def back_to_map_frame(new: list, robot: list) -> list:
+    """The corrected poses moved as one piece onto the robot's (least squares over where the cameras are and look):
+    frame-to-model alignment is right within the visit but wanders off the map frame the next visit starts from."""
+    pts = lambda ps: np.concatenate([[p[:3, 3], p[:3, 3] + p[:3, 2], p[:3, 3] + p[:3, 1]] for p in np.asarray(ps)])
+    a, b = pts(new), pts(robot)
+    U, _, Vt = np.linalg.svd((b - b.mean(0)).T @ (a - a.mean(0)))
+    T = np.eye(4)
+    T[:3, :3] = U @ np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+    T[:3, 3] = b.mean(0) - T[:3, :3] @ a.mean(0)
+    return [T @ p for p in new]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--raw", type=Path, required=True)
@@ -72,6 +84,7 @@ def main() -> None:
             np.asarray(Image.open(f.with_suffix(".png"))).astype(np.float32) / 1000.0
     poses = [np.loadtxt(args.raw / "poses" / f"{n}.txt").reshape(4, 4) for n in names]
     new, rows = align_visit(poses, [frame_points(depth(n), K, cfg["frame_icp_points"], rng, args.max_depth) for n in names], cfg)
+    new = back_to_map_frame(new, poses)
     (args.out / "poses").mkdir(parents=True, exist_ok=True)
     for sub in ("rgb", "depth"):
         if not (args.out / sub).exists():

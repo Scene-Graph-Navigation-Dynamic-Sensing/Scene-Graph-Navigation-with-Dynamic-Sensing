@@ -169,8 +169,8 @@ def reset_world(moved: dict, log: Path) -> None:
         mover(f"move --move {o}={x:.2f},{y:.2f},{yaw:.0f} --force", log)
 
 
-def thin(folder: str, names: list[str], every: int = 5) -> set[str]:
-    """shutil.copytree ignore: of a search's look-around (~800 frames, 0.3 GB) every 5th frame is kept; its verify.json
+def thin(folder: str, names: list[str], every: int = 20) -> set[str]:
+    """shutil.copytree ignore: of a search's look-around (~800 frames, 0.3 GB) every 20th frame is kept; its verify.json
     has the scores of the frames that were checked. The new visit's recordings are kept whole."""
     p = Path(folder)
     if p.name != "frames" or not p.parent.name.startswith("search_"):
@@ -293,11 +293,11 @@ def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places:
 
 
 def check_disk(out: Path) -> None:
-    """A search writes ~0.1 GB to the HDD (thin()) and passes its recordings through the root disk; both were full on
+    """A search writes ~0.05 GB to the HDD (thin()) and passes its recordings through the root disk; both were full on
     2026-12-22."""
-    for p, need in ((out, 1.0), (SHARED, 3.0)):
+    for p, need in ((out, 0.6), (SHARED, 3.0)):
         if free_gb(p) < need:
-            sys.exit(f"only {free_gb(p):.1f} GB free at {p} (need {need:.0f}): free some space, then rerun")
+            sys.exit(f"only {free_gb(p):.1f} GB free at {p} (need {need:.1f}): free some space, then rerun")
 
 
 def rejudge(rows: list, args) -> list:
