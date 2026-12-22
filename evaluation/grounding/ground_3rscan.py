@@ -16,7 +16,8 @@ scene graph that prepare_3rscan.py built (voxel geometry, ground-truth objects):
   compact_all the compact format with every object (separates the format from the selection)
 --modes picks them (default: names relations).
 
-Score: the id Gemini picks is the target. Chance = 1 / (objects of that class).
+Score 1 (CALL): the id the model answers with is the target. Score 2 (MATCHES, since 2026-12-22): the prompt asks for the
+object itself on a line of its own, and CALL may be the furniture it is on; right when that line names the target alone. Chance = 1 / (objects of that class).
 Results are split by whether our graph contains the relation the query uses,
 which separates "relations help when we have them" from relation recall.
 
@@ -179,10 +180,11 @@ def main():
                     continue
                 room, valid = scan_room(metas[q["scan"]], with_relations=mode != "names")
                 text = prompt_text(room, q, mode, relevance, args.compact_k)
-                thought, picked = None, None
+                thought, picked, named = None, None, None
                 for attempt in range(args.retries + 1):
                     try:
-                        thought, picked, _ = ground(room, q["query"], client, valid, temperature=0.0, room_text=text)
+                        thought, picked, answer = ground(room, q["query"], client, valid, temperature=0.0, room_text=text)
+                        named = named_objects(answer, valid)
                         break
                     except ValueError as e:          # unparseable or invented id: a wrong answer
                         thought = f"error: {e}"
@@ -195,6 +197,7 @@ def main():
                         logger.warning(f"API busy ({str(e)[:60]}); retrying in {wait} s")
                         time.sleep(wait)
                 r = {**q, "mode": mode, "picked": picked, "correct": picked == q["target"], "thought": thought,
+                     "named": named, "correct_named": named == [q["target"]],
                      "prompt_tokens": _tokens(room, text)}
                 done[key] = r
                 cache.write(json.dumps(r) + "\n")
@@ -209,6 +212,14 @@ def main():
     report = make_report(queries, rows, getattr(client, "model", "?"), args.modes)
     (out / "report.md").write_text(report)
     print(report)
+
+
+def named_objects(answer: str, valid) -> list[str]:
+    """The ids on the answer's MATCHES line, as written (parse_matches() drops them when CALL is not among them)."""
+    from task_planning.planner import _MATCHES_RE
+    m = _MATCHES_RE.search(answer)
+    ids = [i.strip(" []\"'`.") for i in m.group(1).split(",")] if m else []
+    return list(dict.fromkeys(i for i in ids if i in set(valid)))
 
 
 def _relevance(text_weights: str):
@@ -250,6 +261,14 @@ def _transient(e: Exception) -> bool:
 
 
 def make_report(queries: list[dict], rows: list[dict], model: str, modes=("names", "relations")) -> str:
+    text = _report(queries, rows, model, modes)
+    if all("correct_named" in x for x in rows):
+        text += "\n\n# The same answers, scored by the MATCHES line (the object itself)\n\n" + _report(
+            queries, [{**x, "correct": x["correct_named"]} for x in rows], model, modes).split("\n", 2)[2]
+    return text
+
+
+def _report(queries: list[dict], rows: list[dict], model: str, modes=("names", "relations")) -> str:
     names = {"names": "Names only", "relations": "Names + relations", "compact": "Compact (top-k)",
              "compact_all": "Compact, all objects"}
 

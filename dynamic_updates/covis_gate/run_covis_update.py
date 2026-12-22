@@ -357,6 +357,8 @@ def main():
         summary["visit"] = f"DEFERRED: relocalisation failed ({reloc.get('failure')}); nothing changed"
         logger.error(summary["visit"] + "; --force_update continues anyway")
         write_outputs()
+        if warm is not None:
+            warm.close()        # its process would keep this one from ending
         return
     for n in demoted:
         is_anchor[n] = False
