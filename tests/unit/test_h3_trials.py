@@ -42,3 +42,23 @@ def test_reaching_the_target_is_counted_apart_from_reporting_it(tmp_path):
     assert first_look(looks, TRUTH, ("vase_45",), 1.5) == 2
     assert first_look(looks, TRUTH, ("chair_74",), 1.5) is None
     assert first_look(look_places(tmp_path, {"search_gone"}), TRUTH, ("vase_45",), 1.5) is None
+
+
+def test_a_refused_spot_is_swapped_for_the_nearest_free_one(monkeypatch, tmp_path):
+    import random
+    from evaluation.dynamic import h3_isaac_trials as H
+    calls = []
+
+    def mover(args, log):
+        calls.append(args)
+        oid = args.split("--move ")[1].split("=")[0]
+        if "=3.00,2.00," in args:
+            return f"{oid} (1, 1) -> (3, 2)\nmoved 1, failed 0"
+        return f"skip: {oid}: nearest point with room: --move {oid}=3.0,2.0,-174  (or add --force)\nnothing to move"
+    monkeypatch.setattr(H, "mover", mover)
+    cells = [{"x": 3.0, "y": 2.0}, {"x": 4.0, "y": 2.0}]
+    got = H.place(["basket_75", "stool_39"], random.Random(0), {"stool_39": (6, 0), "basket_75": (6, 0)}, cells, tmp_path / "l")
+    assert got == {"stool_39": (3.0, 2.0, -174.0)}          # first, and the basket may not go within 0.6 m of it
+    assert "stool_39" in calls[0]
+    monkeypatch.setattr(H, "mover", lambda a, l: mover(a, l).replace("3.0,2.0", "5.0,2.0"))
+    assert H.place(["stool_39"], random.Random(0), {"stool_39": (6, 0)}, [{"x": 4.0, "y": 2.0}], tmp_path / "l") == {}

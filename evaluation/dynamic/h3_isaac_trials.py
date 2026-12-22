@@ -28,6 +28,7 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -194,18 +195,30 @@ def archive(mark: float, dest: Path) -> None:
 
 def place(objs: list[str], rng: random.Random, pos: dict, cells: list, log: Path) -> dict:
     """Each object to a random free floor spot the memory saw empty (memory_seen_floor.py; the mover checks room);
-    {id: (x, y)} of the ones moved."""
+    {id: (x, y)} of the ones moved. A spot without room is swapped for the mover's nearest one that has it, when the
+    memory saw that one empty too (a stool fits in few places: 24 random spots in a row were refused). Stools go first."""
     moved = {}
-    for oid in objs:
+
+    def allowed(oid, x, y):
+        return (math.hypot(x - START[0], y - START[1]) >= 1.2 and math.hypot(x - pos[oid][0], y - pos[oid][1]) >= 1.0
+                and all(math.hypot(x - m[0], y - m[1]) >= 0.6 for m in moved.values())
+                and any(math.hypot(x - c["x"], y - c["y"]) <= 0.15 for c in cells))
+
+    def move(oid, x, y, yaw):
+        out = mover(f"move --move {oid}={x:.2f},{y:.2f},{yaw:.0f}", log)
+        return "->" in out and "nothing to move" not in out and "skip:" not in out, out
+    for oid in sorted(objs, key=lambda o: not o.startswith("stool")):
         for _ in range(40):
             c = rng.choice(cells)
             x, y = c["x"] + rng.uniform(-0.08, 0.08), c["y"] + rng.uniform(-0.08, 0.08)
-            if math.hypot(x - START[0], y - START[1]) < 1.2 or math.hypot(x - pos[oid][0], y - pos[oid][1]) < 1.0 \
-                    or any(math.hypot(x - m[0], y - m[1]) < 0.6 for m in moved.values()):
+            if not allowed(oid, x, y):
                 continue
             yaw = round(rng.uniform(-180, 180))
-            out = mover(f"move --move {oid}={x:.2f},{y:.2f},{yaw}", log)
-            if "->" in out and "nothing to move" not in out and "skip:" not in out:
+            ok, out = move(oid, x, y, yaw)
+            if not ok and (m := re.search(rf"nearest point with room: --move {oid}=([-\d.]+),([-\d.]+),([-\d.]+)", out)):
+                x, y, yaw = (float(v) for v in m.groups())
+                ok = allowed(oid, x, y) and move(oid, x, y, yaw)[0]
+            if ok:
                 moved[oid] = (x, y, yaw); break
     return moved
 
