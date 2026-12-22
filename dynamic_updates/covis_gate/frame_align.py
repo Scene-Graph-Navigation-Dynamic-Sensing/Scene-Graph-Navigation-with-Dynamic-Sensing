@@ -49,6 +49,13 @@ def align_points(world: np.ndarray, anchors, fit_dist: float, cfg: dict) -> tupl
                                                 "shift_m": round(shift, 3), "deg": round(deg, 2)}
 
 
+def map_frame_poses(observations: dict) -> dict:
+    """Instead of relocalize() when both visits share one metric frame: the recorded poses as they are."""
+    for o in observations.values():
+        o["pose"] = o["sim3_pose"] = np.array(o["c2b"], np.float64)
+    return {"T": np.eye(4), "method": "map_frame", "demoted": [], "scale": 1.0, "rotation_deg": 0.0, "translation_m": 0.0}
+
+
 def align_frames(observations: dict, anchor_pts: np.ndarray, cfg: dict) -> dict:
     """Corrects every observation's "pose" in place; returns the summary."""
     anchors = anchor_cloud(anchor_pts)

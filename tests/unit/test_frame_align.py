@@ -48,3 +48,9 @@ def test_a_large_correction_is_refused():
     anchors = FA.anchor_cloud(room(rng, 60000))
     T, row = FA.align_points(room(rng, 6000) + [0.1, 0.1, 0.1], anchors, 0.03, {**CFG, "frame_icp_max_m": 0.02})
     assert not row["used"] and np.array_equal(T, np.eye(4))
+
+
+def test_map_frame_keeps_the_robots_poses():
+    o = {0: {"c2b": drift([1.0, 2.0, 0.3], 30.0)}}
+    r = FA.map_frame_poses(o)
+    assert np.allclose(o[0]["pose"], o[0]["c2b"]) and r["scale"] == 1.0 and r["demoted"] == []

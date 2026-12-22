@@ -75,6 +75,8 @@ DEFAULT_CFG = {
     "forgetting": 1.0,              # §9.3 gamma
     "rate_update": "moment",        # "naive": (a + 1, b + dt) (ablation 4)
     # §5 relocalisation
+    "reloc": "visual",              # "map_frame": both visits are in one metric frame (a robot localised in its saved
+                                    # map): start from the robot's poses, no feature matching, no scale
     "anchor_rate": 0.05,            # lambda_A: an object is an anchor when a / b is below this
     "background_anchor": True,      # voxels in no object (walls, floor) are anchors too
     "lightglue_max_keypoints": 1024,
@@ -339,7 +341,7 @@ def main():
     viz_keys = sorted({keys[i] for i in np.linspace(0, len(keys) - 1, min(ccfg["viz_frames"], len(keys))).round().astype(int)})
     timings["load_new_s"] = round(time.time() - t, 1)
     mem_tree = cKDTree(mem_pts)
-    reloc = relocalize(observations, memory_frames, mem_tree, owner, anchor_codes, ccfg, dirs["reloc"],
+    reloc = frame_align.map_frame_poses(observations) if ccfg["reloc"] == "map_frame" else relocalize(observations, memory_frames, mem_tree, owner, anchor_codes, ccfg, dirs["reloc"],
                        viz_keys if ccfg["viz"] != "off" else [], owner_names_of(objects))
     timings["relocalization_s"] = reloc.pop("time_s", None)
     import torch
@@ -349,16 +351,17 @@ def main():
     summary["steps"]["1_relocalization"] = reloc
     if "phi" in reloc:
         covis_viz.phi_bars(dirs["reloc"] / "1_phi_per_anchor.png", reloc["phi"], ccfg["tau_phi"])
+    demoted = set(reloc.get("demoted", []))
+    reloc["demoted"] = [names[n] for n in sorted(demoted)]      # before a deferred visit writes its report
     if Tm is None or ("failure" in reloc and not args.force_update):
         summary["visit"] = f"DEFERRED: relocalisation failed ({reloc.get('failure')}); nothing changed"
         logger.error(summary["visit"] + "; --force_update continues anyway")
         write_outputs()
         return
-    demoted = set(reloc["demoted"])
-    reloc["demoted"] = [names[n] for n in sorted(demoted)]
     for n in demoted:
         is_anchor[n] = False
-    logger.info(f"[1 reloc] {reloc['inliers']}/{reloc['anchor_matches']} anchor matches inliers; scale {reloc['scale']}, "
+    logger.info("[1 reloc] the robot's own poses (map_frame)" if ccfg["reloc"] == "map_frame" else
+                f"[1 reloc] {reloc['inliers']}/{reloc['anchor_matches']} anchor matches inliers; scale {reloc['scale']}, "
                 f"{reloc['rotation_deg']} deg, {reloc['translation_m']} m; demoted {[names[n] for n in demoted] or 'none'}")
 
     # ── 2. anchor ICP + frame fit ──
