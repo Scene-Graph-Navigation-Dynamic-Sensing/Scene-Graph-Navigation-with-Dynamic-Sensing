@@ -14,5 +14,7 @@ tracking3d:
   # (at its old place, or relocated). Relative to the repository root.
   seed: outputs/scene_graphs/explore_room_0_v2_t3d_t3d.pkl
   identity:                    # dynamic_updates/covis_gate/decide.py associate
-    enabled: true
+    # Off by default: on the room_0 matrix (2026-12-20/21) identity on found 10/14 targets, off 13/14
+    # (baseline BoT-SORT 12/14). Its moves matched objects at cosine 0.44-0.58 and most were wrong.
+    enabled: false
     min_cosine: 0.5            # an identity match also needs this much embedding agreement
