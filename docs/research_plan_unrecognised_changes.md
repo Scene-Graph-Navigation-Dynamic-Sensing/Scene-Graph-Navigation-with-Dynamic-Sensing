@@ -463,3 +463,28 @@ compact all 59%, at 194 against 761 median tokens. On 25 queries not used before
 The MATCHES score was added after the CALL score was seen; report both. The robot uses MATCHES only when CALL is among
 its ids (`planner.parse_matches`), so the MATCHES score is what the model identifies, not yet what the robot does: when
 the two lines differ the planner now loses a correct object. Worth fixing before the trials' planner is frozen.
+
+### False changes in a room assumed unchanged, real Go2 (2026-12-22): not solved
+
+explore_7 and explore_9 (ZED 2i), each split in two: first half memory, second half new visit. We take it that nothing was
+moved between the halves (not checked in the video; people are in some frames). Default depth tolerance unless said.
+
+| Setup (explore_9) | new frames usable | appeared | vanished |
+|---|---:|---:|---:|
+| visual relocalisation (default) | 46/57 | 6 | 23 |
+| robot's poses (`reloc=map_frame`) | 37/57 | 0 | 29 |
+| + each new frame aligned (`frame_icp=true`) | 56/57 | 1 | 23 |
+| + memory aligned too (`scripts/align_visit_poses.py`) | 51/57 | 7 | 47 |
+| robot's poses, tight tolerance (sigma_k1 0.01, k2 0.002) | 37/57 | 0 | 81 |
+| tight tolerance + each new frame aligned | 56/57 | 1 | 89 |
+
+explore_7: the default defers the visit (10% inliers); with memory and new frames aligned 55/60 usable, 0 appeared, 15
+vanished, no named object removed. Its other setups were not run.
+
+- "Appeared" is nearly solved by aligning each new frame (0 to 1 per visit). "Vanished" is not: 15 to 47, against 1.1
+  false changes of both kinds per episode in simulation.
+- Doubled surfaces in the memory are not the whole cause: aligning the memory made explore_9 worse (and removed door_0
+  and mirror_0). Many false regions are slabs under 5 cm thick (16 of 23 in the third row).
+- Two recordings are too few to choose settings on. Next: recordings with a known unchanged and a known changed visit,
+  localised in one saved map; then a joint pose graph over both visits, or vanished regions confirmed from several
+  directions.

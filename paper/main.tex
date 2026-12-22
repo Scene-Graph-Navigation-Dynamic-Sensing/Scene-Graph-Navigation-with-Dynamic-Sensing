@@ -240,7 +240,12 @@ ZED~2i residual with the robot's own poses is 15, 24 and 27\,cm at 1, 2 and 3\,m
 just inside it. The same procedure on a simulated recording leaves 0.3--0.4\,cm. Because ICP minimises the residual it is
 scored on, the aligned values are a lower bound. The tails stay heavy: 8--13\% of aligned points between 0.75 and
 3.5\,m still read as seen through, so the multi-frame minimum matters more than in simulation.
-\todo{Run the hypotheses on real recordings with pose refinement on; report false changes in an unchanged room.}
+\textbf{False changes on the real robot.} We split two Go2 recordings of a room we take to be unchanged into a memory and
+a new visit. The default pipeline defers one visit and reports 6 appeared and 23 vanished regions on the other. Aligning
+each new frame to the memory's static surfaces raises the usable frames from 37 to 56 of 57 and leaves 1 appeared region,
+but still 23 vanished. Aligning the memory's frames as well gives 0 and 15 on the first recording and 7 and 47 on the
+second. Vanished hypotheses are thus not yet reliable on real depth.
+\todo{Two recordings only: repeat with visits known to be unchanged and changed, localised in one saved map.}
 
 \subsection{Object search}
 \begin{figure}[t]
@@ -328,7 +333,8 @@ lands where the memory never looked (behind a stool), so no hypothesis is raised
 % ======================================================================
 \section{Limitations}
 Detection and search results use simulated, perfect depth. Real ZED~2i depth fits the tolerance only after the views are
-aligned, so the method needs pose refinement on the robot, and monocular depth is too noisy for this evidence. A change in space the memory never saw cannot be detected. Hypotheses carry no name, so the planner relies on
+aligned, and even then an unchanged room gives 15 or more false vanished regions per visit. Monocular depth is too noisy for this
+evidence. A change in space the memory never saw cannot be detected. Hypotheses carry no name, so the planner relies on
 size, support and place unless a describer is added. The detection threshold was tuned on the test episodes.
 \todo{Update after held-out and real-robot results.}
 
