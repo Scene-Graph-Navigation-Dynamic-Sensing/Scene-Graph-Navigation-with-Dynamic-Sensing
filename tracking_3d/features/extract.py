@@ -23,6 +23,8 @@ class FrameRecord:
     detections: list[Detection]
     keep: np.ndarray                    # indices of the input masks that became detections
     parts: dict                         # DINOv3 token parts of the kept masks (for the cache)
+    masks: np.ndarray | None = None     # the kept masks, full resolution (relations_3d)
+    fmap_full: object = None            # the frame's full DINOv3 map, [42, 42, d] torch (relations_3d)
 
 
 class FeatureExtractor:
@@ -56,4 +58,4 @@ class FeatureExtractor:
                           dense=geo[i]["dense"], mask_q=np.packbits(mq[k]), box_q=(parts["boxes"][k] / q).astype(np.float32),
                           gt_id=int(gt_ids[i]) if gt_ids is not None else -1)
                 for k, i in enumerate(keep)]
-        return FrameRecord(frame, dets, keep, parts)
+        return FrameRecord(frame, dets, keep, parts, masks=masks, fmap_full=fmap)

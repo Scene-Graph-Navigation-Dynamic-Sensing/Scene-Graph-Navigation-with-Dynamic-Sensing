@@ -951,6 +951,11 @@ def main():
     # the per-frame masks are never read after fusion and are ~30 MB per object
     for obj in objects:
         obj.pop("mask", None)
+    if streaming and stream.id_tracker is not None and stream.id_tracker.relations is not None \
+            and scene_graph is not None:
+        # tracking3d.relations: RelateAnything3D's edges into graph.relations (relations_3d/scene_edges.py)
+        with timer.stage("9b_relations3d"):
+            stream.id_tracker.relation_edges(objects, scene_graph)
     pkl_path, json_path = save_scene_graph(
         REPO_ROOT / cfg["outputs"]["scene_graphs_dir"], scene_name, scene_graph, objects, node_embeddings,
         view_dataset=view_dataset,

@@ -503,6 +503,13 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
         extra_relations=sg.get("extra_relations"), node_status=node_status)
     graph.retired_ids = (retired_ids(history_graph) | dropped
                          | {cid for cid in removed_ids if cid not in ids})
+    if getattr(history_graph, "relations3d_mode", None):
+        # a memory with RelateAnything3D side relations keeps them between the objects this update did not change
+        from relations_3d.scene_edges import carry_over
+        changed = set(take_out) | set(dropped) | {cid for cid in ids if cid not in history_graph.object_nodes}
+        if status is not None:
+            changed |= set(shifted)
+        carry_over(history_graph, graph, changed)
     if status is not None:
         graph.object_status, graph.last_parent = node_status, last_parent
         graph.inferred_removed = sorted(plan["inferred"])

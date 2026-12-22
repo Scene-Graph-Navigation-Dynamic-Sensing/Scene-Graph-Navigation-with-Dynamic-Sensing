@@ -1,0 +1,22 @@
+# pipeline_t3d.yaml with RelateAnything3D relations (relations_3d/, Piumal's sgn.relations) as the graph's side
+# relations. Only the differences are here (scripts/run_static_scene_graph.py load_config merges them onto `base`).
+#
+#   mapping:           python scripts/run_static_scene_graph.py --config configs/pipeline_ra3d.yaml ...
+#   change detection:  SEARCH_CONFIG=configs/pipeline_ra3d.yaml; an update keeps the memory's RelateAnything3D
+#                      edges between unchanged objects (relations_3d/scene_edges.py carry_over)
+#
+# Needs: the RelateAnything checkout (relsgg_root) and its model.pth converted for transformers 4.x (relsgg: keys
+# backbone.model.model.layer.* renamed to backbone.model.layer.*, with predicate_embeddings.npz covering
+# relations_3d/vocab.py PHRASES beside it; the text student's tokenizer does not load under transformers 4.x).
+base: pipeline_t3d.yaml
+
+tracking3d:
+  relations:
+    enabled: true
+    mode: ra3d                 # ra3d: side relations from RelateAnything3D only; both: geometric + RelateAnything3D
+    head: /mnt/ravindu/rvk_HDD/Ravindu/models/ra3d_stage2_with3d/head.pt   # Piumal's stage2 with3d head
+    relsgg: /mnt/ravindu/rvk_HDD/Ravindu/models/relsgg_tf457/model.pth
+    relsgg_root: ~/SceneGraphNav/external/RelateAnything
+    every: 1                   # score every n-th frame
+    min_hits: 2                # tracks with fewer detections get no edges
+    wall_match_m: 0.25         # a RelateAnything3D wall plane matches a graph wall within this distance

@@ -34,6 +34,8 @@ def graph_edges(scene_graph) -> dict:
     for w in getattr(scene_graph, "walls", []) or []:
         classes.setdefault(w["id"], "wall")
     side = [(e["a"], "next to", e["b"]) for e in getattr(scene_graph, "next_to", []) or []]
+    if getattr(scene_graph, "side_source", None) == "relate_anything_3d":
+        side = []       # side relations from RelateAnything3D only (relations_3d/scene_edges.py, mode ra3d)
     side += [(e["subject"], e["predicate"], e["object"]) for e in getattr(scene_graph, "relations", []) or []]
     return {"root": scene_graph.root.node_id, "classes": classes, "tree": tree, "side": side,
             "status": dict(getattr(scene_graph, "object_status", {}) or {}),

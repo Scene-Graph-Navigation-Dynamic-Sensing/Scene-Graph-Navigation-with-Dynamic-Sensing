@@ -96,6 +96,9 @@ class Server:
         # a window's graph is read only for what each object stands on (observe._load): walls, "attached to",
         # "above" were 5.2 of its 10 s (dyn6 replay)
         wcfg["scene_graph"]["extra_relations"] = {**(wcfg["scene_graph"].get("extra_relations") or {}), "enabled": False}
+        if (wcfg.get("tracking3d") or {}).get("relations"):
+            # RelateAnything3D runs in mapping only; an update keeps the memory's edges (relations_3d/scene_edges.py)
+            wcfg["tracking3d"] = {**wcfg["tracking3d"], "relations": {**wcfg["tracking3d"]["relations"], "enabled": False}}
         # the workers are spawned here: they see detect_gpu as their only GPU (cuda:0); this process keeps its own
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         if ccfg.get("detect_gpu") is not None:

@@ -20,6 +20,12 @@ the windows are numbered after them.
       device: cuda                 # DINOv3, SigLIP and the batched geometry
       identity_commit: true        # a track id seen before goes into the object it built
       seed: null                   # <scene>_t3d.pkl: start from a mapped memory (change detection)
+      relations:                   # relations_3d: RelateAnything3D on the tracker's DINOv3 map and voxel shapes
+        enabled: false             # mapping only (change-detection windows turn it off)
+        mode: ra3d                 # ra3d | both (relations_3d/scene_edges.py)
+
+With `tracking3d.relations.enabled` the relation stage scores the tracks of every frame after the tracker's step,
+and `relation_edges` turns its pooled track edges into graph edges at the end of the mapping run.
 """
 from __future__ import annotations
 
@@ -114,6 +120,8 @@ class Tracking3DIds:
             seed = None
         if seed is not None:
             self._seed(seed)
+        self.rcfg = dict(tcfg.get("relations") or {})
+        self.relations = self._relation_stage(self.rcfg, device) if self.rcfg.get("enabled") else None
         logger.info(f"[tracking3d] tracker ready on {device} in {time.time() - t0:.1f} s"
                     + (f", memory of {len(self.trk.mem.nodes)} objects from {seed}" if seed is not None else ""))
 
@@ -130,6 +138,56 @@ class Tracking3DIds:
         self.seed_next_tid = mem.next_tid
         # frame numbers go on after the mapping's (the merge checks compare frame numbers)
         self.frame = 1 + max((n.last_seen for n in mem.nodes), default=0) + 1000
+
+    @staticmethod
+    def _relation_stage(rcfg: dict, device: str):
+        """relations_3d.RelationStage. rcfg: head (RelateAnything3D head.pt), relsgg (RelateAnything's model.pth,
+        converted for transformers 4.x), relsgg_root (the RelateAnything checkout, for `relsgg`), every, min_hits,
+        thresholds."""
+        import os
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        if rcfg.get("relsgg_root"):
+            p = str(Path(rcfg["relsgg_root"]).expanduser())
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        if rcfg.get("relsgg"):
+            os.environ["RA3D_RELSGG"] = str(Path(rcfg["relsgg"]).expanduser())
+        from relations_3d.stage import RelationsConfig, RelationStage
+
+        cfg = RelationsConfig(device="cuda" if device.startswith("cuda") else device)
+        for k in ("head", "structure", "every", "min_hits", "thresholds"):
+            if k in rcfg:
+                setattr(cfg, k, rcfg[k])
+        head = Path(cfg.head).expanduser()
+        cfg.head = str(head if head.is_absolute() else root / head)
+        t = time.time()
+        stage = RelationStage(cfg)
+        logger.info(f"[relations3d] RelateAnything3D head {cfg.head} ready in {time.time() - t:.1f} s")
+        return stage
+
+    def relation_edges(self, objects, graph) -> dict:
+        """RelateAnything3D's pooled edges as graph edges, put into graph.relations (tracking3d.relations.mode).
+        Returns the stats (also logged)."""
+        from relations_3d import scene_edges
+
+        mem = self.trk.mem
+        hits = {n.tid: n.hits for n in mem.nodes}
+        t = time.time()
+        track_edges = self.relations.edges(mem.resolve, hits=hits)
+        st = self.relations.rel.structure
+        planes = {} if st is None else {1_000_002 + k: (a, o) for k, (a, o) in enumerate(st.planes)}
+        edges, stats = scene_edges.graph_edges(
+            track_edges, objects, mem.resolve, set(graph.object_nodes), graph.root.node_id, planes,
+            list(getattr(graph, "walls", []) or []), float(self.rcfg.get("wall_match_m", 0.25)))
+        mode = str(self.rcfg.get("mode", "ra3d"))
+        n_geo = len(getattr(graph, "relations", None) or []) + len(getattr(graph, "next_to", None) or [])
+        scene_edges.apply(graph, edges, mode)
+        stats.update(mode=mode, geometric_side_edges=n_geo, seconds=round(time.time() - t, 2),
+                     **self.relations.timing())
+        logger.info(f"[relations3d] {stats}")
+        return stats
 
     def _capture(self, dataset_dir) -> _Capture:
         key = str(dataset_dir)
@@ -154,8 +212,12 @@ class Tracking3DIds:
 
             with torch.cuda.stream(self.stream) if self.stream is not None else contextlib.nullcontext():
                 rec = self.fx(self.frame, np.ascontiguousarray(rgb, np.uint8), depth, c2w, cap.K, masks[sel])
-                keep, dets = self._finite(rec)
+                keep, dets, pos = self._finite(rec)
                 tids = self.trk.step(rec.frame, dets)
+                if self.relations is not None and rec.masks is not None:
+                    from types import SimpleNamespace
+                    self.relations.step(SimpleNamespace(frame=rec.frame, masks=rec.masks[pos], fmap_full=rec.fmap_full),
+                                        [int(t) for t in tids], self.trk.mem, depth)
                 if self.stream is not None:
                     self.stream.synchronize()
             for k, tid in zip(keep, tids):
@@ -168,8 +230,8 @@ class Tracking3DIds:
     def _finite(self, rec):
         """The detections whose features are all finite (with their mask indices); the others are logged and left
         to fusion as one-detection tracks."""
-        keep, dets = [], []
-        for k, d in zip(rec.keep, rec.detections):
+        keep, dets, pos = [], [], []
+        for j, (k, d) in enumerate(zip(rec.keep, rec.detections)):
             bad = [f for f in ("token", "sig", "centroid", "extent", "dense")
                    if getattr(d, f) is not None and not np.isfinite(getattr(d, f)).all()]
             if bad:
@@ -178,7 +240,8 @@ class Tracking3DIds:
                 continue
             keep.append(k)
             dets.append(d)
-        return keep, dets
+            pos.append(j)
+        return keep, dets, np.asarray(pos, int)
 
     def resolve(self, tid: int) -> int:
         return self.trk.mem.resolve(int(tid)) if tid >= 0 else tid
