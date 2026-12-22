@@ -453,3 +453,13 @@ Knowing the place does not rescue it: its best score at the basket is 0.48 and a
 outscore the jar for "ceramic jar". Not added to the search. YOLOE itself hardly confirms the three unrecognised
 targets, so H3 searches for them can reach the right place and still not report the target: count "reached the
 target's place" next to "reported it".
+
+### H4 with the current planner prompt (2026-12-22)
+
+Same 98 queries, same model (Qwen2.5-7B, temperature 0). The old numbers (51% / 49%) scored the id in CALL. The current
+prompt puts the object itself on a MATCHES line and CALL may name its furniture, so CALL alone now undercounts: full 43%,
+compact top-10 34% (chance 45%). By MATCHES (exactly the target): names 36%, full 58%, compact top-10 60% (p 0.85),
+compact all 59%, at 194 against 761 median tokens. On 25 queries not used before (`--alternates`): 68% / 76% (p 0.63).
+The MATCHES score was added after the CALL score was seen; report both. The robot uses MATCHES only when CALL is among
+its ids (`planner.parse_matches`), so the MATCHES score is what the model identifies, not yet what the robot does: when
+the two lines differ the planner now loses a correct object. Worth fixing before the trials' planner is frozen.

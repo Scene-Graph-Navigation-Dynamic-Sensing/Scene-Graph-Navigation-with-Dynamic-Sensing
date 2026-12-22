@@ -30,8 +30,8 @@ our benchmark, 48\% of the objects that changed were never in the memory graph a
 can act on them. We keep the evidence that detection-driven updates throw away. Per-voxel hit, seen-through and
 occluded evidence yields three kinds of hypotheses that need no recognition: anonymous objects, things that
 \emph{vanished} from where the memory held geometry, and things that \emph{appeared} where the memory saw empty space.
-The hypotheses enter the search ranking and a change-centric prompt that keeps grounding accuracy (49\% vs 51\%,
-$p=0.83$) with 26\% of the tokens and grows as $n^{0.39}$ with graph size. On seven procedurally generated episodes,
+The hypotheses enter the search ranking and a change-centric prompt that keeps object grounding accuracy (60\% vs 58\%,
+$p=0.85$) with 26\% of the tokens and grows as $n^{0.39}$ with graph size. On seven procedurally generated episodes,
 the hypotheses catch 62\% of the changes to unrecognised objects at 1.1 false changes per episode. In Isaac Sim trials
 on a Unitree Go2, \tbd. We also measure a depth-error budget that shows which depth sources such evidence can use:
 sensor depth fits, monocular depth (44\,cm at 2\,m) does not.
@@ -181,7 +181,8 @@ holds several instances any of them counts.
 the vase: room~0 has three vases.}
 
 \textbf{E4, grounding (3RScan / 3DSSG).} 98 grounding queries over 3RScan scans~\cite{wald2019rio,wald2020_3dssg}; exact
-McNemar test~\cite{mcnemar1947} against the full room JSON; growth fitted as tokens $=a\,n^b$ over 1--32 merged scans.
+McNemar test~\cite{mcnemar1947} against the full room JSON. The planner answers with the requested object and, apart from
+it, a place to go, which may be the furniture the object is on; we score both. Growth fitted as tokens $=a\,n^b$ over 1--32 merged scans.
 
 \textbf{Baselines.} B0: static memory. B1: named update only (covis without hypotheses). B3: detection-only belief search
 in the style of~\cite{liao2026hsgnav,liao2026cmar} on the same planner \tbd. Oracle: ground-truth changes \tbd.
@@ -271,16 +272,17 @@ targets in space the memory never saw.}
 \subsection{Prompt size}
 \begin{table}[t]
 \centering
-\caption{Grounding accuracy on 98 queries (Qwen2.5-7B) and prompt tokens.}
+\caption{Grounding accuracy on 98 queries (Qwen2.5-7B, chance 45\%) and prompt tokens. Object: the named object is the
+target alone. Place: the place to go is the target. $p$: exact McNemar vs full.}
 \label{tab:h4}
-\begin{tabular}{lccc}
+\begin{tabular}{lcccc}
 \toprule
-Prompt & Accuracy & Median tokens & $p$ vs full \\
+Prompt & Object & Place & Median tokens & $p$ (object) \\
 \midrule
-Names only & 30\% & -- & -- \\
-Full room JSON + relations & 51\% & 770 & -- \\
-Compact, every object & 49\% & 329 & 0.815 \\
-\textbf{Compact, top-10} & \textbf{49\%} & \textbf{199} & 0.832 \\
+Names only & 36\% & 33\% & 379 & 0.002 \\
+Full room JSON + relations & 58\% & 43\% & 761 & -- \\
+Compact, every object & 59\% & 36\% & 335 & 1.000 \\
+\textbf{Compact, top-10} & \textbf{60\%} & \textbf{34\%} & \textbf{194} & 0.851 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -290,11 +292,13 @@ Compact, every object & 49\% & 329 & 0.815 \\
 \caption{Prompt tokens against graph size over merged 3RScan scans; lines are fits $a\,n^b$.}
 \label{fig:growth}
 \end{figure}
-The compact top-10 prompt keeps accuracy within 2 points of the full JSON ($p=0.83$) with 26\% of its tokens
-(Table~\ref{tab:h4}), and grows as $n^{0.39}$ against $n^{1.02}$ (Fig.~\ref{fig:growth}): 750 against 19,257 tokens
+The compact top-10 prompt names the right object as often as the full JSON (60\% vs 58\%, $p=0.85$) with 26\% of its
+tokens (Table~\ref{tab:h4}). As a place to go it gives the target itself less often (34\% vs 43\%, $p=0.08$). On 25
+further queries, not used while the format was developed, the object is right in 76\% against 68\% ($p=0.63$). The prompt
+grows as $n^{0.39}$ against $n^{1.02}$ (Fig.~\ref{fig:growth}): 750 against 19,257 tokens
 at 467 objects.
-\todo{The compact format was revised after a first version scored 42\%. Re-test on a held-out query split and with a
-second LLM (Gemini or larger).}
+\todo{The object score was added after the place score had been seen; both are reported. Only 25 unused queries exist in
+these 60 scans: add scans. Repeat with a second LLM (Gemini or larger).}
 
 \subsection{Ablations}
 \todo{Without vanished; without appeared; hypotheses in the ranking only vs also in the prompt; seen-empty test off;

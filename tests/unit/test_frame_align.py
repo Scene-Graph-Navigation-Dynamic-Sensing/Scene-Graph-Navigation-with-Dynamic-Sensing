@@ -54,3 +54,17 @@ def test_map_frame_keeps_the_robots_poses():
     o = {0: {"c2b": drift([1.0, 2.0, 0.3], 30.0)}}
     r = FA.map_frame_poses(o)
     assert np.allclose(o[0]["pose"], o[0]["c2b"]) and r["scale"] == 1.0 and r["demoted"] == []
+
+
+def test_a_visit_with_drifting_poses_is_straightened():
+    from scripts.align_visit_poses import align_visit
+    rng = np.random.default_rng(3)
+    true = [drift([0.05 * k, 0.03 * k, 0.4], 3.0 * k) for k in range(5)]
+    cams = []
+    for T in true:
+        w = room(rng, 6000); cams.append((w - T[:3, 3]) @ T[:3, :3])
+    noisy = [drift([0.02 * k, -0.015 * k, 0.0], 0.7 * k) @ T for k, T in enumerate(true)]
+    got, rows = align_visit(noisy, cams, CFG)
+    assert all(r["used"] for r in rows)
+    assert max(np.linalg.norm(a[:3, 3] - b[:3, 3]) for a, b in zip(noisy, true)) > 0.05
+    assert max(np.linalg.norm(a[:3, 3] - b[:3, 3]) for a, b in zip(got, true)) < 0.015
