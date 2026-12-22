@@ -15,7 +15,8 @@ other movable object is nearer to that spot. Searches lost to the sim (grey came
 rerun does them again. Path: metres walked by the Go2's odometry during the search. Results: <out>/results.jsonl (one line per search; a rerun skips
 what is there), report with tests: --report (--rejudge scores the stored finds again with the current rule).
 Conditions: named = no hypotheses; hyp = appeared regions as places, searched before guessed furniture;
-hyp_llm = the same places in the order the LLM picks them (ablation).
+hyp_llm = the same places in the order the LLM picks them (ablation); b3 = detection-only belief search
+(task_planning/belief_search.py, after CMAR-search).
 
     python evaluation/dynamic/h3_isaac_trials.py --out /mnt/.../h3 --layouts 4
     python evaluation/dynamic/h3_isaac_trials.py --out /mnt/.../h3 --report
@@ -49,7 +50,7 @@ TARGETS = [("basket_75", "basket", "unrecognised", ("basket_75",)), ("pot_43", "
 UNCHANGED = [("chair_73", "chair", "unchanged", ("chair_73", "chair_74"))]
 DISTRACTORS = ["stool_41", "vase_45", "book_12", "book_90"]          # moved too, never searched for
 CONDS = {"named": {"TASK_HYPOTHESES": "0"}, "hyp": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "1"},
-         "hyp_llm": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "0"}}
+         "b3": {"TASK_HYPOTHESES": "0", "TASK_BELIEF": "1"}, "hyp_llm": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "0"}}
 LOST = (5, 6)                                 # sim_go_to.sh: the Go2 fell over / the camera renders grey
 START = (0.76, 0.04, 0.0)                     # the Go2's spawn in room_0
 COVIS = "sigma_k1=0.01 sigma_k2=0.002 hyp_vanish_min_frames=4"
@@ -85,6 +86,28 @@ def judge(found, truth: dict, accept, success_m: float, clear_m: float = 0.15) -
     mine = min((d[o] for o in accept if o in d), default=math.inf)
     other = min((v for o, v in d.items() if o not in set(accept)), default=math.inf)
     return mine <= success_m and mine < other + clear_m
+
+
+def look_places(shared: Path, new: set[str]) -> list[list[float]]:
+    """Where the robot stood at each look-around of a search, in order (sim frame)."""
+    import csv
+    out = []
+    for n in sorted(n for n in new if n.startswith("search_")):
+        f = shared / n / "frames.csv"
+        rows = list(csv.DictReader(f.open())) if f.exists() else []
+        if rows:
+            out.append([round(float(rows[0]["x"]), 3), round(float(rows[0]["y"]), 3)])
+    return out
+
+
+def first_look(looks: list, truth: dict, accept, reach_m: float) -> int | None:
+    """The 1-based look-around first made within reach_m of the target, or None. Separate from success: the detector
+    names the unrecognised targets in almost no frame (eval_verifier.py), so a search can go to the right place and
+    still not report it."""
+    for i, (x, y) in enumerate(looks or [], 1):
+        if any(math.hypot(x - truth[o][0], y - truth[o][1]) <= reach_m for o in accept if o in truth):
+            return i
+    return None
 
 
 def free_gb(p: Path) -> float:
@@ -146,6 +169,15 @@ def reset_world(moved: dict, log: Path) -> None:
         mover(f"move --move {o}={x:.2f},{y:.2f},{yaw:.0f} --force", log)
 
 
+def thin(folder: str, names: list[str], every: int = 5) -> set[str]:
+    """shutil.copytree ignore: of a search's look-around (~800 frames, 0.3 GB) every 5th frame is kept; its verify.json
+    has the scores of the frames that were checked. The new visit's recordings are kept whole."""
+    p = Path(folder)
+    if p.name != "frames" or not p.parent.name.startswith("search_"):
+        return set()
+    return {n for n in names if n.endswith(".jpg") and n[:-4].isdigit() and int(n[:-4]) % every}
+
+
 def archive(mark: float, dest: Path) -> None:
     """Recording folders the sim wrote to SHARED (root disk, nearly full) since mark -> dest on the HDD. The sim
     writes them as root: copied on the host, removed inside the container."""
@@ -154,7 +186,7 @@ def archive(mark: float, dest: Path) -> None:
     for d in SHARED.iterdir():
         if d.is_dir() and d.stat().st_mtime > mark:
             try:
-                shutil.copytree(d, dest / d.name, dirs_exist_ok=True)
+                shutil.copytree(d, dest / d.name, dirs_exist_ok=True, ignore=thin)
             except (OSError, shutil.Error):
                 continue                                 # unreadable: leave it where it is
             subprocess.run(["docker", "exec", CONTAINER, "rm", "-rf", f"{C_SHARED}/{d.name}"], capture_output=True)
@@ -253,14 +285,17 @@ def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places:
                 found_xyz = []
     planned = [l.split("Target    : ")[1].strip() for l in text.splitlines() if l.startswith("Target    : ")]
     (REPO / "outputs" / "scene_graphs" / f"{MEMORY}_latest.pkl").unlink(missing_ok=True)
-    archive(mark, L / "shared")
-    return {"rc": rc, "found_xyz": found_xyz, "places": places, "dist_m": dist, "time_s": round(time.time() - t0),
+    shared = L / "shared"
+    before = {d.name for d in shared.iterdir()} if shared.exists() else set()
+    archive(mark, shared)
+    return {"looks_xy": look_places(shared, {d.name for d in shared.iterdir()} - before), "rc": rc, "found_xyz": found_xyz, "places": places, "dist_m": dist, "time_s": round(time.time() - t0),
             "planned": planned, "log": str(slog)}
 
 
 def check_disk(out: Path) -> None:
-    """A layout writes ~2 GB to the HDD and passes its recordings through the root disk; both were full on 2026-12-22."""
-    for p, need in ((out, 5.0), (SHARED, 3.0)):
+    """A search writes ~0.1 GB to the HDD (thin()) and passes its recordings through the root disk; both were full on
+    2026-12-22."""
+    for p, need in ((out, 1.0), (SHARED, 3.0)):
         if free_gb(p) < need:
             sys.exit(f"only {free_gb(p):.1f} GB free at {p} (need {need:.0f}): free some space, then rerun")
 
@@ -324,7 +359,8 @@ def run_layouts(args) -> None:
             tx, ty = lay["truth"][oid]
             ok = judge(r["found_xyz"], lay["truth"], accept, args.success_m)
             row = {"layout": k, "target": oid, "class": cls, "group": group, "cond": cond,
-                   "moved": oid in lay["moved"], "truth_xy": [tx, ty], "success": ok, **r}
+                   "moved": oid in lay["moved"], "truth_xy": [tx, ty], "success": ok,
+                   "first_look": first_look(r["looks_xy"], lay["truth"], accept, args.reach_m), **r}
             with res_path.open("a") as f:
                 f.write(json.dumps(row) + "\n")
             print(f"[{name}] {cls:7s} {row['cond']:5s} success={ok} places={r['places']} dist={r['dist_m']} rc={r['rc']}",
@@ -341,28 +377,33 @@ def report(args) -> None:
     if args.rejudge:
         rows = rejudge(rows, args)
     by = {(r["layout"], r["target"], r["cond"]): r for r in rows}
-    lines = [f"# H3 in Isaac Sim: object search with and without change hypotheses (Replica room_0)", "",
-             "| group | pairs | success, named only | success, + hypotheses | discordant (named / hyp) | McNemar p | "
-             "median path named | median path + hyp |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
-    for g in ("unrecognised", "recognised", "unchanged"):
-        pairs = [(by[(l, t, "named")], by[(l, t, "hyp")]) for (l, t, c) in by if c == "named" and
-                 (l, t, "hyp") in by and by[(l, t, c)]["group"] == g]
-        if not pairs:
-            continue
-        sn, sh_ = sum(a["success"] for a, _ in pairs), sum(b["success"] for _, b in pairs)
-        b_, c_ = sum(a["success"] and not b["success"] for a, b in pairs), sum(b["success"] and not a["success"] for a, b in pairs)
-        med = lambda v: f"{sorted(v)[len(v) // 2]:.1f} m" if v else "-"
-        lines.append(f"| {g} | {len(pairs)} | {sn}/{len(pairs)} | {sh_}/{len(pairs)} | {b_} / {c_} | {mcnemar(b_, c_):.3f} | "
-                     f"{med([a['dist_m'] for a, _ in pairs if a['dist_m'] is not None])} | "
-                     f"{med([b['dist_m'] for _, b in pairs if b['dist_m'] is not None])} |")
+    lines = ["# H3 in Isaac Sim: object search with and without change hypotheses (Replica room_0)", "",
+             f"Reached: a look-around within {args.reach_m} m of the target, whether or not it was reported.", "",
+             "| A vs B | group | pairs | success A | success B | discordant (A / B) | McNemar p | reached A | reached B | "
+             "median path A | median path B |", "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    med = lambda v: f"{sorted(v)[len(v) // 2]:.1f} m" if v else "-"
+    for ca, cb_ in (("named", "hyp"), ("b3", "hyp"), ("hyp_llm", "hyp"), ("named", "b3")):
+        for g in ("unrecognised", "recognised", "unchanged"):
+            pairs = [(by[(l, t, ca)], by[(l, t, cb_)]) for (l, t, c) in by if c == ca and
+                     (l, t, cb_) in by and by[(l, t, c)]["group"] == g]
+            if not pairs:
+                continue
+            n, A, B = len(pairs), [x for x, _ in pairs], [x for _, x in pairs]
+            b_ = sum(x["success"] and not y["success"] for x, y in pairs)
+            c_ = sum(y["success"] and not x["success"] for x, y in pairs)
+            got = lambda rs: f"{sum(r.get('first_look') is not None for r in rs)}/{n}" if all("looks_xy" in r for r in rs) else "-"
+            lines.append(f"| {ca} vs {cb_} | {g} | {n} | {sum(r['success'] for r in A)}/{n} | {sum(r['success'] for r in B)}/{n} | "
+                         f"{b_} / {c_} | {mcnemar(b_, c_):.3f} | {got(A)} | {got(B)} | "
+                         f"{med([r['dist_m'] for r in A if r['dist_m'] is not None])} | "
+                         f"{med([r['dist_m'] for r in B if r['dist_m'] is not None])} |")
     un = [(by[(l, t, "named")], by[(l, t, "hyp")]) for (l, t, c) in by if c == "named" and (l, t, "hyp") in by
           and by[(l, t, c)]["group"] == "unchanged" and by[(l, t, c)]["dist_m"] and by[(l, t, "hyp")]["dist_m"]]
     if un:
         ratio = sum(b["dist_m"] for _, b in un) / max(sum(a["dist_m"] for a, _ in un), 1e-6)
         lines += ["", f"Unchanged targets: path with hypotheses / path named only = {ratio:.2f} (H3 allows at most 1.3)."]
-    lines += ["", "| layout | target | cond | success | places | path m | time s | planned places |",
-              "|---:|---|---|---|---:|---:|---:|---|"]
-    lines += [f"| {r['layout']} | {r['class']} | {r['cond']} | {r['success']} | {r['places']} | "
+    lines += ["", "| layout | target | cond | success | first look at it | places | path m | time s | planned places |",
+              "|---:|---|---|---|---:|---:|---:|---:|---|"]
+    lines += [f"| {r['layout']} | {r['class']} | {r['cond']} | {r['success']} | {r.get('first_look') or '-'} | {r['places']} | "
               f"{r['dist_m'] if r['dist_m'] is None else round(r['dist_m'], 1)} | {r['time_s']} | {', '.join(r['planned'])} |"
               for r in rows]
     (args.out / "report.md").write_text("\n".join(lines) + "\n")
@@ -377,6 +418,7 @@ def main() -> int:
     ap.add_argument("--seen_floor", type=Path, help="memory_seen_floor.py output: where targets may go")
     ap.add_argument("--places", type=int, default=5, help="places a search may try")
     ap.add_argument("--success_m", type=float, default=0.6)
+    ap.add_argument("--reach_m", type=float, default=1.5, help="a look-around this close to the target reached it")
     ap.add_argument("--search_timeout", type=float, default=1800.0, help="seconds one search may take")
     ap.add_argument("--gpu", default="1")
     ap.add_argument("--report", action="store_true")

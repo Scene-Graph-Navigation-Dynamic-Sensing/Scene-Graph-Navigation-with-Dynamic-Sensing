@@ -211,6 +211,8 @@ def plan(
     compact_relevant: int | None = None,
     hypothesis_kinds: tuple[str, ...] = ("appeared",),
     hypotheses_first: bool = True,
+    belief: bool = False,
+    robot_xy: tuple[float, float] | None = None,
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section -- its YOLOE text model ranks the objects by how much they look
@@ -231,6 +233,9 @@ def plan(
     named, or known to be missing), go to the likeliest hypothesis left before
     any guessed furniture. The LLM put them 3rd to 5th, and two of four searches
     that listed one ran out of time or places first (H3 layouts 0-1, 2026-12-17).
+    belief: the detection-only baseline B3 (task_planning/belief_search.py): when
+    the memory holds no place for the target, the next place comes from
+    CMAR-search's score over likelihood and distance from robot_xy (map frame).
     compact_relevant: send the compact prompt (hypothesis_memory.compact_prompt)
     with only this many objects, the best by YOLOE similarity to the command
     (all objects when the graph has no YOLOE embeddings), instead of the
@@ -332,8 +337,18 @@ def plan(
             thought += f" [nothing is called that; {first} may be it under another name]"
             logger.info(f"no object has the requested name; taking {', '.join(target_ids)} for it")
 
+    known = any(k in scene_graph.object_nodes for k in target_ids)
+    if belief and not known:
+        from task_planning import belief_search
+        structural = {"wall", "floor", "ceiling", "window", "curtain", "blind", "blinds", "door"}
+        places = {k: {"class": classes[k], "centroid": node_centroids[k]} for k in valid_ids - set(hyp_nodes)
+                  if classes[k].lower() not in structural}
+        if places:
+            wanted = re.sub(r"^(the|a|an|my|some|any)\s+", "", _VERB_RE.sub("", command.splitlines()[0]).strip().lower())
+            receptacle_id, scores = belief_search.next_place(wanted, places, gemini_client, robot_xy)
+            thought += f" [belief search: {receptacle_id} scores {scores[receptacle_id]:.2f} of {len(scores)} places]"
     left = {k: n for k, n in hyp_nodes.items() if k in valid_ids}
-    if hypotheses_first and left and receptacle_id not in left and not any(k in scene_graph.object_nodes for k in target_ids):
+    if hypotheses_first and left and receptacle_id not in left and not known:
         first = max(sorted(left), key=lambda k: left[k]["P"])
         logger.info(f"the memory has no place for the target: {first} (P {left[first]['P']}) before {receptacle_id}")
         thought += f" [no known place for it; {first} appeared since the last visit, so look there first]"

@@ -591,7 +591,15 @@ EOF
 else
     echo "== 1/4 task planning: \"$CMD\""
     set +e
-    python scripts/run_task_planning.py --scene_graph "$SG" --command "$CMD" \
+    ROBOT_XY=()     # the belief-search baseline (TASK_BELIEF=1) weighs places by their distance from here
+    if [[ ${TASK_BELIEF:-0} == 1 ]]; then
+        read -r BX BY _ <<< "$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
+          timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)"
+        read -r MX MY _ <<< "$(python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
+            --manifest "$MANIFEST" --out "$ALIGN" --sim_to_map "$BX" "$BY")"
+        [[ -z ${MY:-} ]] || ROBOT_XY=(--robot_xy "$MX" "$MY")
+    fi
+    python scripts/run_task_planning.py --scene_graph "$SG" --command "$CMD" ${ROBOT_XY[@]+"${ROBOT_XY[@]}"} \
         ${SEARCHED[@]:+--searched "${SEARCHED[@]}"} | tail -3
     RC=${PIPESTATUS[0]}
     set -e

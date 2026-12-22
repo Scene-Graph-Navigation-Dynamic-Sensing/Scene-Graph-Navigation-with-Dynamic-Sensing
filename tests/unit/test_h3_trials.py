@@ -1,5 +1,5 @@
 """The success rule of the H3 search trials (evaluation/dynamic/h3_isaac_trials.py), on layout 1's true positions."""
-from evaluation.dynamic.h3_isaac_trials import judge
+from evaluation.dynamic.h3_isaac_trials import first_look, judge, look_places, thin
 
 TRUTH = {"plant_stand_55": [3.874, 0.995], "vase_45": [4.61, 0.43], "chair_73": [5.699, 1.492], "chair_74": [5.696, 0.506]}
 
@@ -23,5 +23,22 @@ def test_a_small_object_beside_the_target_does_not_overrule_it():
     assert judge([5.442, 0.877, 0.532], truth, ("chair_73", "chair_74"), 0.6)       # chair 0.45 m, book 0.44 m away
 
 
+def test_only_search_frames_are_thinned():
+    names = [f"{i:06d}.jpg" for i in range(10)] + ["frames.csv"]
+    assert thin("/x/search_a_1/frames", names) == {f"{i:06d}.jpg" for i in range(10) if i % 5}
+    assert thin("/x/explore_a_00/frames", names) == set() and thin("/x/search_a_1", ["verify.json"]) == set()
+
+
 def test_nothing_found():
     assert not judge(None, TRUTH, ("vase_45",), 0.6) and not judge([], TRUTH, ("vase_45",), 0.6)
+
+
+def test_reaching_the_target_is_counted_apart_from_reporting_it(tmp_path):
+    for name, xy in (("search_a_1", (0.0, 0.0)), ("search_a_2", (4.0, 1.4)), ("explore_a_00", (4.6, 0.4))):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "frames.csv").write_text(f"frame,stamp,x,y,yaw\n0,1.0,{xy[0]},{xy[1]},0\n")
+    looks = look_places(tmp_path, {"search_a_2", "search_a_1", "explore_a_00"})
+    assert looks == [[0.0, 0.0], [4.0, 1.4]]
+    assert first_look(looks, TRUTH, ("vase_45",), 1.5) == 2
+    assert first_look(looks, TRUTH, ("chair_74",), 1.5) is None
+    assert first_look(look_places(tmp_path, {"search_gone"}), TRUTH, ("vase_45",), 1.5) is None

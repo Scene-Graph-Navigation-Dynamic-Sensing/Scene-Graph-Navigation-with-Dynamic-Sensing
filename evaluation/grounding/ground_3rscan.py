@@ -56,7 +56,9 @@ STRUCTURAL = {"wall", "floor", "ceiling"}
 ROOT = "floor"
 
 
-def scan_queries(meta: dict, max_per_scan: int) -> list[dict]:
+def scan_queries(meta: dict, max_per_scan: int, skip: int = 0, alternates: bool = False) -> list[dict]:
+    """One query per object, from its first relation that fits only it; alternates: from its other such relations
+    instead (each wording once), never the first."""
     labels = meta["objects"]
     by_label = defaultdict(list)
     for oid, lab in labels.items():
@@ -71,17 +73,24 @@ def scan_queries(meta: dict, max_per_scan: int) -> list[dict]:
         if len(ids) < 2:
             continue
         for t in sorted(ids):
+            used = []
             for s, o, p in meta["gt"]:
                 if s != t or p not in PHRASE or o not in labels or labels[o] == lab:
                     continue
                 key = (PHRASE[p], labels[o])
                 if any(key in has[x] for x in ids if x != t):
                     continue          # another object of the class fits the same words
+                if key in used:
+                    continue
+                used.append(key)
+                if alternates and len(used) == 1:
+                    continue
                 queries.append({"scan": meta["scan"], "target": t, "label": lab, "phrase": key[0],
                                 "anchor": o, "anchor_label": labels[o], "n_same": len(ids),
                                 "query": f"the {lab} {key[0]} the {labels[o]}"})
-                break
-    return queries[:max_per_scan]
+                if not alternates:
+                    break
+    return queries[skip:skip + max_per_scan]
 
 
 def scan_room(meta: dict, with_relations: bool) -> tuple[dict, set]:
@@ -112,6 +121,11 @@ def main():
                     help="ollama: a local model (task_planning/ollama_client.py), no quota")
     ap.add_argument("--model", default=None, help="default: gemini-2.5-flash / qwen2.5:7b-instruct")
     ap.add_argument("--max_per_scan", type=int, default=6)
+    ap.add_argument("--skip_per_scan", type=int, default=0,
+                    help="held-out queries: leave out each scan's first N. The compact format was written after seeing "
+                         "answers on the first 6 of each scan, so --skip_per_scan 6 gives queries it never saw")
+    ap.add_argument("--alternates", action="store_true",
+                    help="new queries on the same scans: each object's other relations, not the one of the first set")
     ap.add_argument("--limit", type=int, default=0, help="at most this many queries (0: all)")
     ap.add_argument("--sleep", type=float, default=7.0, help="seconds between API calls (free tier: ~10 a minute)")
     ap.add_argument("--retries", type=int, default=6, help="retries of a rate-limited or unavailable call")
@@ -127,7 +141,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     metas = {m.parent.name: json.loads(m.read_text()) for m in sorted(args.root.glob("*/meta.json"))}
-    queries = [q for meta in metas.values() for q in scan_queries(meta, args.max_per_scan)]
+    queries = [q for meta in metas.values() for q in scan_queries(meta, args.max_per_scan, args.skip_per_scan, args.alternates)]
     if args.limit:
         queries = queries[:args.limit]
     for q in queries:

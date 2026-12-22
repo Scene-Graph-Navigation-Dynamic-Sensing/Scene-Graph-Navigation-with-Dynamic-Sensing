@@ -56,6 +56,7 @@ import evidence as E  # noqa: E402
 import theory as T  # noqa: E402
 from dynamism import Dynamism  # noqa: E402
 import targeted  # noqa: E402
+import frame_align  # noqa: E402
 import hypotheses as H  # noqa: E402
 from relocalize import BACKGROUND, NO_OWNER, relocalize  # noqa: E402
 
@@ -164,6 +165,7 @@ DEFAULT_CFG = {
 }
 
 
+DEFAULT_CFG.update(frame_align.DEFAULTS)
 DEFAULT_CFG.update(H.DEFAULTS)     # recognition-free change hypotheses (hypotheses.py), off by default
 
 
@@ -370,6 +372,9 @@ def main():
             o["pose"] = T_icp @ o["pose"]
         icp["correction_deg"] = round(np.degrees(np.arccos(np.clip((np.trace(T_icp[:3, :3]) - 1) / 2, -1, 1))), 2)
         icp["correction_m"] = round(float(np.linalg.norm(T_icp[:3, 3])), 3)
+    if ccfg["frame_icp"]:
+        icp["per_frame"] = frame_align.align_frames(observations, mem_pts[anchor_rows], ccfg)
+        logger.info(f"[2 refine] each frame on its own: {icp['per_frame']}")
     ev_keys = keys[::ccfg["evidence_frame_stride"]]
     fit = PR.frame_fit({k: observations[k] for k in ev_keys}, mem_tree, ccfg["frame_fit_distance_m"])
     good = [k for k in ev_keys if fit[k] >= ccfg["min_frame_fit"]]

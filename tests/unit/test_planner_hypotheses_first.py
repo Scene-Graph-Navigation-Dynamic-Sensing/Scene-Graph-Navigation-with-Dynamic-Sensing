@@ -60,6 +60,19 @@ def test_the_model_may_answer_a_region_itself(sg):
     assert (p.receptacle_id, p.target_ids) == ("appeared_0", [])
 
 
+def test_belief_baseline_ranks_places_and_keeps_known_targets(sg):
+    class Belief(Client):
+        def generate(self, system_prompt, user_prompt, tools=None, temperature=None):
+            if "how likely the object is" in system_prompt:
+                assert "appeared" not in user_prompt and "floor_0" not in user_prompt
+                return "bed_0: 1\nchair_0: 9\nchair_1: 2\nhandbag_0: 0"
+            return super().generate(system_prompt, user_prompt, tools, temperature)
+
+    assert planner.plan(sg, "find the jar", Belief("bed_0"), belief=True, robot_xy=(0.0, 0.0)).receptacle_id == "chair_0"
+    assert planner.plan(sg, "find the jar", Belief("bed_0"), belief=True, searched=("chair_0",)).receptacle_id == "chair_1"
+    assert planner.plan(sg, "find the handbag", Belief("handbag_0", "handbag_0"), belief=True).receptacle_id == "handbag_0"
+
+
 def test_off_and_without_hypotheses(sg):
     assert planner.plan(sg, "find the jar", Client("bed_0"), hypotheses=True, hypotheses_first=False).receptacle_id == "bed_0"
     assert planner.plan(sg, "find the jar", Client("bed_0")).receptacle_id == "bed_0"

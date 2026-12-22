@@ -58,6 +58,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--searched", nargs="*", default=[],
                    help="Node ids already visited without finding the target; grounding picks another place "
                         "(task_planning/object_search.py)")
+    p.add_argument("--robot_xy", nargs=2, type=float, default=None,
+                   help="where the robot stands (map frame), for the belief-search baseline (env TASK_BELIEF=1)")
     p.add_argument("--hypotheses", action="store_true",
                    help="also offer <scene>_hypotheses.json's appeared hypotheses as places (env TASK_HYPOTHESES=1)")
     return p
@@ -108,7 +110,9 @@ def main() -> None:
             try:
                 return plan(Path(args.scene_graph), command, c, semantic_decoding_cfg=cfg.get("semantic_decoding"),
                             with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps,
-                            hypotheses_first=os.environ.get("TASK_HYP_FIRST", "1") != "0")
+                            hypotheses_first=os.environ.get("TASK_HYP_FIRST", "1") != "0",
+                            belief=os.environ.get("TASK_BELIEF", "0") == "1",
+                            robot_xy=tuple(args.robot_xy) if args.robot_xy else None)
             except ValueError as e:
                 if attempt or "Every node" in str(e):
                     raise

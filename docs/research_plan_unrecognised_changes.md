@@ -434,3 +434,22 @@ the memory, appeared regions come before guessed furniture (`TASK_HYP_FIRST=0` f
 
 **The planner prompt changed with the merge of `perf/realtime-update`** (scores in the prompt instead of a tool, a MATCHES
 line), so the H4 grounding numbers above belong to the old prompt and have to be measured again.
+
+### A second detector for checking the target (2026-12-22): Grounding DINO does not help
+
+`evaluation/dynamic/eval_verifier.py` on the new visit of h3L1 (every 3rd frame, 69 frames, one layout). Frames with the
+target in view where it was found within 0.35 m, and frames with a detection more than 0.7 m from it:
+
+| Target | YOLOE >= 0.5 | false | Grounding DINO >= 0.4 | false |
+|---|---:|---:|---:|---:|
+| basket | 0/7 | 0/69 | 3/7 | 4/69 |
+| ceramic jar | 0/1 | 2/69 | 1/1 | 52/69 |
+| bird figurine | 1/6 | 3/69 | 3/6 | 29/69 |
+| vase | 8/13 | 22/69 | 6/13 | 18/69 |
+| chair | 11/12 | 10/69 | 10/12 | 24/69 |
+| stool | 10/16 | 12/69 | 11/16 | 10/69 |
+
+Knowing the place does not rescue it: its best score at the basket is 0.48 and at a book 0.47, and five other objects
+outscore the jar for "ceramic jar". Not added to the search. YOLOE itself hardly confirms the three unrecognised
+targets, so H3 searches for them can reach the right place and still not report the target: count "reached the
+target's place" next to "reported it".
