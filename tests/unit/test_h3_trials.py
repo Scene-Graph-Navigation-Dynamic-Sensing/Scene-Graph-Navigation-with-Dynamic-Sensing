@@ -62,3 +62,14 @@ def test_a_refused_spot_is_swapped_for_the_nearest_free_one(monkeypatch, tmp_pat
     assert "stool_39" in calls[0]
     monkeypatch.setattr(H, "mover", lambda a, l: mover(a, l).replace("3.0,2.0", "5.0,2.0"))
     assert H.place(["stool_39"], random.Random(0), {"stool_39": (6, 0)}, [{"x": 4.0, "y": 2.0}], tmp_path / "l") == {}
+
+
+def test_the_sim_is_ready_only_after_this_restart():
+    from evaluation.dynamic.h3_isaac_trials import sim_ready
+    since = "2026-12-23T14:06:51"
+    old = "2026-12-23T13:50:24.79Z [ObjectMover] 46 movable objects, 9 static\r\n"
+    assert not sim_ready(old, since) and not sim_ready("", since)
+    assert sim_ready(old + "2026-12-23T14:08:24.79Z \rStep time: 1ms[ObjectMover] 46 movable objects, 9 static\r\n", since)
+    assert sim_ready("2026-12-23T14:08:24.79Z [ObjectMover]   book_92      /World/Replica/book_92\r\n", since)
+    assert not sim_ready("2026-12-23T14:08:24.79Z [ObjectMover] no movable objects under /World yet (try 3)\n", since)
+    assert not sim_ready("2026-12-23T14:09:24.79Z [ObjectMover] request ed9e: moved 2, failed 0\n", since)

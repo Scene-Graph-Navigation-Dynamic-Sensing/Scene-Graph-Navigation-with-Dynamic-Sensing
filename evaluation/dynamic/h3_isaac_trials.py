@@ -146,6 +146,12 @@ def positions(log: Path) -> dict:
     return {o["id"]: (o["x"], o["y"]) for o in d["objects"]}
 
 
+def sim_ready(logs: str, since: str) -> bool:
+    """The object mover reported its objects after `since` (UTC, to the second). `docker logs --since` itself returned
+    nothing on 2026-12-23 while the log was fine, so the stamps of `docker logs -t` are compared here."""
+    return any(line[:19] >= since for line in logs.split("\n") if re.search(r"\[ObjectMover\] (\d+ movable|  \S)", line))
+
+
 def restart_sim(log: Path) -> bool:
     """docker restart: the sim starts again in the same container (Nav2, installed by hand, stays), every object at
     home and the Go2 standing at its spawn point. The Go2 can wedge itself against furniture for good (room_0's
@@ -154,8 +160,8 @@ def restart_sim(log: Path) -> bool:
     sh(f"docker restart -t 20 {CONTAINER}", log, 180)
     for _ in range(72):
         time.sleep(5)
-        if subprocess.run(["bash", "-lc", f"docker logs --since {since} {CONTAINER} 2>&1 | grep -a -q 'ObjectMover\\] [0-9]'"]
-                          ).returncode == 0:
+        out = subprocess.run(["docker", "logs", "-t", "--tail", "20000", CONTAINER], capture_output=True).stdout
+        if sim_ready(out.decode(errors="replace"), since):
             time.sleep(15)
             return True
     return False
