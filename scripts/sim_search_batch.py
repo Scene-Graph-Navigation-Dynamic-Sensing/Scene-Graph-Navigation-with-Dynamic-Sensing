@@ -70,9 +70,11 @@ def sh(cmd, timeout=None, **kw):
 # ---------------------------------------------------------------------------------------------- checks
 def preflight():
     """None if the server is ready for a run, else the reason it is not."""
+    # SIM_BATCH_MIN_ROOT_GB lowers the bar when the shared SSD is short: a room_0 run writes ~0.2 GB to root
+    min_gb = float(os.environ.get("SIM_BATCH_MIN_ROOT_GB", "10"))
     free_gb = shutil.disk_usage("/").free / 2**30
-    if free_gb < 10:
-        return f"root disk {free_gb:.1f} GB free (< 10)"
+    if free_gb < min_gb:
+        return f"root disk {free_gb:.1f} GB free (< {min_gb:g})"
     if not (HDD / "worktrees").is_dir():
         return "HDD not mounted"
     if sh("docker ps --format '{{.Names}}'").stdout.split().count(CONTAINER) != 1:
