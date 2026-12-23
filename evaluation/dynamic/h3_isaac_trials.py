@@ -53,6 +53,7 @@ DISTRACTORS = ["stool_41", "vase_45", "book_12", "book_90"]          # moved too
 CONDS = {"named": {"TASK_HYPOTHESES": "0"}, "hyp": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "1"},
          "b3": {"TASK_HYPOTHESES": "0", "TASK_BELIEF": "1"}, "hyp_llm": {"TASK_HYPOTHESES": "1", "TASK_HYP_FIRST": "0"}}
 LOST = (5, 6)                                 # sim_go_to.sh: the Go2 fell over / the camera renders grey
+CRASHED = (1, 2, 126, 127)                    # a script error (15 such runs were recorded as failures on 2026-12-23)
 START = (0.76, 0.04, 0.0)                     # the Go2's spawn in room_0
 COVIS = "sigma_k1=0.01 sigma_k2=0.002 hyp_vanish_min_frames=4"
 
@@ -236,6 +237,8 @@ def explore(L: Path, moved: dict, rounds: int, min_frames: int, log: Path) -> Pa
         reset_world(moved, log)
         mark = time.time()
         rc = sh(f"{PY} scripts/sim_explore.py --nav2 --max_rounds {rounds} --keep_depth --out_dir {L}/explore", log, 3600)
+        if "Traceback (most recent call last)" in log.read_text(errors="replace").rpartition("$ " + PY + " scripts/sim_explore.py")[2]:
+            sys.exit(f"[{L.name}] the exploration crashed (exit {rc}): {log}")
         recs = sorted(p for p in SHARED.glob("explore_*_[0-9][0-9]") if p.stat().st_mtime > mark and (p / "frames.csv").exists())
         if recs:
             sh(f"{PY} -c 'import sys; from pathlib import Path; from scripts.explore_to_dataset import build_dataset; "
@@ -326,6 +329,9 @@ def rejudge(rows: list, args) -> list:
 
 
 def run_layouts(args) -> None:
+    for need in ("ros2/scene_graph_nav/config/nav2_go2.yaml", "scripts/sim_explore.py", "scripts/sim_go_to.sh"):
+        if not (REPO / need).exists():                   # a partial copy of the repository on the server
+            sys.exit(f"{REPO / need} is missing")
     check_disk(args.out.parent if not args.out.exists() else args.out)
     out = args.out; out.mkdir(parents=True, exist_ok=True)
     res_path = out / "results.jsonl"
@@ -369,6 +375,8 @@ def run_layouts(args) -> None:
             else:
                 print(f"[{name}] {cls} {cond}: lost to the sim three times (exit {r['rc']}), not recorded", flush=True)
                 continue
+            if r["rc"] in CRASHED:                       # a broken set-up, not a search that failed
+                sys.exit(f"[{name}] {cls} {cond}: the search crashed (exit {r['rc']}), nothing recorded: {r['log']}")
             tx, ty = lay["truth"][oid]
             ok = judge(r["found_xyz"], lay["truth"], accept, args.success_m)
             row = {"layout": k, "target": oid, "class": cls, "group": group, "cond": cond,
@@ -438,7 +446,7 @@ def main() -> int:
     ap.add_argument("--rejudge", action="store_true", help="with --report: score the stored finds again")
     ap.add_argument("--conds", nargs="+", default=["named", "hyp"], choices=sorted(CONDS))
     ap.add_argument("--tag", default="h3b", help="names the layouts' graphs; h3 is the 2026-12-17 run's")
-    ap.add_argument("--min_frames", type=int, default=60, help="frames a new visit must keep (layout 1 kept ~200)")
+    ap.add_argument("--min_frames", type=int, default=120, help="frames a new visit must keep (layout 1 kept ~200)")
     ap.add_argument("--max_searches", type=int, default=0, help="smoke test: at most this many searches per layout")
     args = ap.parse_args()
     report(args) if args.report else run_layouts(args)
