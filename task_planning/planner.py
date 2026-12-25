@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -23,6 +24,11 @@ from task_planning.scene_memory import build_room_json
 
 logger = logging.getLogger(__name__)
 VOCAB_FILE = Path(__file__).resolve().parents[1] / "configs" / "vocab" / "indoor_objects.txt"
+# other_names()'s answers, by question: Gemini at temperature 0 gave room_0's basket request "handbag" first on
+# 2026-12-19 and "bowl" first on 2026-12-25 for the same memory and words (tests U3_basket, M4_basket, R3_basket),
+# so a comparison of two pipelines turned on that one answer. The same question now gets the answer it got first.
+# SGN_OTHER_NAMES_CACHE: another file; "off" asks every time.
+OTHER_NAMES_CACHE = Path(__file__).resolve().parents[1] / "outputs" / "task_plans" / "other_names_cache.json"
 
 # Gemini's exact echo format varies in practice (seen both, not hypothetical):
 #   default_api.tool_navigate_to_receptacle("forklift_0")   -- namespaced, positional
@@ -102,6 +108,27 @@ def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) ->
     return ids if plain or len(ids) < 2 else [answer]
 
 
+def _remembered_answer(question: str, ask) -> str:
+    """The answer OTHER_NAMES_CACHE holds for question, else ask() (stored when it names something)."""
+    setting = os.environ.get("SGN_OTHER_NAMES_CACHE", "")
+    if setting.lower() == "off":
+        return ask()
+    path = Path(setting) if setting else OTHER_NAMES_CACHE
+    known = json.loads(path.read_text()) if path.exists() else {}
+    if question in known:
+        logger.info(f"other names: the answer stored in {path}")
+        return known[question]
+    answer = ask()
+    if re.search(r"NAMES:\s*\S", answer):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        known = json.loads(path.read_text()) if path.exists() else {}
+        known[question] = answer
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(known, indent=1, sort_keys=True))
+        tmp.replace(path)
+    return answer
+
+
 def other_names(command: str, classes: dict, gemini_client: GeminiClient) -> list[str]:
     """The nodes whose class may be the detector's wrong word for the requested object, likeliest word first
     ([] when none). Its own question, about names only: with the room's layout in front of it the model sent the
@@ -109,7 +136,8 @@ def other_names(command: str, classes: dict, gemini_client: GeminiClient) -> lis
     search then refused the basket as a handbag from 1 m away (tests U3_basket, M4_basket, 2026-12-10)."""
     words = sorted({c.lower() for c in classes.values()})
     query = _VERB_RE.sub("", command.splitlines()[0]).strip() or command
-    answer = gemini_client.generate(NAMES_PROMPT, f"Asked for: {query}\nWords in this room: {', '.join(words)}", temperature=0.0)
+    question = f"Asked for: {query}\nWords in this room: {', '.join(words)}"
+    answer = _remembered_answer(question, lambda: gemini_client.generate(NAMES_PROMPT, question, temperature=0.0))
     m = re.search(r"NAMES:\s*(.*)", answer)
     names = [w.strip(" .\"'`[]").lower() for w in m.group(1).split(",")] if m else []
     return [k for w in names if w in words for k in sorted(classes) if classes[k].lower() == w]
