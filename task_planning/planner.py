@@ -5,12 +5,15 @@ scene_graph/storage/serializer.py.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -24,9 +27,7 @@ from task_planning.scene_memory import build_room_json
 
 logger = logging.getLogger(__name__)
 VOCAB_FILE = Path(__file__).resolve().parents[1] / "configs" / "vocab" / "indoor_objects.txt"
-# other_names()'s answers, by question: Gemini at temperature 0 gave room_0's basket request "handbag" first on
-# 2026-12-19 and "bowl" first on 2026-12-25 for the same memory and words (tests U3_basket, M4_basket, R3_basket),
-# so a comparison of two pipelines turned on that one answer. The same question now gets the answer it got first.
+# Keep usable alias answers by prompt, question and model to make repeated comparisons easier.
 # SGN_OTHER_NAMES_CACHE: another file; "off" asks every time.
 OTHER_NAMES_CACHE = Path(__file__).resolve().parents[1] / "outputs" / "task_plans" / "other_names_cache.json"
 
@@ -108,25 +109,45 @@ def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) ->
     return ids if plain or len(ids) < 2 else [answer]
 
 
-def _remembered_answer(question: str, ask) -> str:
-    """The answer OTHER_NAMES_CACHE holds for question, else ask() (stored when it names something)."""
-    setting = os.environ.get("SGN_OTHER_NAMES_CACHE", "")
-    if setting.lower() == "off":
-        return ask()
-    path = Path(setting) if setting else OTHER_NAMES_CACHE
-    known = json.loads(path.read_text()) if path.exists() else {}
-    if question in known:
-        logger.info(f"other names: the answer stored in {path}")
-        return known[question]
-    answer = ask()
-    if re.search(r"NAMES:\s*\S", answer):
+def _usable_names(answer: object, words: list[str]) -> list[str]:
+    match = re.search(r"NAMES:\s*(.*)", answer) if isinstance(answer, str) else None
+    names = [word.strip(" .\"'`[]").lower() for word in match.group(1).split(",")] if match else []
+    return [word for word in names if word != "none" and word in words]
+
+
+def _read_other_names_cache(path: Path) -> dict:
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot read other-names cache %s: %s", path, exc)
+        return {}
+    if not isinstance(cache, dict):
+        logger.warning("Ignoring other-names cache %s: expected a JSON object", path)
+        return {}
+    return cache
+
+
+def _remember_other_names(path: Path, key: str, answer: str, words: list[str], names: list[str]) -> list[str]:
+    """Save a usable answer while retaining entries written by concurrent planners."""
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        known = json.loads(path.read_text()) if path.exists() else {}
-        known[question] = answer
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(known, indent=1, sort_keys=True))
-        tmp.replace(path)
-    return answer
+        # Lock a separate file because the cache itself is replaced atomically.
+        with path.with_name(path.name + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            known = _read_other_names_cache(path)
+            existing = _usable_names(known.get(key), words)
+            if existing:
+                return existing
+            known[key] = answer
+            with TemporaryDirectory(dir=path.parent, prefix=".other-names-") as directory:
+                staged = Path(directory) / path.name
+                staged.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
+                staged.replace(path)
+    except OSError as exc:
+        logger.warning("Cannot write other-names cache %s: %s", path, exc)
+    return names
 
 
 def other_names(command: str, classes: dict, gemini_client: GeminiClient) -> list[str]:
@@ -137,10 +158,24 @@ def other_names(command: str, classes: dict, gemini_client: GeminiClient) -> lis
     words = sorted({c.lower() for c in classes.values()})
     query = _VERB_RE.sub("", command.splitlines()[0]).strip() or command
     question = f"Asked for: {query}\nWords in this room: {', '.join(words)}"
-    answer = _remembered_answer(question, lambda: gemini_client.generate(NAMES_PROMPT, question, temperature=0.0))
-    m = re.search(r"NAMES:\s*(.*)", answer)
-    names = [w.strip(" .\"'`[]").lower() for w in m.group(1).split(",")] if m else []
-    return [k for w in names if w in words for k in sorted(classes) if classes[k].lower() == w]
+    setting = os.environ.get("SGN_OTHER_NAMES_CACHE", "")
+    if setting.lower() == "off":
+        names = _usable_names(gemini_client.generate(NAMES_PROMPT, question, temperature=0.0), words)
+    else:
+        path = Path(setting) if setting else OTHER_NAMES_CACHE
+        provider = type(gemini_client)
+        request = (provider.__module__, provider.__qualname__, getattr(gemini_client, "model", None),
+                   NAMES_PROMPT, question)
+        key = hashlib.sha256(json.dumps(request).encode("utf-8")).hexdigest()
+        names = _usable_names(_read_other_names_cache(path).get(key), words)
+        if names:
+            logger.info("other names: the answer stored in %s", path)
+        else:
+            answer = gemini_client.generate(NAMES_PROMPT, question, temperature=0.0)
+            names = _usable_names(answer, words)
+            if names:
+                names = _remember_other_names(path, key, answer, words, names)
+    return [k for w in names for k in sorted(classes) if classes[k].lower() == w]
 
 
 def looks_like(command: str, ids: list[str], node_embeddings: dict, embedder, vocab: list[str], top: int = 20) -> list[str]:
