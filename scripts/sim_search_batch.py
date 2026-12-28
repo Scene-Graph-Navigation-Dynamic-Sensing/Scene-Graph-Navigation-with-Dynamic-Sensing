@@ -5,7 +5,7 @@
 
 Runs on the lab server from the repo root, in the scene_graph conda env, with the sim container
 isaac-go2-ros2 up. Each run (or each chain of runs) does these steps:
-  1. Check that the root disk has >= 10 GB free, the HDD is mounted, GPUs 1-2 are free and no other
+  1. Check that the root disk has >= 10 GB free, the HDD is mounted, the selected GPUs are free and no other
      search is running.
   2. Restart the sim until the camera renders colour (explore_tests/restart_until_colour.sh).
   3. Move the run's objects with ./sim_objects.sh move. The move log is the ground truth.
@@ -48,7 +48,9 @@ MEMORY_LOG = MOVE_LOGS / "20261207_134159_16efb73f.json"   # its 'before' = the 
 EXTERNAL = "/home/ravindu/SceneGraphNav/external/Scene-Graph-Generation"
 
 ENV = {
-    "CUDA_VISIBLE_DEVICES": "1", "SEARCH_SERVER_GPU": "2", "SEARCH_DETECT_GPU": "2", "HF_HUB_OFFLINE": "1",
+    "CUDA_VISIBLE_DEVICES": os.getenv("SIM_BATCH_SEARCH_GPU", "1"),
+    "SEARCH_SERVER_GPU": os.getenv("SIM_BATCH_COVIS_GPU", "2"),
+    "SEARCH_DETECT_GPU": os.getenv("SIM_BATCH_COVIS_GPU", "2"), "HF_HUB_OFFLINE": "1",
     "NAV2_GRID": str(TESTS / "pipe1/grid.npz"),
     "SGN_NO_CLIP": "1",                                    # YOLOE embeddings only: loading CLIP is an error
     "SEARCH_RAW_ROOT": str(HDD / "datasets/raw"),
@@ -85,7 +87,7 @@ def preflight():
 
 
 def gpus_busy():
-    """GPU 1/2 memory (MiB) held by other jobs. Ollama (the planner's fallback) and the sim do not count."""
+    """Selected GPU memory (MiB) held by other jobs. Ollama (the planner's fallback) and the sim do not count."""
     idx = dict(l.split(", ")[::-1] for l in
                sh("nvidia-smi --query-gpu=index,uuid --format=csv,noheader").stdout.strip().splitlines())
     used = {}
@@ -96,7 +98,10 @@ def gpus_busy():
             continue
         g = int(idx.get(uuid, -1))
         used[g] = used.get(g, 0) + int(mib)
-    return {g: m for g, m in used.items() if g in (1, 2) and m > 1500}
+    selected = {int(ENV[key]) for key in ("CUDA_VISIBLE_DEVICES", "SEARCH_SERVER_GPU", "SEARCH_DETECT_GPU")}
+    if os.getenv("SEARCH_EMBED_GPU"):
+        selected.add(int(os.environ["SEARCH_EMBED_GPU"]))
+    return {g: m for g, m in used.items() if g in selected and m > 1500}
 
 
 def kill_leftovers(since_ts):

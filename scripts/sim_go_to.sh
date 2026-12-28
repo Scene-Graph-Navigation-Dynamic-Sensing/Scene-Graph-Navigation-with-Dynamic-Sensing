@@ -507,7 +507,7 @@ from scene_graph.storage.serializer import load_scene_graph
 cen = load_scene_graph(sys.argv[1]).get("node_centroids", {})
 unseen = [[float(v) for v in s.split(",")] for s in sys.argv[2].split(";") if s]
 lim = float(os.environ.get("SEARCH_UNSEEN_M", "0.5"))
-print(" ".join(k for k in sys.argv[3:] if cen.get(k) is not None
+print("\n".join(k for k in sys.argv[3:] if cen.get(k) is not None
                and any(math.hypot(cen[k][0] - u[0], cen[k][1] - u[1]) <= lim for u in unseen)))
 EOF
 }
@@ -741,16 +741,27 @@ if [[ $RC -eq 0 ]]; then
     exit 0
 fi
 [[ $RC -eq 3 ]] || { echo "verify_target.py failed (exit $RC)"; exit $RC; }
-SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('seen_nodes', [])))" "$SEEN_JSON")
-if [[ ${#UNSEEN[@]} -gt 0 && -n $SEEN ]]; then
-    KEEP=$(beside_unseen $SEEN || true)
-    if [[ -n $KEEP ]]; then
-        echo "   not marking $KEEP searched: beside a possible \"$TARGET\" that was not in view"
-        SEEN=$(for n in $SEEN; do [[ " $KEEP " == *" $n "* ]] || printf '%s ' "$n"; done)
-    fi
+# Node ids can contain spaces. Keep exact ids through filtering and deduplication.
+SEEN_LINES=$(python -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1])).get("seen_nodes", [])))' "$SEEN_JSON")
+SEEN=()
+if [[ -n $SEEN_LINES ]]; then mapfile -t SEEN <<< "$SEEN_LINES"; fi
+KEEP=()
+if (( ${#UNSEEN[@]} && ${#SEEN[@]} )); then
+    mapfile -t KEEP < <(beside_unseen "${SEEN[@]}")
 fi
-echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
-for n in "$NODE" $SEEN; do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
+echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN[*]:-none} ($SHARED/$LOOK/verify.json)"
+for n in "$NODE" "${SEEN[@]}"; do
+    if [[ $n != "$NODE" ]]; then
+        for id in "${KEEP[@]}"; do
+            if [[ $id == "$n" ]]; then
+                echo "   not marking $n searched: beside a possible target that was not in view"
+                continue 2
+            fi
+        done
+    fi
+    for id in "${SEARCHED[@]}"; do [[ $id == "$n" ]] && continue 2; done
+    SEARCHED+=("$n")
+done
 [[ -z $DYNAMIC ]] || memory_update
 done
 

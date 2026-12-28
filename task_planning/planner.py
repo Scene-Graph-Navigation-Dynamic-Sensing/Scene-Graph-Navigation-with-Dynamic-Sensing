@@ -264,6 +264,58 @@ def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids
     return thought, target_id, response
 
 
+def previous_neighbour(command, graph, centres, valid_ids, answer):
+    """Resolve a unique former neighbour when no current instance fits the spatial clue.
+
+    Use the model's object class, including its aliases. Require a stationary,
+    unambiguous landmark and either a recorded edge or nearby shared support.
+    """
+    match = re.search(r"\bnext to (?:the |a |an )?([\w -]+)[.?!]?$", command.strip().lower())
+    history = getattr(graph, "place_history", {})
+    if not match or not history or not getattr(graph, "place_history_enabled", False):
+        return None
+    nodes = graph.object_nodes
+    label = match[1].strip()
+    anchors = [k for k, n in nodes.items() if label in (n.node_class.lower(), n.node_class.lower() + "s")]
+    if len(anchors) != 1 or anchors[0] in history:
+        return None
+    anchor = anchors[0]
+    status = getattr(graph, "object_status", {}) or {}
+    if centres.get(anchor) is None or status.get(anchor) == "stale":
+        return None
+    supports = {e["object"] for e in getattr(graph, "relations", []) or []
+                if e["subject"] == anchor and e["predicate"] == "on" and e.get("status", "current") == "current"}
+    parent = nodes[anchor].parent
+    if parent:
+        supports.add(parent.node_id)
+    supports.discard(graph.root.node_id)
+    neighbours = {e["b"] if e["a"] == anchor else e["a"] for e in getattr(graph, "next_to", []) or []
+                  if anchor in (e["a"], e["b"])}
+    for edge in getattr(graph, "relations", []) or []:
+        if edge["predicate"] == "next to" and edge.get("status", "current") == "current":
+            if anchor in (edge["subject"], edge["object"]):
+                neighbours.update((edge["subject"], edge["object"]))
+
+    # A conservative centroid radius for small objects on a common support.
+    def close(point):
+        return np.linalg.norm(np.subtract(point, centres[anchor])) <= 0.6
+
+    candidates = []
+    for k in valid_ids:
+        if k == anchor or nodes[k].node_class != nodes[answer].node_class:
+            continue
+        if k in neighbours or close(centres[k]):
+            return None
+        if not history.get(k) or status.get(k) == "stale":
+            continue
+        event = history[k][-1]
+        previous = event["previous"]
+        if (any(edge.split(" (")[0] == f"next to {anchor}" for edge in previous.get("also", []))
+                or (previous.get("support") in supports and close(event["from"]))):
+            candidates.append(k)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def plan(
     scene_graph_path: Path,
     command: str,
@@ -347,6 +399,13 @@ def plan(
             receptacle_id = next((k for k in target_ids if k not in missing), receptacle_id)   # else the likely place
             thought += f" [nothing is called that; {first} may be it under another name]"
             logger.info(f"no object has the requested name; taking {', '.join(target_ids)} for it")
+
+    if with_relations and not searched and receptacle_id in target_ids:
+        former = previous_neighbour(command, scene_graph, node_centroids, valid_ids, receptacle_id)
+        if former and former != receptacle_id:
+            logger.info("Previous neighbour resolves %s to %s at its current location", receptacle_id, former)
+            thought += f" [unique previous neighbour: {former}, use current location]"
+            receptacle_id, target_ids = former, [former]
 
     centroid = node_centroids.get(receptacle_id)
     if centroid is None:
