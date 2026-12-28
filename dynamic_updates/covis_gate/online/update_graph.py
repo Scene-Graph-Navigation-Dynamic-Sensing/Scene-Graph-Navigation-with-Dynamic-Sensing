@@ -69,6 +69,7 @@ def build_graph(model, cfg: dict, final: dict, assoc: dict | None, observed: lis
                                             status=final)
     else:
         graph, orphans = copy.deepcopy(model.scene["scene_graph"]), []
+        graph.place_history_enabled = cfg["scene_graph"].get("place_history", False)
     return {"graph": graph, "objects": new_objects, "vd": vd, "removed": removed, "moved": moved, "added": added,
             "orphans": orphans, "deferred": [c for c, l in final.items() if l == "deferred"],
             "seconds": round(time.perf_counter() - t, 2),

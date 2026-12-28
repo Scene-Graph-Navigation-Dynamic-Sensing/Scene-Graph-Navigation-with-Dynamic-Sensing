@@ -1,0 +1,10 @@
+# feat/both-plus step 3: explore_room_0_v2_both with the 3D tracker identity on in change detection, at min_cosine
+# 0.7 (0.5 moved the wrong objects in rt_matrix_t3d_20261220). Same memory as both (copied under this name).
+base: explore_room_0_v2_both.yaml
+outputs:
+  visualizations_dir: /mnt/ravindu/rvk_HDD/Ravindu/explore_tests/pipe_results/explore_room_0_v2_both_id07_vis
+tracking3d:
+  seed: outputs/scene_graphs/explore_room_0_v2_both_id07_t3d.pkl
+  identity:
+    enabled: true
+    min_cosine: 0.7

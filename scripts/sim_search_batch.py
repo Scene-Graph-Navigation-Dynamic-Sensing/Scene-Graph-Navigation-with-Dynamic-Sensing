@@ -400,6 +400,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))      # so `kill` still restores the memory
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("matrix")
+    ap.add_argument("--config", type=Path, help="override pipeline config for both search and the change server")
     ap.add_argument("out")
     ap.add_argument("--only", nargs="*", help="run ids to run (default: all)")
     ap.add_argument("--rescore", action="store_true", help="only rebuild the results from the run logs")
@@ -407,7 +408,8 @@ def main():
 
     M = yaml.safe_load(open(a.matrix))
     SCENE = M["scene"]
-    ENV["SEARCH_CONFIG"] = ENV["SEARCH_SERVER_CONFIG"] = str(TESTS / f"{SCENE}.yaml")   # the config that built the memory
+    config = a.config.resolve(strict=True) if a.config else TESTS / f"{SCENE}.yaml"
+    ENV["SEARCH_CONFIG"] = ENV["SEARCH_SERVER_CONFIG"] = str(config)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     if a.rescore:
         return rescore(M, out)

@@ -1,0 +1,16 @@
+# explore_room_0_v2_ra3d with mode both: geometric side relations + RelateAnything3D ones. Memory made from the
+# ra3d map by explore_tests/make_both_scene_20261224.py (same objects and tree).
+base: explore_room_0_v2_t3d.yaml
+outputs:
+  visualizations_dir: /mnt/ravindu/rvk_HDD/Ravindu/explore_tests/pipe_results/explore_room_0_v2_both_vis
+tracking3d:
+  seed: outputs/scene_graphs/explore_room_0_v2_both_t3d.pkl
+  relations:
+    enabled: true
+    mode: both
+    head: /mnt/ravindu/rvk_HDD/Ravindu/models/ra3d_stage2_with3d/head.pt
+    relsgg: /mnt/ravindu/rvk_HDD/Ravindu/models/relsgg_tf457/model.pth
+    relsgg_root: ~/SceneGraphNav/external/RelateAnything
+    every: 1
+    min_hits: 2
+    wall_match_m: 0.25

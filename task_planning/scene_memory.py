@@ -72,5 +72,13 @@ def room_json_from_edges(root: str, classes: dict, tree: list, side: list = (), 
 
 def build_room_json(scene_graph, with_relations: bool = True) -> dict:
     e = graph_edges(scene_graph)
-    return room_json_from_edges(e["root"], e["classes"], e["tree"], e["side"], e["status"], e["last_parent"],
+    room = room_json_from_edges(e["root"], e["classes"], e["tree"], e["side"], e["status"], e["last_parent"],
                                 with_relations=with_relations)
+    if with_relations and getattr(scene_graph, "place_history_enabled", False):
+        history = getattr(scene_graph, "place_history", {})
+        for container in room.values():
+            for item in container["contains"]:
+                events = history.get(item["id"])
+                if events and events[-1]["previous"]:
+                    item["previous_place"] = events[-1]["previous"]
+    return room

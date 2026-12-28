@@ -956,6 +956,8 @@ def main():
         # tracking3d.relations: RelateAnything3D's edges into graph.relations (relations_3d/scene_edges.py)
         with timer.stage("9b_relations3d"):
             stream.id_tracker.relation_edges(objects, scene_graph)
+    if scene_graph is not None:
+        scene_graph.place_history_enabled = cfg["scene_graph"].get("place_history", False)
     pkl_path, json_path = save_scene_graph(
         REPO_ROOT / cfg["outputs"]["scene_graphs_dir"], scene_name, scene_graph, objects, node_embeddings,
         view_dataset=view_dataset,

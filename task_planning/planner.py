@@ -250,6 +250,9 @@ def ground(room_json: dict, command: str, gemini_client: GeminiClient, valid_ids
     targets. Returns (thought, id, raw response); raises ValueError on an
     unparseable answer or an id not in `valid_ids`."""
     user_prompt = USER_TEMPLATE.format(user_request=command, room_json=json.dumps(room_json, indent=2))
+    if any("previous_place" in item for place in room_json.values() for item in place.get("contains", [])):
+        user_prompt += ("\nUse previous_place only to identify a moved object from an older description. "
+                        "Prefer current matches. Never use a previous location as the current destination.")
     if looks:
         user_prompt += "\n" + looks
     if allowed:     # the ids the robot can still go to: the model named searched ones and floor_0 otherwise

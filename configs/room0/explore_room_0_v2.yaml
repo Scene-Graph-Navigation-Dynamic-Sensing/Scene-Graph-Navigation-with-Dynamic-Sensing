@@ -1,0 +1,205 @@
+external:
+  scene_graph_generation_root: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation
+  droid_slam_dir: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/DROID-SLAM
+  droid_slam_module_dir: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/DROID-SLAM/droid_slam
+  dovsg_pose_estimation_script: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/dovsg/scripts/pose_estimation.py
+  dovsg_cpu_pose_estimation_script: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/dovsg/scripts/cpu_pose_estimation.py
+  droid_slam_checkpoint: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/DROID-SLAM/droid.pth
+source:
+  uri: data/raw/explore_room_0
+  capture_interval: 0.3
+  stride: 1
+  max_frames: 0
+  target_width: 640
+  depth_scale: 1000.0
+camera:
+  fx: 525.0
+  fy: 525.0
+  cx: 320.0
+  cy: 240.0
+  width: 640
+  height: 480
+depth:
+  backend: reference
+  model_id: depth-anything/DA3METRIC-LARGE
+  fallback_model_id: depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf
+  align: none
+  align_sample_frames: 10
+  min_valid_depth_m: 0.1
+  max_valid_depth_m: 10.0
+  device: cuda
+pose:
+  backend: reference
+  stride: 1
+  weights: droid.pth
+detection:
+  backend: yoloe_clean
+  yoloe_clean:
+    nonobject_file: configs/vocab/yoloe_pf_scene_tags.txt
+    probe:
+      enabled: true
+      path: configs/stuff_probe/yoloe_all_replica.npz
+    panoptic:
+      enabled: true
+      order: small
+      keep_frac: 0.5
+  panoptic:
+    model: facebook/mask2former-swin-large-ade-panoptic
+    threshold: 0.5
+    yoloe_union:
+      enabled: false
+      weights: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg-pf.pt
+      conf_thresh: 0.1
+      img_size: 1024
+      max_area_frac: 0.02
+      max_thing_overlap: 0.5
+  validation:
+    border_stuff:
+      enabled: true
+      min_borders: 2
+      min_area_frac: 0.15
+    label_stuff:
+      enabled: true
+    group_test:
+      enabled: true
+      min_children: 2
+      child_coverage: 0.6
+      fragment_min_frac: 0.15
+      containment: 0.85
+  weights: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg-pf.pt
+  conf_thresh: 0.1
+  iou_thresh: 0.5
+  img_size: 1024
+  device: cuda
+  use_tracking: true
+  tracker: botsort.yaml
+  fix_channel_order: true
+  mask_box_filter:
+    enabled: false
+    min_fill: 0.5
+    min_box_frac: 0.2
+  tighten_box_to_mask: false
+semantic_decoding:
+  novic_dir: /home/ravindu/SceneGraphNav/external/novic
+  novic_checkpoint: /home/ravindu/SceneGraphNav/external/novic/outputs/ovod_20240628_142131/ovod_chunk0433_20240630_235415.train
+  gencfg: beam_k10_vnone_gp_t1_a0
+  guide_targets: null
+  crop_mode: bbox
+  crop_padding_px: 15
+  crop_padding_frac: 0.15
+  device: cuda
+  naming: yoloe
+  yoloe_naming:
+    strategy: quality_vote
+  embedding: yoloe
+  yoloe_text_weights: /home/ravindu/SceneGraphNav/external/Scene-Graph-Generation/yoloe-26x-seg.pt
+label_mapper:
+  merge_similarity_threshold: 0.867
+  min_name_score: 0.15
+  synonym_similarity: 0.689
+  everyday_names_file: configs/vocab/indoor_objects.txt
+  everyday_name_weight: 0.0
+  low_score_action: drop
+object_fusion:
+  voxel_resolution: 0.01
+  sim_threshold: 0.439
+  vis_weight: 0.7
+  spatial_weight: 0.3
+  text_weight: 0.0
+  obj_min_detections: 3
+  downsample_voxel_size: 0.01
+  drop_structural_instances: true
+  structural_min_area_m2: 1.0
+  structural_max_thickness_m: 0.2
+  structural_floor_band_m: 0.25
+  relabel_support_surfaces: true
+  support_surface_min_area_m2: 0.8
+  support_surface_top_range_m:
+  - 0.3
+  - 1.3
+  support_surface_min_slab_fraction: 0.5
+  merge_fragments: true
+  fragment_containment: 0.5
+  fragment_point_distance_m: 0.05
+  fragment_embedding_similarity: 0.543
+  fragment_conflict_min_score: 0.3
+  track_validation:
+    stuff_probe:
+      enabled: true
+      path: configs/stuff_probe/yoloe_all_replica.npz
+      threshold: 0.4122
+scene_graph:
+  gravity_align: true
+  resolution: 0.01
+  neighbour_num: 5
+  stand_floor_threshold: 0.15
+  alphashape_alpha: 1.0
+  alpha_shape_overleaf_rate_threshold: 0.1
+  part_intersection_rate_threshold: 0.2
+  inside_threshold: 0.95
+  support_max_gap_m: 0.1
+  support_max_penetration_m: 0.15
+  support_occluded_max_gap_m: 0.1
+  next_to_max_gap_m: 0.3
+  next_to_min_vertical_overlap: 0.5
+  part_level_classes:
+  - handle
+  - drawer
+  - door
+  - knob
+  - button
+  - lid
+  - cover
+  - wheel
+  - cushion
+  - armrest
+  - backrest
+  - leg
+  - shelf
+  - faucet
+  - tap
+  cycle_patience: 50
+  relation_method: dovsg
+  extra_relations:
+    enabled: true
+    contact_m: 0.05
+    attach_min_contact: 0.15
+    attach_min_height_m: 0.3
+    attach_min_clearance_m: 0.25
+    attach_flush_max_depth_m: 0.15
+    attach_flush_min_share: 0.8
+    attach_flush_min_height_m: 0.5
+    above_max_gap_m: 1.0
+    leaning_min_tilt_deg: 10.0
+    leaning_max_tilt_deg: 60.0
+    leaning_min_elongation: 2.0
+    leaning_min_contact: 0.1
+    wall_voxel_m: 0.03
+    wall_distance_m: 0.03
+    wall_min_area_m2: 1.0
+    wall_min_height_m: 1.0
+    wall_max_planes: 8
+    wall_update: keep
+    wall_match_angle_deg: 10.0
+    wall_match_offset_m: 0.1
+task_planning:
+  gemini_api_key: ''
+  model: gemini-2.5-flash
+navigation:
+  resolution: 0.05
+  min_height: 0.2
+  max_height: 1.4
+  occ_threshold: 100
+  conservative: false
+  occ_avoid_radius: 0.4
+  heuristic: euclidean
+  pointcloud_visualization: false
+  output_dir: outputs/navigation_plans
+  start_xyz_fallback: last_pose
+outputs:
+  data_processed_dir: data/processed
+  scene_graphs_dir: outputs/scene_graphs
+  visualizations_dir: /mnt/ravindu/rvk_HDD/Ravindu/explore_tests/pipe_results/explore_room_0_v2_vis
+  logs_dir: outputs/logs
+device: cuda
+deterministic: true

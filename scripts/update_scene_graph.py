@@ -513,6 +513,8 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
     if status is not None:
         graph.object_status, graph.last_parent = node_status, last_parent
         graph.inferred_removed = sorted(plan["inferred"])
+    from scene_graph.storage.place_history import record_detected_moves
+    record_detected_moves(history_graph, graph, objects, status, sg)
     return graph, orphans
 
 

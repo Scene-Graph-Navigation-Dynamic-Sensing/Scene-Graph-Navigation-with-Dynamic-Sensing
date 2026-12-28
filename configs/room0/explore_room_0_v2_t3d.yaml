@@ -1,0 +1,12 @@
+# explore_room_0_v2.yaml with the 3D tracker (tracking_3d) ids, mapping and change detection (feat/tracking3d)
+base: explore_room_0_v2.yaml
+outputs:
+  visualizations_dir: /mnt/ravindu/rvk_HDD/Ravindu/explore_tests/pipe_results/explore_room_0_v2_t3d_vis
+tracking3d:
+  enabled: true
+  device: cuda
+  identity_commit: true
+  seed: outputs/scene_graphs/explore_room_0_v2_t3d_t3d.pkl
+  identity:              # 2026-12-21: off (rt_matrix_t3d_noid_20261221); was on in rt_matrix_t3d_20261220
+    enabled: false
+    min_cosine: 0.5

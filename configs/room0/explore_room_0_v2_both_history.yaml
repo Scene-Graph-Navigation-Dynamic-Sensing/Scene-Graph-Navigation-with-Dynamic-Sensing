@@ -1,0 +1,4 @@
+# Use the existing both memory with SEARCH_CONFIG set to this file.
+base: explore_room_0_v2_both.yaml
+scene_graph:
+  place_history: true
