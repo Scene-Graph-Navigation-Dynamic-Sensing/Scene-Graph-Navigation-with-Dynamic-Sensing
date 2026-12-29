@@ -498,6 +498,9 @@ def update_scene_graph(history_graph, removed_ids, objects, obs, cfg, status=Non
         support_max_gap_m=sg.get("support_max_gap_m", 0.10),
         support_max_penetration_m=sg.get("support_max_penetration_m", 0.15),
         support_occluded_max_gap_m=sg.get("support_occluded_max_gap_m", 0.0),
+        hanging_not_on_floor=sg.get("hanging_not_on_floor", False), hanging_min_height_m=sg.get("hanging_min_height_m", 1.8), hanging_flush=sg.get("hanging_flush", False), inside_needs_cover=sg.get("inside_needs_cover", False),
+        floor_standing_classes=sg.get("floor_standing_classes"), floor_standing_max_z=sg.get("floor_standing_max_z", 1.0),
+        unseen_base_classes=sg.get("unseen_base_classes"), unseen_base_max_gap_m=sg.get("unseen_base_max_gap_m", 0.5),
         next_to_max_gap_m=sg.get("next_to_max_gap_m", 0.30),
         next_to_min_vertical_overlap=sg.get("next_to_min_vertical_overlap", 0.5), history_graph=graph,
         extra_relations=sg.get("extra_relations"), node_status=node_status)

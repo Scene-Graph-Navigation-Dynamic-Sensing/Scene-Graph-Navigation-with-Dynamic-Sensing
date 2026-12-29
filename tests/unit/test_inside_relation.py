@@ -23,14 +23,14 @@ def _box(lo, hi, n, rng):
     return rng.uniform(lo, hi, size=(n, 3))
 
 
-def _relations(parts):
+def _relations(parts, **kwargs):
     points, objects, start = [], [], 0
     for name, pts in parts:
         points.append(pts)
         objects.append({"class_id": f"{name}_0", "class_name": name,
                         "indexes": np.arange(start, start + len(pts))})
         start += len(pts)
-    graph = build_scene_graph_dovsg(_FakeViewDataset(np.vstack(points)), objects, SGG_ROOT)
+    graph = build_scene_graph_dovsg(_FakeViewDataset(np.vstack(points)), objects, SGG_ROOT, **kwargs)
     return {cid: (node.parent.node_id, node.parent_relation)
             for cid, node in graph.object_nodes.items() if cid != "floor_0"}
 
@@ -56,3 +56,16 @@ def test_cup_standing_in_a_deep_box_is_inside_it():
     shelf = np.array([0, 0, 0.8])
     rel = _relations([("box", np.vstack(walls) + shelf), ("cup", cup + shelf)])
     assert rel["cup_0"] == ("box_0", "inside")
+
+
+def test_inside_needs_cover_keeps_a_pillow_on_the_bed_but_a_box_in_the_shelf():
+    rng = np.random.default_rng(2)
+    bed = np.vstack([_box([0, 0, 0.0], [2.0, 1.5, 0.5], 6000, rng), _box([0, 0, 0.5], [0.05, 1.5, 1.3], 1500, rng),
+                     _box([1.95, 0, 0.5], [2.0, 1.5, 1.2], 1500, rng)])       # head and foot board
+    pillow = _box([0.3, 0.5, 0.5], [0.7, 0.9, 0.7], 500, rng)
+    boards = [_box([4, 0, z], [5, 0.4, z + 0.02], 4000, rng) for z in (0.0, 0.5, 1.2)]
+    box = _box([4.4, 0.1, 0.52], [4.6, 0.3, 0.7], 500, rng)
+    rel = _relations([("bed", bed), ("pillow", pillow), ("bookcase", np.vstack(boards)), ("box", box)],
+                     inside_needs_cover=True, support_occluded_max_gap_m=0.10)
+    assert rel["pillow_0"] == ("bed_0", "on")
+    assert rel["box_0"] == ("bookcase_0", "inside")

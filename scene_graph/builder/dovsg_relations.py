@@ -182,6 +182,27 @@ def _find_support(class_id, info, mapping, overlap_threshold, max_gap_m, max_pen
     return min(candidates, key=lambda x: x[1])[0], True
 
 
+def is_kind(name: str, kinds) -> bool:
+    """Whether an open-vocabulary name is one of `kinds`: the name itself or its last word(s) ("cocktail table" is a
+    "table", "wall socket" a "socket", "table lamp" no table)."""
+    words = str(name).lower().replace("_", " ").replace("-", " ").split()
+    return any(words[-len(k.split()):] == k.split() for k in kinds or ())
+
+
+def _support_under_unseen_base(class_id, info, mapping, overlap_threshold, max_gap_m):
+    """For a lamp of which only the shade was seen: the highest object under it, up to max_gap_m below."""
+    best, best_gap = None, None
+    for other_id, other in mapping.items():
+        gap = info["base_z"] - other["upper_z"]
+        if other_id == class_id or not 0 <= gap <= max_gap_m or info["alpha_shape"].area <= 0:
+            continue
+        if info["alpha_shape"].intersection(other["alpha_shape"]).area / info["alpha_shape"].area <= overlap_threshold:
+            continue
+        if best_gap is None or gap < best_gap:
+            best, best_gap = other["ins_obj"], gap
+    return best
+
+
 def _ancestor_ids(node) -> set[str]:
     ids = set()
     while node.parent is not None:
@@ -235,6 +256,14 @@ def build_scene_graph_dovsg(
     next_to_min_vertical_overlap: float = 0.5,
     history_graph=None,
     support_occluded_max_gap_m: float = 0.0,
+    hanging_not_on_floor: bool = False,
+    hanging_min_height_m: float = 1.8,
+    hanging_flush: bool = False,
+    inside_needs_cover: bool = False,
+    floor_standing_classes: list[str] | None = None,
+    floor_standing_max_z: float = 1.0,
+    unseen_base_classes: list[str] | None = None,
+    unseen_base_max_gap_m: float = 0.5,
     extra_relations: dict | None = None,
     scene_points=None,
     node_status: dict | None = None,
@@ -249,6 +278,13 @@ def build_scene_graph_dovsg(
     enabled: true also fills graph.walls and graph.relations; see
     extra_relations.py. Walls are searched in `scene_points`, or, when that
     is None, in every voxel of view_dataset's map.
+
+    `floor_standing_classes`: furniture that is put "on" the floor whatever
+    was seen of it, when its lowest point is below floor_standing_max_z, and
+    is never attached to a wall (a chair whose legs the map missed).
+    `unseen_base_classes`: such an object without support goes on the highest
+    object under it, up to unseen_base_max_gap_m below (a lamp of which only
+    the shade was seen). Names match on their last word(s), see is_kind().
 
     `node_status` ({id: "stale"}, from
     scripts/update_scene_graph.update_scene_graph) marks objects a change
@@ -299,7 +335,10 @@ def build_scene_graph_dovsg(
     for class_id, info in mapping.items():
         if class_id in graph.object_nodes:
             continue
-        if info["lower_z"] < stand_floor_threshold:
+        name = info["ins_obj"]["class_name"]
+        # a chair of which only the back was seen stands on the floor all the same
+        info["stands"] = is_kind(name, floor_standing_classes) and info["lower_z"] < floor_standing_max_z
+        if info["lower_z"] < stand_floor_threshold or info["stands"]:
             graph.add_node(parent=root, node_class=info["ins_obj"]["class_name"],
                            node_id=class_id, parent_relation="on", is_part=False)
 
@@ -309,13 +348,18 @@ def build_scene_graph_dovsg(
     # one pass suffices. The guard is kept so a pathological input degrades to
     # "support unknown" rather than looping.
     pending = [cid for cid in mapping if cid not in graph.object_nodes]
+    nothing_beneath: set[str] = set()
     while pending:
         progressed = False
         for class_id in list(pending):
             info = mapping[class_id]
             support, anything_beneath = _find_support(
-                class_id, info, mapping, alpha_shape_overleaf_rate_threshold,
-                support_max_gap_m, support_max_penetration_m, support_occluded_max_gap_m)
+                class_id, info, mapping, alpha_shape_overleaf_rate_threshold, support_max_gap_m,
+                support_max_penetration_m, support_occluded_max_gap_m)
+            if (support is None and info["lower_z"] < hanging_min_height_m
+                    and is_kind(info["ins_obj"]["class_name"], unseen_base_classes)):
+                support = _support_under_unseen_base(class_id, info, mapping, alpha_shape_overleaf_rate_threshold,
+                                                     unseen_base_max_gap_m)
             if support is not None and support["class_id"] not in graph.object_nodes:
                 continue  # its support is not placed yet; try again next pass
             if support is None and anything_beneath:
@@ -324,6 +368,7 @@ def build_scene_graph_dovsg(
                 parent, relation = root, None
             elif support is None:
                 parent, relation = root, "on"
+                nothing_beneath.add(class_id)
             else:
                 parent, relation = graph.object_nodes[support["class_id"]], "on"
             graph.add_node(parent=parent, node_class=info["ins_obj"]["class_name"],
@@ -402,6 +447,11 @@ def build_scene_graph_dovsg(
                         logger.info("'%s' lies within the hull of '%s' but rests on its top "
                                     "(%.2f m below it); kept as 'on'.", child.node_id, parent_node.node_id, depth)
                         continue
+                    if inside_needs_cover:     # a shelf has a board over the child; a bed has only its headboard beside
+                        over = parent_points[parent_points[:, 2] >= child_info["upper_z"]]
+                        cells = np.unique(_xy_keys(child_points))
+                        if np.isin(cells, _xy_keys(over)).mean() < 0.5:
+                            continue
                 child.parent_relation = "inside"
                 logger.info("'%s' is inside '%s'", child.node_id, parent_node.node_id)
 
@@ -427,6 +477,42 @@ def build_scene_graph_dovsg(
                               support_max_gap_m=support_max_gap_m)
     else:
         graph.walls, graph.relations = [], []
+
+    # ── hanging objects are not "on" the floor ──
+    # DoVSG puts an object with nothing beneath it on the floor. That is right for furniture whose legs the map
+    # missed (a chair whose lowest voxel is 16 cm up, a table seen only from above), wrong for a wall socket, a
+    # window or a ceiling lamp. With hanging_not_on_floor, such an object keeps the floor root but no relation
+    # when there is evidence it hangs: the extra relations attached it to a wall or an object, or its lowest
+    # point is at ceiling height (>= hanging_min_height_m).
+    # An object lying against a wall (extra_relations.attach_wall_share) hangs there: it is not "on" the table or
+    # sofa in front of it either, and the side edges are measured again with its new parent.
+    on_wall = [graph.object_nodes[e["subject"]] for e in getattr(graph, "relations", []) if e.get("on_wall")]
+    moved = False
+    for node in on_wall:
+        if node.parent is not root:
+            node.parent.children.pop(node.node_id, None)
+            node.parent, root.children[node.node_id] = root, node
+            moved = True
+        node.parent_relation = None
+    if moved:
+        graph.next_to = compute_next_to(graph, mapping, next_to_max_gap_m, next_to_min_vertical_overlap,
+                                        alpha_shape_overleaf_rate_threshold, exclude=stale_ids)
+
+    if hanging_not_on_floor and nothing_beneath:
+        attached = {e["subject"] for e in getattr(graph, "relations", []) if e["predicate"] == "attached to"}
+        for cid in nothing_beneath:
+            node = graph.object_nodes.get(cid)
+            if node is None or node.parent is not root or node.parent_relation != "on":
+                continue
+            if cid in attached or mapping[cid]["lower_z"] >= hanging_min_height_m:
+                node.parent_relation = None
+    if hanging_not_on_floor and hanging_flush:
+        # a window, blind or curtain flush with a wall hangs on it even where it reaches down to the floor
+        for e in getattr(graph, "relations", []):
+            node = graph.object_nodes.get(e["subject"])
+            if (e["predicate"] == "attached to" and e.get("flush") and node is not None
+                    and node.parent is root and node.parent_relation == "on"):
+                node.parent_relation = None
 
     return graph
 

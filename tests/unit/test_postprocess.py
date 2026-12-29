@@ -139,3 +139,52 @@ def test_finds_a_desk_top_but_not_objects_on_it_or_the_floor():
     objs = [_obj("desk", 0, 3200, [1, 0]), _obj("laptop", 3200, 800, [0, 1]), _obj("rug", 4000, 2000, [1, 0])]
 
     assert find_support_surfaces(objs, vd) == {0}
+
+
+# ── merge_view_split_instances: one object seen in parts vs two objects side by side ──
+
+def _split_scene(rng):
+    """Two touching halves on a plane 3 m in front of an identity camera (x right, y down, z forward)."""
+    left = np.column_stack([rng.uniform(-0.5, -0.01, 300), rng.uniform(-0.3, 0.3, 300), np.full(300, 3.0)])
+    right = np.column_stack([rng.uniform(0.0, 0.5, 300), rng.uniform(-0.3, 0.3, 300), np.full(300, 3.0)])
+    vd = _FakeViewDataset(np.vstack([left, right]))
+    K = np.array([[100.0, 0, 50], [0, 100.0, 50], [0, 0, 1]])
+    frame = (np.eye(4), np.full((100, 100), 3.0))
+    return vd, K, (lambda name: frame)
+
+
+def _det(obj, frames, box):
+    obj["class_name"] = "sofa"
+    obj["image_name"] = list(frames)
+    obj["xyxy"] = [list(box) for _ in frames]
+    obj["mask_idx"] = list(range(len(frames)))
+    return obj
+
+
+def test_split_merge_joins_halves_one_box_spanned():
+    from object_fusion.postprocess import merge_view_split_instances
+    vd, K, load = _split_scene(np.random.default_rng(3))
+    whole = (30, 35, 70, 65)                          # the far view: one box over both halves
+    a = _det(_obj("sofa_0", 0, 300, [1, 0]), ["000000", "000001", "000002"], whole)
+    b = _det(_obj("sofa_1", 300, 300, [0.8, 0.6]), ["000010", "000011"], (50, 35, 70, 65))
+    out, n = merge_view_split_instances([a, b], vd, load, K, min_visible=20)
+    assert n == 1 and len(out) == 1 and len(out[0]["indexes"]) == 600
+
+
+def test_split_merge_keeps_neighbours_each_in_its_own_box():
+    from object_fusion.postprocess import merge_view_split_instances
+    vd, K, load = _split_scene(np.random.default_rng(4))
+    a = _det(_obj("sofa_0", 0, 300, [1, 0]), ["000000", "000001", "000002"], (30, 35, 49, 65))
+    b = _det(_obj("sofa_1", 300, 300, [1, 0]), ["000010", "000011"], (50, 35, 70, 65))
+    out, n = merge_view_split_instances([a, b], vd, load, K, min_visible=20)
+    assert n == 0 and len(out) == 2
+
+
+def test_split_merge_keeps_pair_detected_together():
+    from object_fusion.postprocess import merge_view_split_instances
+    vd, K, load = _split_scene(np.random.default_rng(5))
+    frames = ["000000", "000001", "000002"]
+    a = _det(_obj("sofa_0", 0, 300, [1, 0]), frames, (30, 35, 70, 65))   # box spans both ...
+    b = _det(_obj("sofa_1", 300, 300, [1, 0]), frames, (50, 35, 70, 65))  # ... but both detected in every frame
+    out, n = merge_view_split_instances([a, b], vd, load, K, min_visible=20)
+    assert n == 0 and len(out) == 2

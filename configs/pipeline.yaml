@@ -191,6 +191,12 @@ semantic_decoding:
 # ─── Label Mapper (semantic_decoding/label_mapper) ───
 label_mapper:
   merge_similarity_threshold: 0.867 # merge near-duplicate labels within a scene (text cosine; CLIP: 0.9)
+  # One object fused into several same-name instances because it was seen in parts from different viewpoints
+  # (the two ends of a sofa). Merged when they touch (gap_m), the larger one's detection boxes cover the
+  # smaller one (median share of its depth-visible points >= min_box_cover, over >= min_frames frames), and they
+  # were rarely detected in the same frame (<= max_codetect), unlike two cushions side by side.
+  # object_fusion/postprocess.merge_view_split_instances.
+  split_merge: {enabled: true, gap_m: 0.05, min_box_cover: 0.7, min_frames: 3, max_codetect: 0.15}
   # name confidence = the top label's beam score plus its synonyms' in the beam
   # (text cosine >= synonym_similarity); real objects on IMG_6100 scored >= 0.25,
   # guesses <= 0.11
@@ -269,6 +275,9 @@ scene_graph:
   alpha_shape_overleaf_rate_threshold: 0.1
   part_intersection_rate_threshold: 0.2
   inside_threshold: 0.95
+  # "inside" also needs the parent to reach over at least half of the child's footprint: a shelf board or a cabinet
+  # top does, the headboard beside a pillow does not
+  inside_needs_cover: true
   # "A on B" also needs B's top within support_max_gap_m below, or
   # support_max_penetration_m above, A's lowest point
   support_max_gap_m: 0.10
@@ -278,6 +287,23 @@ scene_graph:
   # headboard), with this gap; 0 = off. 0.30 also catches never-seen seats but
   # pulls wall items onto what is below them (3RScan: attached to 18% -> 13%)
   support_occluded_max_gap_m: 0.10
+  # An object with nothing at all beneath it goes on the floor (DoVSG), which is right for furniture whose legs
+  # the map missed but wrong for a wall socket, a window or a ceiling lamp. With hanging_not_on_floor such an
+  # object keeps no relation to the floor when it hangs: the extra relations attach it to a wall or an object,
+  # or its lowest point is at least hanging_min_height_m up. Replica room_0 against the manual ground truth
+  # (evaluation/relations/replica_gt_eval.py).
+  hanging_not_on_floor: true
+  hanging_min_height_m: 1.8
+  # ... and so does one flush with a wall (a window, blind or curtain), even where it reaches down to the floor
+  hanging_flush: true
+  # Object types help where the camera missed parts. Furniture stands on the floor even if its legs were not seen, and
+  # is never attached to a wall; a lamp of which only the shade was seen stands on what is up to
+  # unseen_base_max_gap_m under it. Names match on their last word(s): "cocktail table" is a table.
+  floor_standing_classes: ["chair", "armchair", "stool", "table", "desk", "sofa", "couch", "bench", "bed", "cabinet",
+                           "dresser", "nightstand", "wardrobe", "bookcase", "bookshelf"]
+  floor_standing_max_z: 1.0       # not when its lowest point is higher than this (m)
+  unseen_base_classes: ["lamp"]
+  unseen_base_max_gap_m: 0.5
   # "next to" (lateral edge): same parent, footprint gap <= next_to_max_gap_m,
   # height ranges overlapping by >= next_to_min_vertical_overlap of the shorter
   next_to_max_gap_m: 0.30
@@ -285,8 +311,9 @@ scene_graph:
   # Instances NOVIC names with one of these become "belongs" (part-of) children
   # of the object they sit on, instead of "on" children. null = DoVSG's default
   # list. Only these nouns can ever produce a "belongs" relation.
+  # Not here: cushion (lies "on" its sofa) and shelf (often the whole bookshelf); Replica annotations.
   part_level_classes: ["handle", "drawer", "door", "knob", "button", "lid", "cover", "wheel",
-                       "cushion", "armrest", "backrest", "leg", "shelf", "faucet", "tap"]
+                       "armrest", "backrest", "leg", "faucet", "tap"]
   # Upstream's support-resolution loop deadlocks when two objects each resolve
   # to the other as their support (a mouse and a keyboard at the same height).
   # After this many unresolved lookups of the same object, the dependent one is
@@ -306,11 +333,17 @@ scene_graph:
     enabled: true
     contact_m: 0.05               # "touching" distance for contact shares
     attach_min_contact: 0.15      # share of an unsupported object's points touching the anchor
-    attach_min_height_m: 0.30     # attached things hang at least this high; lower ones are support misses
+    above_skip_through_support: true   # pillows on a bed are not "above" the rug under the bed
+    attach_min_height_m: 0.25     # attached things hang at least this high; lower ones are support misses
     attach_min_clearance_m: 0.25  # nothing may lie under the object closer than this (else it rests on it)
     attach_flush_max_depth_m: 0.15  # flush with a wall (door, curtain, window): points within this of the plane ...
     attach_flush_min_share: 0.8     # ... for at least this share of them
     attach_flush_min_height_m: 0.5  # and at least this tall
+    # The next three were chosen on six annotated Replica scenes and checked on office_3
+    # (evaluation/relations/replica_rules_eval.py)
+    attach_ignore_beside_m: 0.15    # a sofa reaching more than this above a socket's base is beside it, not under it
+    attach_wall_share: 0.9          # this share of the points at a wall: attached to it, and "on" nothing
+    above_not_standing: true        # a chair on a rug is not "above" the rug
     above_max_gap_m: 1.0          # "above" only up to this far over the lower object's top
     leaning_min_tilt_deg: 10.0
     leaning_max_tilt_deg: 60.0
