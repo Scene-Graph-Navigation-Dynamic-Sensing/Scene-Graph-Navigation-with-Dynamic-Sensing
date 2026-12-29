@@ -46,6 +46,13 @@ attached to
            wall too: a door, window, curtain or blind reaches the floor but
            hangs on the wall. The tree keeps its "on floor"; this is a side
            edge. A nightstand or table by the wall is too deep to be flush.
+           Against a wall (`attach_wall_share`, off by default): an object with
+           at least that share of its points within `contact_m` of a wall is
+           attached to it, and the tree drops its "on", unless its support's
+           top is at its base (a socket behind a table hangs on the wall, a
+           bottle on that table does not). `attach_ignore_beside_m`: things
+           reaching more than this above the object's base stand beside it,
+           not under it, for the "nothing may lie under" test.
            "hanging on" is not separated from
            "attached to": geometry cannot tell them apart, a semantic model
            can.
@@ -55,7 +62,11 @@ above      A is above B when their footprints overlap by more than
            base is more than `support_max_gap_m` (not touching) and at most
            `above_max_gap_m` above B's top. Only the nearest B is kept, and
            never one of A's tree ancestors or descendants (that is already
-           "on" / "inside"). "below" is the same edge read backwards.
+           "on" / "inside"). With `above_skip_through_support`, never a B that
+           A's support itself stands over: pillows on a bed over a rug are not
+           "above the rug". With `above_not_standing`, never an object that
+           stands on the floor itself (a chair on the rug). "below" is the
+           same edge read backwards.
 
 leaning against
            A has a measured support, is elongated (largest / second spread
@@ -81,7 +92,13 @@ DEFAULTS = {
     "attach_flush_max_depth_m": 0.15,   # flush with a wall: points within this of its plane ...
     "attach_flush_min_share": 0.8,      # ... for at least this share of them
     "attach_flush_min_height_m": 0.5,   # and at least this tall (a shoe by the wall is not attached)
+    "attach_ignore_beside_m": None,     # a sofa or table reaching more than this above a socket's base is beside it,
+                                        # not under it (None: it counts as under it)
+    "attach_wall_share": None,          # at least this share of the points at a wall: attached to it and not "on"
+                                        # anything, unless it stands on its support's top (None: off)
+    "above_not_standing": False,        # nothing on the floor is "above" the rug it stands on
     "above_max_gap_m": 1.0,
+    "above_skip_through_support": False,  # no "A above B" when A's support already stands over B (pillow, bed, rug)
     "leaning_min_tilt_deg": 10.0,
     "leaning_max_tilt_deg": 60.0,
     "leaning_min_elongation": 2.0,
@@ -158,6 +175,11 @@ def _tree(points):
     from scipy.spatial import cKDTree
 
     return cKDTree(points)
+
+
+def _overlaps(sa, sb, threshold) -> bool:
+    smaller = min(sa.area, sb.area)
+    return smaller > 0 and sa.intersection(sb).area / smaller > threshold
 
 
 def _contact_share(points: np.ndarray, tree, contact_m: float) -> float:
@@ -255,7 +277,10 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
             smaller = min(sa.area, sb.area)
             if smaller <= 0 or sa.intersection(sb).area / smaller <= alpha_shape_overleaf_rate_threshold:
                 continue
-            if mapping[a]["base_z"] - mapping[b]["upper_z"] < p["attach_min_clearance_m"]:
+            gap = mapping[a]["base_z"] - mapping[b]["upper_z"]
+            if p["attach_ignore_beside_m"] is not None and gap < -p["attach_ignore_beside_m"]:
+                continue
+            if gap < p["attach_min_clearance_m"]:
                 return True
         return False
 
@@ -267,7 +292,19 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
         # ── attached to ──
         unsupported = relation is None or (parent == root_id and info["lower_z"] >= stand_floor_threshold)
         attached = False
-        if unsupported and info["lower_z"] >= p["attach_min_height_m"] and not _rests_on_something(a):
+        # a bottle on a table against the wall stands on the table; a socket behind it has the table top well above
+        # its base
+        beside = p["attach_ignore_beside_m"] if p["attach_ignore_beside_m"] is not None else 0.15
+        carried = parent in mapping and mapping[parent]["upper_z"] - info["base_z"] <= beside
+        if (p["attach_wall_share"] is not None and not carried
+                and not info.get("stands") and info["lower_z"] >= p["attach_min_height_m"]):
+            shares = {w["id"]: _contact_share(points, trees[w["id"]], contact_m) for w in walls if w["id"] in trees}
+            best = max(shares, key=shares.get, default=None)
+            if best is not None and shares[best] >= p["attach_wall_share"]:
+                edges.append({"subject": a, "predicate": "attached to", "object": best,
+                              "contact": round(shares[best], 3), "on_wall": True})
+                attached = True
+        if not attached and unsupported and not info.get("stands") and info["lower_z"] >= p["attach_min_height_m"] and not _rests_on_something(a):
             best, best_share = None, 0.0
             mid_z = 0.5 * (info["base_z"] + info["upper_z"])
             for b in near_candidates(a):
@@ -276,11 +313,12 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
                 share = _contact_share(points, trees[b], contact_m)
                 if share > best_share:
                     best, best_share = b, share
+
             if best is not None and best_share >= p["attach_min_contact"]:
                 edges.append({"subject": a, "predicate": "attached to", "object": best,
                               "contact": round(best_share, 3)})
                 attached = True
-        if (not attached and parent == root_id
+        if (not attached and not info.get("stands") and parent == root_id
                 and info["upper_z"] - info["base_z"] >= p["attach_flush_min_height_m"]):
             best, best_share = None, 0.0
             for w in walls:
@@ -294,9 +332,18 @@ def compute_extra_relations(mapping: dict, points_by_id: dict, parents: dict, an
 
         # ── above ──
         best, best_gap = None, None
+        through = None
+        if p["above_skip_through_support"] and parent != root_id and parent in mapping:
+            through = mapping[parent]
+        standing = (p["above_not_standing"] and parent == root_id
+                    and (info["lower_z"] < stand_floor_threshold or info.get("stands")))
         for b in ids:
-            if b == a or related(a, b):
+            if b == a or standing or related(a, b):
                 continue
+            if through is not None and _overlaps(through["alpha_shape"], mapping[b]["alpha_shape"],
+                                                 alpha_shape_overleaf_rate_threshold) \
+                    and through["base_z"] >= mapping[b]["base_z"]:
+                continue    # pillows on a bed over a rug: above the rug only through the bed
             gap = info["base_z"] - mapping[b]["upper_z"]
             if not (support_max_gap_m < gap <= p["above_max_gap_m"]):
                 continue

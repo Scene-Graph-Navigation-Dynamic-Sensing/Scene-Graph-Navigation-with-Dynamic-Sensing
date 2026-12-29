@@ -39,14 +39,14 @@ def _info(points):
             "base_z": float(np.percentile(z, 5)), "upper_z": float(np.percentile(z, 95))}
 
 
-def _run(objects, tree, scene_extra=()):
+def _run(objects, tree, scene_extra=(), **options):
     """objects: {id: points}; tree: {id: (parent id, relation)} in placement order."""
     graph = _Graph()
     for cid, (parent, relation) in tree.items():
         graph.add(cid, parent, relation)
     mapping = {cid: _info(p) for cid, p in objects.items()}
     scene = np.vstack(list(objects.values()) + list(scene_extra))
-    build_extra_relations(graph, mapping, objects, scene, {"enabled": True},
+    build_extra_relations(graph, mapping, objects, scene, {"enabled": True, **options},
                           stand_floor_threshold=0.15, alpha_shape_overleaf_rate_threshold=0.1,
                           support_max_gap_m=0.10)
     return graph, {(e["subject"], e["predicate"], e["object"]) for e in graph.relations}
@@ -142,3 +142,18 @@ def test_nightstand_and_shoe_by_a_wall_are_not_attached():
     objects = {"nightstand_0": nightstand, "shoe_0": shoe}
     _, edges = _run(objects, {"nightstand_0": (ROOT, "on"), "shoe_0": (ROOT, "on")}, [_wall_points(rng)])
     assert not any(p == "attached to" for _, p, _ in edges)
+
+
+def test_pillow_on_a_bed_is_above_the_rug_only_without_the_through_support_skip():
+    rng = np.random.default_rng(11)
+    rug = _box([0.0, 0.0, 0.0], [3.0, 3.0, 0.02], rng, 3000)
+    bed = _box([0.5, 0.5, 0.3], [2.5, 2.5, 0.6], rng, 4000)            # on legs the map missed, over the rug
+    pillow = _box([1.0, 1.0, 0.75], [1.5, 1.4, 0.9], rng)              # 15 cm over the mattress top
+    lamp = _box([1.4, 0.1, 0.8], [1.6, 0.3, 0.9], rng)                 # hangs 80 cm over the rug, beside the bed
+    objects = {"rug_0": rug, "bed_0": bed, "pillow_0": pillow, "lamp_0": lamp}
+    tree = {"rug_0": (ROOT, "on"), "bed_0": (ROOT, "on"), "pillow_0": ("bed_0", "on"), "lamp_0": (ROOT, None)}
+    _, edges = _run(objects, tree)
+    assert ("pillow_0", "above", "rug_0") in edges
+    _, edges = _run(objects, tree, above_skip_through_support=True)
+    assert ("pillow_0", "above", "rug_0") not in edges                  # only through the bed
+    assert ("lamp_0", "above", "rug_0") in edges                        # nothing in between: still above

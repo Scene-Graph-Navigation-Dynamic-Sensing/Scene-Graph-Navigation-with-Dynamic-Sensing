@@ -199,6 +199,7 @@ def main():
             inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
             support_max_gap_m=sg["support_max_gap_m"], support_max_penetration_m=sg["support_max_penetration_m"],
             support_occluded_max_gap_m=sg.get("support_occluded_max_gap_m", 0.0),
+            hanging_not_on_floor=sg.get("hanging_not_on_floor", False), hanging_min_height_m=sg.get("hanging_min_height_m", 1.8), hanging_flush=sg.get("hanging_flush", False),
             next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"])
         vox = []
         for cid, node in graph.object_nodes.items():

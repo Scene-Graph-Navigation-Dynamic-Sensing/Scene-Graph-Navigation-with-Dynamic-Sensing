@@ -470,6 +470,14 @@ def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NO
                                 low_score_action=label_cfg.get("low_score_action", "drop"),
                                 support_surfaces=support_surfaces,
                                 manual_labels=label_cfg.get("manual_labels"), namer=namer)
+        spm = label_cfg.get("split_merge") or {}
+        if spm.get("enabled"):
+            from object_fusion.postprocess import merge_view_splits_in_dataset
+            objects, k = merge_view_splits_in_dataset(
+                objects, view_dataset, gap_m=spm.get("gap_m", 0.05),
+                min_box_cover=spm.get("min_box_cover", 0.7), min_frames=spm.get("min_frames", 3),
+                max_codetect=spm.get("max_codetect", 0.15))
+            say(f"Split merge joined {k} object(s).")
         snm = label_cfg.get("same_name_merge") or {}
         if snm.get("enabled"):
             from object_fusion.postprocess import merge_same_name_neighbours
@@ -504,6 +512,9 @@ def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NO
             support_max_gap_m=sg_cfg.get("support_max_gap_m", 0.10),
             support_max_penetration_m=sg_cfg.get("support_max_penetration_m", 0.15),
             support_occluded_max_gap_m=sg_cfg.get("support_occluded_max_gap_m", 0.0),
+            hanging_not_on_floor=sg_cfg.get("hanging_not_on_floor", False), hanging_min_height_m=sg_cfg.get("hanging_min_height_m", 1.8), hanging_flush=sg_cfg.get("hanging_flush", False), inside_needs_cover=sg_cfg.get("inside_needs_cover", False),
+            floor_standing_classes=sg_cfg.get("floor_standing_classes"), floor_standing_max_z=sg_cfg.get("floor_standing_max_z", 1.0),
+            unseen_base_classes=sg_cfg.get("unseen_base_classes"), unseen_base_max_gap_m=sg_cfg.get("unseen_base_max_gap_m", 0.5),
             next_to_max_gap_m=sg_cfg.get("next_to_max_gap_m", 0.30),
             next_to_min_vertical_overlap=sg_cfg.get("next_to_min_vertical_overlap", 0.5),
             extra_relations=sg_cfg.get("extra_relations"),

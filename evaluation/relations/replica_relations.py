@@ -47,6 +47,8 @@ SCENES = ["office_0", "office_1", "office_2", "office_3", "office_4", "room_0", 
 GT_ROOT = Path("/home/ravindu/SceneGraphNav/datasets/replica/extracted")
 RESULTS = Path("/home/ravindu/SceneGraphNav/results/replica_final")
 SIDE = ("next to", "attached to", "above", "leaning against")
+RULE_OPTIONS = ("inside_needs_cover", "floor_standing_classes", "floor_standing_max_z", "unseen_base_classes",
+                "unseen_base_max_gap_m")
 log = logging.getLogger("replica_relations")
 
 
@@ -65,7 +67,9 @@ def build(view_dataset, inst, sg, root, scene_points=None):
         inside_threshold=sg["inside_threshold"], part_level_classes=sg.get("part_level_classes"),
         support_max_gap_m=sg["support_max_gap_m"], support_max_penetration_m=sg["support_max_penetration_m"],
             support_occluded_max_gap_m=sg.get("support_occluded_max_gap_m", 0.0),
+        hanging_not_on_floor=sg.get("hanging_not_on_floor", False), hanging_min_height_m=sg.get("hanging_min_height_m", 1.8), hanging_flush=sg.get("hanging_flush", False),
         next_to_max_gap_m=sg["next_to_max_gap_m"], next_to_min_vertical_overlap=sg["next_to_min_vertical_overlap"],
+        **{k: sg[k] for k in RULE_OPTIONS if k in sg},
         extra_relations={**(sg.get("extra_relations") or {}), "enabled": True}, scene_points=scene_points)
 
 

@@ -17,7 +17,9 @@ Both passes run before naming, so a merged instance is named once as a whole.
 """
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -387,6 +389,120 @@ def merge_fragmented_instances(objects, view_dataset, containment: float = 0.5,
     return objects
 
 
+def _visible_pixels(points: np.ndarray, K: np.ndarray, c2w: np.ndarray, depth: np.ndarray,
+                    tol_m: float) -> np.ndarray:
+    """(u, v) of the points the camera sees in this frame: in front of it, inside the image, and within tol_m of
+    the frame's depth there (a point behind something else is not seen)."""
+    w2c = np.linalg.inv(c2w)
+    cam = points @ w2c[:3, :3].T + w2c[:3, 3]
+    z = cam[:, 2]
+    front = z > 0.05
+    cam, z = cam[front], z[front]
+    u = np.round(K[0, 0] * cam[:, 0] / z + K[0, 2]).astype(np.int64)
+    v = np.round(K[1, 1] * cam[:, 1] / z + K[1, 2]).astype(np.int64)
+    h, w = depth.shape
+    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    u, v, z = u[inside], v[inside], z[inside]
+    d = depth[v, u]
+    seen = np.isfinite(d) & (d > 0) & (np.abs(d - z) < tol_m)
+    return np.stack([u[seen], v[seen]], axis=1)
+
+
+def merge_view_split_instances(objects, view_dataset, load_frame, K, gap_m: float = 0.05,
+                               min_box_cover: float = 0.7, min_frames: int = 3, max_codetect: float = 0.15,
+                               depth_tol_m: float = 0.06, min_visible: int = 30, max_points: int = 3000,
+                               max_rounds: int = 3):
+    """label_mapper.split_merge (stage 7, after naming): one object fused into several instances because it was
+    seen in parts from different viewpoints (the two ends of a sofa, the back and the seat of a chair). The pieces
+    only meet along a seam, as two separate cushions side by side do, so no 3D test tells them apart; what the
+    detector saw does. The smaller of two touching same-name instances is merged into the larger when
+
+      * the larger one's detection boxes cover the smaller one: in the frames where the larger one was detected
+        and at least `min_visible` of the smaller one's points are seen (depth-tested), the median share of them
+        inside the box is >= `min_box_cover`, over >= `min_frames` such frames. The detector drew one box over
+        both pieces;
+      * they were rarely detected in the same frame: frames with both / frames of the less-seen one <=
+        `max_codetect`. Two cushions are detected side by side, each in its own box, in most frames.
+
+    On the 8 Replica scenes and an Isaac Sim exploration of room_0, this joined 8 of 9 same-name touching pairs that
+    are one ground-truth object, and 2 of 40 that are not (blind panels across one window bay).
+
+    load_frame(name) -> (c2w 4x4, depth HxW in metres) or None; K is 3x3 for that depth image. Returns
+    (objects, number merged); class_id is reassigned afterwards."""
+    objects = list(objects)
+    rng = np.random.default_rng(0)
+    frames: dict[str, tuple | None] = {}
+
+    def frame(name):
+        if name not in frames:
+            frames[name] = load_frame(name)
+        return frames[name]
+
+    def box_cover(host, guest_pts) -> tuple[float, int]:
+        shares = []
+        for name, box in zip(host.get("image_name") or [], host.get("xyxy") or []):
+            fr = frame(str(name))
+            if fr is None:
+                continue
+            uv = _visible_pixels(guest_pts, K, fr[0], fr[1], depth_tol_m)
+            if len(uv) < min_visible:
+                continue
+            x1, y1, x2, y2 = np.asarray(box, dtype=np.float64).ravel()[:4]
+            shares.append(float(((uv[:, 0] >= x1) & (uv[:, 0] <= x2) & (uv[:, 1] >= y1) & (uv[:, 1] <= y2)).mean()))
+        return (float(np.median(shares)) if shares else 0.0), len(shares)
+
+    merged = 0
+    for _ in range(max_rounds):
+        pts = [view_dataset.index_to_point(np.asarray(o["indexes"])) for o in objects]
+        boxes = [(p.min(0), p.max(0)) if len(p) else (np.zeros(3), np.zeros(3)) for p in pts]
+        order = sorted(range(len(objects)), key=lambda i: -len(pts[i]))
+        absorbed: dict[int, int] = {}
+        trees: dict[int, cKDTree] = {}
+        for a, i in enumerate(order):
+            name = objects[i].get("class_name", "unknown")
+            if i in absorbed or name == "unknown" or not len(pts[i]):
+                continue
+            for j in order[a + 1:]:
+                if j in absorbed or objects[j].get("class_name") != name or not len(pts[j]):
+                    continue
+                if not _boxes_touch(boxes[i], boxes[j], gap_m):
+                    continue
+                if i not in trees:
+                    trees[i] = cKDTree(pts[i])
+                d, _ = trees[i].query(pts[j], k=1, distance_upper_bound=gap_m)
+                if not np.isfinite(d).any():
+                    continue
+                fi, fj = set(map(str, objects[i].get("image_name") or [])), set(map(str, objects[j].get("image_name") or []))
+                if not fi or not fj or len(fi & fj) / min(len(fi), len(fj)) > max_codetect:
+                    continue
+                guest = pts[j] if len(pts[j]) <= max_points else pts[j][rng.choice(len(pts[j]), max_points, replace=False)]
+                cover, n = box_cover(objects[i], guest)
+                if n < min_frames or cover < min_box_cover:
+                    continue
+                absorbed[j] = i
+        if not absorbed:
+            break
+        for j, i in absorbed.items():
+            host, part = objects[i], objects[j]
+            logger.info("Split merge: %s (%d voxels) into %s (%d voxels)", part.get("class_id"),
+                        len(part["indexes"]), host.get("class_id"), len(host["indexes"]))
+            host["indexes"] = np.unique(np.concatenate([host["indexes"], part["indexes"]]))
+            n_h, n_p = host.get("num_detections", 1), part.get("num_detections", 1)
+            host["clip_ft"] = _weighted_mean_embedding(host["clip_ft"], n_h, part["clip_ft"], n_p)
+            host["num_detections"] = n_h + n_p
+            for key in ("track_ids", "track_names", "image_name", "mask_idx", "mask", "xyxy"):
+                if isinstance(host.get(key), list) and isinstance(part.get(key), list):
+                    host[key] = host[key] + part[key]
+        objects = [o for k, o in enumerate(objects) if k not in absorbed]
+        merged += len(absorbed)
+    counts: dict[str, int] = {}
+    for o in objects:
+        k = counts.get(o["class_name"], 0)
+        counts[o["class_name"]] = k + 1
+        o["class_id"] = f"{o['class_name']}_{k}"
+    return objects, merged
+
+
 def suppress_nested_names(objects, view_dataset, embed_text=None, similarity: float = 0.85,
                           min_size_ratio: float = 1.5, on_top_tol_m: float = 0.15) -> int:
     """label_mapper.nested_name_suppression (stage 7, after naming): a parent named like an object lying on
@@ -505,3 +621,18 @@ def merge_same_name_neighbours(objects, view_dataset, gap_m: float = 0.03, simil
         counts[o["class_name"]] = k + 1
         o["class_id"] = f"{o['class_name']}_{k}"
     return objects, merged
+
+
+def merge_view_splits_in_dataset(objects, view_dataset, **kwargs):
+    """merge_view_split_instances() with the frames read from the folder the voxel map was built from
+    (view_dataset.recorder_dir: metadata.json, point/, poses/). kwargs: its thresholds."""
+    folder = Path(view_dataset.recorder_dir)
+    K = np.asarray(json.loads((folder / "metadata.json").read_text())["K"], dtype=np.float64).reshape(3, 3)
+
+    def load_frame(name):
+        point, pose = folder / "point" / f"{name}.npy", folder / "poses" / f"{name}.txt"
+        if not point.exists() or not pose.exists():
+            return None
+        return np.loadtxt(pose), np.load(point)[..., 2].astype(np.float64)
+
+    return merge_view_split_instances(objects, view_dataset, load_frame, K, **kwargs)
