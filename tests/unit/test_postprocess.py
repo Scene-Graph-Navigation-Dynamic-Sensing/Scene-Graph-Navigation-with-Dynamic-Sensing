@@ -188,3 +188,22 @@ def test_split_merge_keeps_pair_detected_together():
     b = _det(_obj("sofa_1", 300, 300, [1, 0]), frames, (50, 35, 70, 65))  # ... but both detected in every frame
     out, n = merge_view_split_instances([a, b], vd, load, K, min_visible=20)
     assert n == 0 and len(out) == 2
+
+
+def test_split_merge_reads_frames_from_the_dataset_folder(tmp_path):
+    import json
+
+    from object_fusion.postprocess import merge_view_splits_in_dataset
+    vd, K, load = _split_scene(np.random.default_rng(3))
+    pose, depth = load("")
+    (tmp_path / "point").mkdir()
+    (tmp_path / "poses").mkdir()
+    (tmp_path / "metadata.json").write_text(json.dumps({"K": K.ravel().tolist()}))
+    for name in ("000000", "000001", "000002"):
+        np.save(tmp_path / "point" / f"{name}.npy", np.dstack([np.zeros_like(depth), np.zeros_like(depth), depth]))
+        np.savetxt(tmp_path / "poses" / f"{name}.txt", pose)
+    vd.recorder_dir = tmp_path
+    a = _det(_obj("sofa_0", 0, 300, [1, 0]), ["000000", "000001", "000002"], (30, 35, 70, 65))
+    b = _det(_obj("sofa_1", 300, 300, [0.8, 0.6]), ["000010", "000011"], (50, 35, 70, 65))
+    out, n = merge_view_splits_in_dataset([a, b], vd, min_visible=20)
+    assert n == 1 and len(out) == 1

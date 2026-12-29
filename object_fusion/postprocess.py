@@ -17,7 +17,9 @@ Both passes run before naming, so a merged instance is named once as a whole.
 """
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -619,3 +621,18 @@ def merge_same_name_neighbours(objects, view_dataset, gap_m: float = 0.03, simil
         counts[o["class_name"]] = k + 1
         o["class_id"] = f"{o['class_name']}_{k}"
     return objects, merged
+
+
+def merge_view_splits_in_dataset(objects, view_dataset, **kwargs):
+    """merge_view_split_instances() with the frames read from the folder the voxel map was built from
+    (view_dataset.recorder_dir: metadata.json, point/, poses/). kwargs: its thresholds."""
+    folder = Path(view_dataset.recorder_dir)
+    K = np.asarray(json.loads((folder / "metadata.json").read_text())["K"], dtype=np.float64).reshape(3, 3)
+
+    def load_frame(name):
+        point, pose = folder / "point" / f"{name}.npy", folder / "poses" / f"{name}.txt"
+        if not point.exists() or not pose.exists():
+            return None
+        return np.loadtxt(pose), np.load(point)[..., 2].astype(np.float64)
+
+    return merge_view_split_instances(objects, view_dataset, load_frame, K, **kwargs)

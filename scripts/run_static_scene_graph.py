@@ -472,17 +472,9 @@ def build_graph_from_objects(cfg: dict, objects, view_dataset, novic_decoder: NO
                                 manual_labels=label_cfg.get("manual_labels"), namer=namer)
         spm = label_cfg.get("split_merge") or {}
         if spm.get("enabled"):
-            from object_fusion.postprocess import merge_view_split_instances
-            K_split = np.asarray(json.loads((dataset_dir / "metadata.json").read_text())["K"], float).reshape(3, 3)
-
-            def load_split_frame(name):
-                point, pose = dataset_dir / "point" / f"{name}.npy", dataset_dir / "poses" / f"{name}.txt"
-                if not point.exists() or not pose.exists():
-                    return None
-                return np.loadtxt(pose), np.load(point)[..., 2].astype(np.float64)
-
-            objects, k = merge_view_split_instances(
-                objects, view_dataset, load_split_frame, K_split, gap_m=spm.get("gap_m", 0.05),
+            from object_fusion.postprocess import merge_view_splits_in_dataset
+            objects, k = merge_view_splits_in_dataset(
+                objects, view_dataset, gap_m=spm.get("gap_m", 0.05),
                 min_box_cover=spm.get("min_box_cover", 0.7), min_frames=spm.get("min_frames", 3),
                 max_codetect=spm.get("max_codetect", 0.15))
             say(f"Split merge joined {k} object(s).")
