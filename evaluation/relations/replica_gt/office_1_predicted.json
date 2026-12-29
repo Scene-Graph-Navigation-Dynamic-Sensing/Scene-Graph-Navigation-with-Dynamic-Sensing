@@ -1,0 +1,230 @@
+{
+ "scene": "office_1",
+ "source": "relation rules on the ground-truth objects; not checked by a person",
+ "relations": [
+  {
+   "s": "1",
+   "s_class": "tissue paper",
+   "p": "next to",
+   "o": "35",
+   "o_class": "panel"
+  },
+  {
+   "s": "1",
+   "s_class": "tissue paper",
+   "p": "on",
+   "o": "5",
+   "o_class": "desk"
+  },
+  {
+   "s": "3",
+   "s_class": "pillow",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "5",
+   "s_class": "desk",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "7",
+   "s_class": "desk organizer",
+   "p": "on",
+   "o": "5",
+   "o_class": "desk"
+  },
+  {
+   "s": "8",
+   "s_class": "bin",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "11",
+   "s_class": "lamp",
+   "p": "above",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "12",
+   "s_class": "blanket",
+   "p": "next to",
+   "o": "44",
+   "o_class": "blanket"
+  },
+  {
+   "s": "12",
+   "s_class": "blanket",
+   "p": "next to",
+   "o": "45",
+   "o_class": "pillow"
+  },
+  {
+   "s": "12",
+   "s_class": "blanket",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "17",
+   "s_class": "blanket",
+   "p": "on",
+   "o": "40",
+   "o_class": "chair"
+  },
+  {
+   "s": "18",
+   "s_class": "bottle",
+   "p": "on",
+   "o": "1",
+   "o_class": "tissue paper"
+  },
+  {
+   "s": "23",
+   "s_class": "bin",
+   "p": "next to",
+   "o": "25",
+   "o_class": "pillar"
+  },
+  {
+   "s": "23",
+   "s_class": "bin",
+   "p": "next to",
+   "o": "8",
+   "o_class": "bin"
+  },
+  {
+   "s": "23",
+   "s_class": "bin",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "25",
+   "s_class": "pillar",
+   "p": "next to",
+   "o": "5",
+   "o_class": "desk"
+  },
+  {
+   "s": "25",
+   "s_class": "pillar",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "29",
+   "s_class": "monitor",
+   "p": "on",
+   "o": "7",
+   "o_class": "desk organizer"
+  },
+  {
+   "s": "31",
+   "s_class": "blanket",
+   "p": "on",
+   "o": "12",
+   "o_class": "blanket"
+  },
+  {
+   "s": "35",
+   "s_class": "panel",
+   "p": "next to",
+   "o": "7",
+   "o_class": "desk organizer"
+  },
+  {
+   "s": "35",
+   "s_class": "panel",
+   "p": "on",
+   "o": "5",
+   "o_class": "desk"
+  },
+  {
+   "s": "36",
+   "s_class": "wall plug",
+   "p": "attached to",
+   "o": "wall",
+   "o_class": "wall"
+  },
+  {
+   "s": "36",
+   "s_class": "wall plug",
+   "p": "next to",
+   "o": "42",
+   "o_class": "table"
+  },
+  {
+   "s": "36",
+   "s_class": "wall plug",
+   "p": "next to",
+   "o": "43",
+   "o_class": "cloth"
+  },
+  {
+   "s": "37",
+   "s_class": "switch",
+   "p": "attached to",
+   "o": "wall",
+   "o_class": "wall"
+  },
+  {
+   "s": "39",
+   "s_class": "blinds",
+   "p": "on",
+   "o": "3",
+   "o_class": "pillow"
+  },
+  {
+   "s": "40",
+   "s_class": "chair",
+   "p": "next to",
+   "o": "43",
+   "o_class": "cloth"
+  },
+  {
+   "s": "40",
+   "s_class": "chair",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "42",
+   "s_class": "table",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "43",
+   "s_class": "cloth",
+   "p": "attached to",
+   "o": "wall",
+   "o_class": "wall"
+  },
+  {
+   "s": "44",
+   "s_class": "blanket",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  },
+  {
+   "s": "45",
+   "s_class": "pillow",
+   "p": "on",
+   "o": "floor",
+   "o_class": "floor"
+  }
+ ]
+}

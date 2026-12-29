@@ -1,0 +1,475 @@
+{
+ "scene": "office_2",
+ "annotated": "2026-12-28",
+ "tool": "Replica relation annotator (artifact 260bc27c-2f97-459e-9847-2d017b437560)",
+ "note": "s/o are Replica GT object ids (or floor / wall); belong = part of. 'rejected' are suggestions judged false.",
+ "relations": [
+  {
+   "s": "3",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "3",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "4",
+   "p": "belong",
+   "o": "3",
+   "source": "suggestion"
+  },
+  {
+   "s": "8",
+   "p": "above",
+   "o": "58",
+   "source": "suggestion"
+  },
+  {
+   "s": "8",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "10",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "10",
+   "p": "next to",
+   "o": "13",
+   "source": "suggestion"
+  },
+  {
+   "s": "13",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "14",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "17",
+   "p": "on",
+   "o": "44",
+   "source": "manual"
+  },
+  {
+   "s": "23",
+   "p": "on",
+   "o": "44",
+   "source": "manual"
+  },
+  {
+   "s": "28",
+   "p": "on",
+   "o": "75",
+   "source": "suggestion"
+  },
+  {
+   "s": "32",
+   "p": "next to",
+   "o": "41",
+   "source": "suggestion"
+  },
+  {
+   "s": "32",
+   "p": "next to",
+   "o": "80",
+   "source": "suggestion"
+  },
+  {
+   "s": "32",
+   "p": "next to",
+   "o": "93",
+   "source": "suggestion"
+  },
+  {
+   "s": "32",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "38",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "39",
+   "p": "on",
+   "o": "8",
+   "source": "suggestion"
+  },
+  {
+   "s": "40",
+   "p": "attached to",
+   "o": "wall",
+   "source": "manual"
+  },
+  {
+   "s": "41",
+   "p": "next to",
+   "o": "93",
+   "source": "suggestion"
+  },
+  {
+   "s": "41",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "43",
+   "p": "next to",
+   "o": "44",
+   "source": "suggestion"
+  },
+  {
+   "s": "43",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "44",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "47",
+   "p": "above",
+   "o": "91",
+   "source": "suggestion"
+  },
+  {
+   "s": "47",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "47",
+   "p": "next to",
+   "o": "54",
+   "source": "suggestion"
+  },
+  {
+   "s": "49",
+   "p": "attached to",
+   "o": "wall",
+   "source": "manual"
+  },
+  {
+   "s": "51",
+   "p": "next to",
+   "o": "65",
+   "source": "suggestion"
+  },
+  {
+   "s": "51",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "52",
+   "p": "next to",
+   "o": "91",
+   "source": "suggestion"
+  },
+  {
+   "s": "52",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "54",
+   "p": "above",
+   "o": "91",
+   "source": "suggestion"
+  },
+  {
+   "s": "54",
+   "p": "attached to",
+   "o": "wall",
+   "source": "suggestion"
+  },
+  {
+   "s": "57",
+   "p": "on",
+   "o": "43",
+   "source": "suggestion"
+  },
+  {
+   "s": "58",
+   "p": "next to",
+   "o": "65",
+   "source": "suggestion"
+  },
+  {
+   "s": "58",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "59",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "59",
+   "p": "next to",
+   "o": "68",
+   "source": "suggestion"
+  },
+  {
+   "s": "65",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "68",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "70",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "72",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "75",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "76",
+   "p": "next to",
+   "o": "87",
+   "source": "suggestion"
+  },
+  {
+   "s": "76",
+   "p": "next to",
+   "o": "89",
+   "source": "suggestion"
+  },
+  {
+   "s": "76",
+   "p": "on",
+   "o": "38",
+   "source": "suggestion"
+  },
+  {
+   "s": "77",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "80",
+   "p": "next to",
+   "o": "93",
+   "source": "suggestion"
+  },
+  {
+   "s": "80",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "84",
+   "p": "on",
+   "o": "44",
+   "source": "manual"
+  },
+  {
+   "s": "85",
+   "p": "on",
+   "o": "44",
+   "source": "manual"
+  },
+  {
+   "s": "86",
+   "p": "on",
+   "o": "44",
+   "source": "manual"
+  },
+  {
+   "s": "87",
+   "p": "next to",
+   "o": "89",
+   "source": "suggestion"
+  },
+  {
+   "s": "87",
+   "p": "on",
+   "o": "38",
+   "source": "suggestion"
+  },
+  {
+   "s": "89",
+   "p": "on",
+   "o": "38",
+   "source": "suggestion"
+  },
+  {
+   "s": "90",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "91",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  },
+  {
+   "s": "92",
+   "p": "above",
+   "o": "floor",
+   "source": "manual"
+  },
+  {
+   "s": "93",
+   "p": "on",
+   "o": "floor",
+   "source": "suggestion"
+  }
+ ],
+ "rejected": [
+  {
+   "s": "8",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "10",
+   "p": "next to",
+   "o": "51"
+  },
+  {
+   "s": "10",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "13",
+   "p": "next to",
+   "o": "51"
+  },
+  {
+   "s": "13",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "14",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "17",
+   "p": "belong",
+   "o": "44"
+  },
+  {
+   "s": "23",
+   "p": "belong",
+   "o": "44"
+  },
+  {
+   "s": "40",
+   "p": "on",
+   "o": "51"
+  },
+  {
+   "s": "47",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "49",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "54",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "59",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "68",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "70",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "72",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "77",
+   "p": "on",
+   "o": "floor"
+  },
+  {
+   "s": "84",
+   "p": "belong",
+   "o": "44"
+  },
+  {
+   "s": "85",
+   "p": "belong",
+   "o": "44"
+  },
+  {
+   "s": "86",
+   "p": "belong",
+   "o": "44"
+  },
+  {
+   "s": "92",
+   "p": "on",
+   "o": "floor"
+  }
+ ]
+}
