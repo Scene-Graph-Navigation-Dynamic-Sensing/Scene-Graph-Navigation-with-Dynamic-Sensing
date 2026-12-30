@@ -314,6 +314,17 @@ regions_left() {
     echo "$OUT"
 }
 
+# the other appeared regions within 0.3 m of region $1: one thing can give two (the bird figurine did, 11 cm apart, and
+# took two of a search's five places, h3cL1 2026-12-30)
+same_place() {
+    local R P=""
+    for R in ${REGIONS[@]+"${REGIONS[@]}"}; do [[ ${R%% *} != "$1" ]] || P=${R#* }; done
+    [[ -n $P ]] || return 0
+    for R in "${REGIONS[@]}"; do
+        [[ ${R%% *} == "$1" ]] || ! awk -F'[, ]' '{exit !(($1-$4)^2 + ($2-$5)^2 + ($3-$6)^2 < 0.09)}' <<< "$P ${R#* }" || echo "${R%% *}"
+    done
+}
+
 # whether "x,y,z" is within 0.5 m of a deferred find: each place is gone back to once
 near_deferred() {
     local R
@@ -751,7 +762,7 @@ fi
 [[ $RC -eq 3 ]] || { echo "verify_target.py failed (exit $RC)"; exit $RC; }
 SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('seen_nodes', [])))" "$SEEN_JSON")
 echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
-for n in "$NODE" $SEEN; do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
+for n in "$NODE" $SEEN $(same_place "$NODE"); do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
 [[ -z $DYNAMIC ]] || memory_update
 done
 
