@@ -541,3 +541,64 @@ person: `evaluation/dynamic/real_vanish_labels_2026-12-30.json`.
   hides real removals of small things. Its cost in recall is not measured.
 - A 5 cm window, as planned for B2, is too small for these visits.
 - "Thin" describes most regions but was not a cause of its own. A chair (two regions) and shoes (one) may really have moved.
+
+### Fewer false "vanished" regions: corrected poses, margin, region rules (2026-12-30)
+
+**Poses.** The memory's own frames disagreed too (7 cm on explore_9, 15-33 cm on explore_7). `joint_poses.py` fixes the memory
+from its own frames first, then the new visit against it. Error of new frames against the memory, on pairs left out of the
+solution: 12.3 -> 2.5 cm (explore_9), 22.5 -> 3.3 cm (explore_7). This is an offline step; it does not run on the robot yet.
+
+**Rules added** (all off by default):
+- `pose_err_m`: no see-through vote when the surface is still there within this margin. `pose_err_auto` measures it per visit
+  (median), `pose_err_scale` multiplies it.
+- `hyp_vanish_colour=false`: a colour difference alone does not make a region vanish.
+- `hyp_memory_share=0.85`: a voxel counts only if the memory's own frames agree on it.
+- `hyp_drop_people`, `hyp_people_halo_m=0.05`: people in the memory, and voxels this close to them, are left out.
+- `hyp_absent_min_voxels=25`: an unnamed object is "gone" only with this many judged voxels.
+
+| Settings | explore_9 regions | explore_7 regions | simulation: unnamed found | in memory | false |
+|---|---:|---:|---:|---:|---:|
+| before (v9; robot's poses + `frame_icp`) | 23 | 15 | 10/16 | 11/16 | 8 |
+| corrected poses only | 35 | 20 | - | - | - |
+| + 3 cm margin | 28 | 17 | 8/16 | 11/16 | 5 |
+| + 5 cm margin | 24 | 11 | 7/16 | 11/16 | 5 |
+| 3 cm + rules, without the 25-voxel rule and halo | 12 | 7 | 8/16 | 11/16 | 3 |
+| 5 cm + rules, without the 25-voxel rule and halo | 11 | 4 | 6/16 | 11/16 | 3 |
+| 3 cm + all rules | 8 | 3 | 8/16 | 11/16 | 3 |
+| 5 cm + all rules | 6 | 2 | - | - | - |
+| **3 x measured error (4.2-5.4 cm) + all rules** | **6** | **2** | **10/16** | **11/16** | **3** |
+
+- The simulated rows above leave the people rules out and keep the default `frame_icp`; the real rows use corrected poses and
+  `frame_icp=false`.
+- **Not every region is false.** From pictures (judged by Claude, to be checked by a person): in explore_7 one is a laptop that
+  was on the floor and is gone; in explore_9 four are a blue mattress that sagged in the first half and stood up in the
+  second. That leaves about 1 and 2 false or unclear. The earlier labels called these regions false, so the "before" counts
+  hold some real changes too.
+- **A 15 cm halo around people removed the laptop**; that is why it is 5 cm.
+- **Limits.** The rules, their values and the scale of 3 were chosen on these two visits and these seven episodes. The result
+  needs new recordings. In simulation the poses are nearly exact, so the margin there is almost zero: the table does not
+  show recall under real pose error (that is E-pose).
+- Tried, no use: frame blur to pick out bad frames; a tight frame ICP after the correction (24 -> 22, 11 -> 11).
+
+### Search trial, layout h3cL1, old target check (2026-12-30)
+
+`SEARCH_REGION_PROB=0.3`, conditions `hyp` (regions) and `named` (no regions):
+
+| Target | `hyp` | `named` |
+|---|---|---|
+| basket (unnamed) | not found | not found |
+| ceramic jar (unnamed) | wrong object (the vase) | wrong object |
+| bird figurine (unnamed) | found, 2.7 m | found, 26.0 m |
+| stool | found, 3.3 m | not found |
+| chair (unchanged) | found, 6.6 m | found, 6.0 m |
+
+- Unnamed targets: 1 of 3 with and without regions. No gain in finds here, a shorter path for the figurine.
+- **Only the figurine's and the basket's places became regions,** not the jar's.
+- **The basket cannot be recognised in this simulator:** its mesh is broken and dark. Best YOLOE score 0.012; a second model did
+  not call it a basket in any of 106 views. It stays in the counts.
+- **The name limit of 0.3 at regions fails** on h3L0 and h3L1 (few more right, more wrong), so it stays off by default.
+
+**New target check:** YOLOE name >= 0.3 *and* DFN5B CLIP ViT-H >= 0.5 on a 50 cm crop (`--second_model`). On three older layouts
+(looks right / wrong): bird figurine 40/13 against 33/16, jar 4/0 against 1/0. Chosen on those layouts. On the nine exploration
+recordings of h3cL1, not used to choose it: figurine 2 right, 0 wrong (old check 2 and 1); jar 0 right, 0 wrong (old 0 and 1).
+So it removes wrong finds; it does not find more there. It adds about 20 s per look, and is not tested on the Jetson.

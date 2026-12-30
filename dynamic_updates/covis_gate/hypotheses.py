@@ -57,6 +57,11 @@ DEFAULTS = {
     "hyp_vanish_min_cells": 8,       # a region has at least this many 2 cm cells (a cup's visible side is ~20)
     "hyp_vanish_link_m": 0.04,
     "hyp_vanish_within_anonymous": True,  # only inside anonymous objects (structure already removed there)
+    "hyp_vanish_colour": True,       # False: a surface still in place with another colour did not vanish (real lighting)
+    "hyp_memory_share": 0.0,         # > 0: only voxels the memory's own frames confirm at least this often can vanish
+    "hyp_drop_people": False,        # voxels that were a person in the memory's frames cannot vanish (people.py)
+    "hyp_people_halo_m": 0.0,        # ... nor those this close to one: a mask misses the blurred edges of moving legs
+    "hyp_absent_min_voxels": 0,      # an anonymous object is only "absent" when at least this many of its voxels were judged
     "hyp_explain_distance_m": 0.05,  # a new-geometry point this close to a new-video object is explained by it
     "hyp_explained_share": 0.3,      # a region with at least this share explained is not a hypothesis
     "hyp_support_gap_m": 0.08,       # support: what lies at most this far below the object's bottom
@@ -368,6 +373,20 @@ def vanished_regions(pts: np.ndarray, owner: np.ndarray, totals: np.ndarray, rel
                     "through_share": float(share[r].mean()), "cells": int(len(mine))})
     out.sort(key=lambda h: -len(h["rows"]))
     return out
+
+
+def near_any(pts: np.ndarray, others: np.ndarray, radius: float) -> np.ndarray:
+    """(N,) bool: pts within radius of one of others."""
+    from scipy.spatial import cKDTree
+
+    if len(others) == 0 or radius <= 0:
+        return np.zeros(len(pts), bool)
+    return np.isfinite(cKDTree(others).query(pts, distance_upper_bound=radius)[0])
+
+
+def judged_voxels(rows: np.ndarray, totals: np.ndarray, solid: np.ndarray, min_frames: int) -> int:
+    """How many of an object's voxels count (solid) and were hit or seen through in at least min_frames frames."""
+    return int((solid[rows] & (totals[rows, 0] + totals[rows, 1] >= min_frames)).sum())
 
 
 def presence_from_support(frames_seeing: int, min_frames: int) -> float:

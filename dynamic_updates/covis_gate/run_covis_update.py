@@ -109,6 +109,7 @@ DEFAULT_CFG = {
     "pose_err_m": 0.0,              # > 0: a voxel is not "seen through" when a surface of its depth and colour shows this
                                     # close by (evidence.still_there); batch only, online/gpu_evidence.py ignores it
     "pose_err_auto": False,         # measure pose_err_m on this visit with image features (frame_align.visit_pose_error)
+    "pose_err_scale": 1.0,          # ... times this: the measured error is a median, half the frames are worse (3 covers most)
     "pose_err_colour": 0.35,        # "of its colour": present objects stay below this (see colour_thresh)
     "evidence_frame_stride": 2,     # every 2nd frame gives evidence (neighbouring frames are near duplicates)
     "reliability_mask": True,       # judge only voxels the memory's own frames confirm (projection_method's self-test)
@@ -391,7 +392,7 @@ def main():
                 "frames_judged": len(ev_keys), "frames_left_out": [observations[k]["frame"] for k in ev_keys if k not in good]})
     if ccfg["pose_err_auto"]:
         icp["pose_error"] = frame_align.visit_pose_error([observations[k] for k in good], memory_frames, ccfg)
-        ccfg["pose_err_m"] = icp["pose_error"]["pose_err_m"]
+        ccfg["pose_err_m"] = round(icp["pose_error"]["pose_err_m"] * ccfg["pose_err_scale"], 4)
         logger.info(f"[2 refine] pose error of this visit: {icp['pose_error']}")
     summary["steps"]["2_refine"] = icp
     timings["refine_s"] = round(time.time() - t, 1)
@@ -406,10 +407,10 @@ def main():
 
     # ── 3. evidence + gate (§4, §6, §7) ──
     t = time.time()
-    reliable = np.ones(len(mem_idx), bool)
+    reliable, self_votes = np.ones(len(mem_idx), bool), None
     if ccfg["reliability_mask"]:
         pcfg = {**PR.DEFAULT_CFG, **(cfg.get("projection_update") or {})}
-        reliable = PR.memory_stable_voxels(memory_dir, mem_pts, mem_cols, pcfg, sgg_root)
+        reliable, self_votes = PR.memory_stable_voxels(memory_dir, mem_pts, mem_cols, pcfg, sgg_root, votes=True)
     owner_eff = np.where(reliable, owner, -3)  # -3: not judged
     frames = [observations[k] for k in good]
     nbrs = E.neighbours(objects, relations, next_to, ccfg)
@@ -472,18 +473,37 @@ def main():
         t = time.time()
         anon = H.clutter_clusters(mem_pts, owner, ccfg, background_code=BACKGROUND)
         hyp = {"anonymous": anon, "appeared": [], "time_s": {}}
+        solid, hyp_cfg, totals = reliable, {**ccfg, "colour_refine": ccfg["colour_refine"] and ccfg["hyp_vanish_colour"]}, counts["voxel_totals"]
+        if ccfg["hyp_memory_share"] > 0 and self_votes is not None:
+            same = self_votes["confirm"] + (0 if ccfg["hyp_vanish_colour"] else self_votes["colour"])
+            solid = solid & (same >= ccfg["hyp_memory_share"] * sum(self_votes.values()))
+        if ccfg["hyp_drop_people"] and anon:
+            import people
+            mine = np.unique(np.concatenate([h["rows"] for h in anon]))
+            rows = np.unique(np.concatenate([mine, np.arange(0, len(mem_pts), 4)]))    # the rest: named people, for the halo
+            share = people.memory_person_share(memory_frames, next(iter(observations.values()))["intrinsic"], mem_pts[rows],
+                                               cfg["detection"]["weights"],
+                                               lambda z: 2 * T.depth_sigma(z, ccfg["sigma0_m"], ccfg["sigma_k1"], ccfg["sigma_k2"]))
+            solid = solid.copy()
+            solid[rows[share >= 0.5]] = False
+            solid[mine[H.near_any(mem_pts[mine], mem_pts[rows[share >= 0.5]], ccfg["hyp_people_halo_m"])]] = False
         if anon:
             owner_a = H.anonymous_owner(len(mem_pts), owner, anon, background_code=BACKGROUND)
-            owner_a_eff = np.where(reliable, owner_a, -3)
+            owner_a_eff = np.where(solid, owner_a, -3)
             K = len(anon)
-            bg_a = E.background_groups(mem_pts, owner_a, reliable, list(range(K)), ccfg)
-            counts_a = E.gather(frames, mem_pts, mem_cols, owner_a_eff, K, bg_a, ccfg)
+            bg_a = E.background_groups(mem_pts, owner_a, solid, list(range(K)), ccfg)
+            counts_a = E.gather(frames, mem_pts, mem_cols, owner_a_eff, K, bg_a, hyp_cfg)
+            if not ccfg["hyp_vanish_colour"]:
+                totals = counts_a["voxel_totals"]
             bel_a = E.beliefs(counts_a, np.full(K, T.logit(ccfg["hyp_prior_P"])), np.zeros(K, bool),
                               {k: [] for k in range(K)}, ccfg)
-            cov_a = E.gated_coverage(counts_a, bel_a["rho"], owner_a_eff, reliable, K)
+            cov_a = E.gated_coverage(counts_a, bel_a["rho"], owner_a_eff, solid, K)
             labels_a, _ = D.chow_labels(bel_a["P"], cov_a, ccfg)
             obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
             for k, h in enumerate(anon):
+                h["judged_voxels"] = H.judged_voxels(h["rows"], counts_a["voxel_totals"], solid, ccfg["hyp_vanish_min_frames"])
+                if labels_a[k] == "absent" and h["judged_voxels"] < ccfg["hyp_absent_min_voxels"]:
+                    labels_a[k] = "deferred"
                 h.update({"P": float(bel_a["P"][k]), "coverage": float(cov_a[k]), "label": labels_a[k],
                           "frames_with_evidence": int(bel_a["frames_informative"][k]),
                           "support": H.support_of(h["centroid"], h["extent"], h["bottom_z"], obj_pts, ccfg, root_id)})
@@ -494,7 +514,7 @@ def main():
                 if h.get("label") == "absent":
                     taken[h["rows"]] = True
             obj_pts = {c: mem_pts[owner == n] for n, c in enumerate(names)}
-            vr = H.vanished_regions(mem_pts, owner, counts["voxel_totals"], reliable, ccfg, BACKGROUND, taken,
+            vr = H.vanished_regions(mem_pts, owner, totals, solid, ccfg, BACKGROUND, taken,
                                     within if ccfg["hyp_vanish_within_anonymous"] else None)
             for k, h in enumerate(vr):
                 h.update({"id": f"vanished_region_{k}", "label": "absent",
@@ -748,7 +768,7 @@ def write_hypotheses(path: Path, hyp: dict, args, summary: dict) -> None:
         kind = "vanished" if h.get("label") == "absent" else "anonymous"
         rows.append(H.to_json(h, kind, P=h.get("P"), label=h.get("label"), coverage=h.get("coverage"),
                               support=h.get("support"), voxels=int(len(h["rows"])),
-                              frames_with_evidence=h.get("frames_with_evidence")))
+                              frames_with_evidence=h.get("frames_with_evidence"), judged_voxels=h.get("judged_voxels")))
     for h in hyp.get("vanished_regions", []):
         rows.append(H.to_json(h, "vanished", P=h["P"], label="absent", support=h["support"], voxels=int(len(h["rows"])),
                               through_frames=h["through_frames"], through_share=round(h["through_share"], 3),

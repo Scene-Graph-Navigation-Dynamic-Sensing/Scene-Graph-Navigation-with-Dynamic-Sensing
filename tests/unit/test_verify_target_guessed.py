@@ -138,3 +138,31 @@ def test_the_window_has_a_real_size():
     from task_planning.second_opinion import object_window
     assert object_window((100, 100, 110, 120), 2.0, 400, (640, 360), 0.5) == (55, 60, 155, 160)      # 0.5 m at 2 m: 100 px
     assert object_window((0, 0, 300, 200), 2.0, 400, (640, 360), 0.5) == (0, 0, 300, 250)             # never less than the box
+
+
+def test_a_full_gpu_moves_the_second_model_to_the_cpu(monkeypatch):
+    from types import SimpleNamespace as NS
+    from task_planning.second_opinion import SecondOpinion
+
+    class Full(Exception):
+        pass
+    fake, loads = NS(OutOfMemoryError=Full, cuda=NS(empty_cache=lambda: None)), []
+
+    def load(self, device):
+        loads.append(device)
+        if device == "cuda" and full["load"]:
+            raise Full
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(SecondOpinion, "_load", load)
+    full = {"load": True}
+    SecondOpinion("m", ["jar"])
+    assert loads == ["cuda", "cpu"]
+    full["load"] = False
+    s, calls = SecondOpinion("m", ["jar"]), []
+
+    def judge():
+        calls.append(1)
+        if len(calls) == 1:
+            raise Full
+        return "ok"
+    assert s._or_cpu(judge) == "ok" and loads[-1] == "cpu"

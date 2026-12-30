@@ -312,10 +312,11 @@ def colored_icp(observations: dict, mem_pts: np.ndarray, mem_cols: np.ndarray):
 # ─── 4. the memory's own frames: which voxels can be judged ───
 
 def memory_stable_voxels(memory_dir: Path, mem_pts: np.ndarray, mem_cols: np.ndarray, ucfg: dict, sgg_root: str,
-                         batch: int = 48) -> np.ndarray:
+                         batch: int = 48, votes: bool = False):
     """The change test run with the memory's own frames and poses; the voxels
     they confirm are the ones a new video can be judged against. Cached in
-    <memory_dir>/projection_self_test.npz (keyed by the map size and settings)."""
+    <memory_dir>/projection_self_test.npz (keyed by the map size and settings).
+    votes=True: also the counts, {"through", "colour", "confirm"} per voxel."""
     keys = ("abs_tol_m", "rel_tol", "colour_thresh", "min_votes", "stable_confirm_share")
     # keyed by the points too: a written-back memory (scripts/memory_write_back.py) has the same frames and
     # voxel count but an object's voxels elsewhere, and its own cache file next to the first memory's
@@ -326,7 +327,7 @@ def memory_stable_voxels(memory_dir: Path, mem_pts: np.ndarray, mem_cols: np.nda
         c = np.load(cache)
         if str(c["tag"]) == tag:
             logger.info(f"[4 changes] memory self-test reused from {cache}")
-            return c["stable"]
+            return (c["stable"], {k: c[k] for k in ("through", "colour", "confirm")}) if votes else c["stable"]
     names = sorted(p.stem for p in (memory_dir / "poses").glob("*.txt"))
     K = read_K(memory_dir)
     total = {"through": 0, "colour": 0, "confirm": 0}
@@ -342,7 +343,7 @@ def memory_stable_voxels(memory_dir: Path, mem_pts: np.ndarray, mem_cols: np.nda
             logger.info(f"[4 changes] memory self-test: {min(b + batch, len(names))}/{len(names)} memory frames")
     stable = stable_voxels(total, ucfg["min_votes"], ucfg["stable_confirm_share"])
     np.savez_compressed(cache, stable=stable, tag=tag, **total)
-    return stable
+    return (stable, total) if votes else stable
 
 
 # ─── 4. pictures of the changes ───

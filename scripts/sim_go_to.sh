@@ -557,7 +557,9 @@ EOF
     local NCHK=$(( N < ${SEARCH_EXPLORE_FRAMES:-160} ? N : ${SEARCH_EXPLORE_FRAMES:-160} ))
     echo "   checking $NCHK of $N exploration frames for the \"$TARGET\""
     python scripts/verify_target.py --frames_dir "$ALLF" --target "$TARGET" --scene_graph "$SG0" --max_frames "$NCHK" \
-        --alignment "$ALIGN" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --seen_at="$SEEN_AT" --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
+        --alignment "$ALIGN" --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --seen_at="$SEEN_AT" \
+        ${GUESSED:+--guessed} ${SEARCH_REGION_PROB:+--region_prob "$SEARCH_REGION_PROB"} ${SEARCH_SECOND_MODEL:+--second_model "$SEARCH_SECOND_MODEL"} \
+        --out_json "$SHARED/$DYN_RUN/explore_verify.json" > /dev/null 2>&1 || true
     XYZ=$(python -c "import json,sys; print(' '.join(map(str, json.load(open(sys.argv[1])).get('target_xyz', []))))" \
           "$SHARED/$DYN_RUN/explore_verify.json" 2>/dev/null || true)
     # the exploration's recordings (with depth) to the change detection as well: new geometry it saw

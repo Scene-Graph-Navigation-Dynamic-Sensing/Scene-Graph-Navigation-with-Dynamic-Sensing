@@ -3,7 +3,11 @@
 room_0's gourd-shaped vase alone looks like a bird's head to both models (2026-12-30)."""
 from __future__ import annotations
 
+import logging
+
 import numpy as np
+
+logger = logging.getLogger("verify_target")
 
 
 def object_window(box, depth_m: float, fx: float, size, crop_m: float) -> tuple[int, int, int, int]:
@@ -31,15 +35,32 @@ class SecondOpinion:
     """classes: the target's name first, then the names it competes with."""
 
     def __init__(self, tag: str, classes: list[str], crop_m: float = 0.5, device: str = "cuda"):
-        import open_clip
         import torch
 
-        self.torch, self.crop_m, self.device = torch, crop_m, device
-        self.model, self.pre = open_clip.create_model_from_pretrained(tag, precision="fp16", device=device)
+        self.torch, self.tag, self.classes, self.crop_m = torch, tag, classes, crop_m
+        self._or_cpu(lambda: self._load(device))
+
+    def _or_cpu(self, step):
+        """step(), or once more on the CPU when the GPU is full (a shared server: 3 of 18 looks died so, 2026-12-30)."""
+        try:
+            return step()
+        except self.torch.OutOfMemoryError:
+            logger.warning("no GPU memory for the second model: it runs on the CPU")
+        self.model = self.text = None
+        self.torch.cuda.empty_cache()
+        self._load("cpu")
+        return step() if step.__name__ == "judge" else None
+
+    def _load(self, device: str) -> None:
+        import open_clip
+
+        self.device, self.dtype = device, self.torch.float16 if device == "cuda" else self.torch.float32
+        self.model, self.pre = open_clip.create_model_from_pretrained(
+            self.tag, precision="fp16" if device == "cuda" else "fp32", device=device)
         self.model.eval()
-        with torch.no_grad():
+        with self.torch.no_grad():
             self.text = self._unit(self.model.encode_text(
-                open_clip.get_tokenizer(tag)([f"a photo of a {c}" for c in classes]).to(device)))
+                open_clip.get_tokenizer(self.tag)([f"a photo of a {c}" for c in self.classes]).to(device)))
 
     def _unit(self, x):
         return self.torch.nn.functional.normalize(x.float(), dim=-1)
@@ -49,6 +70,9 @@ class SecondOpinion:
         from PIL import Image
 
         im = Image.fromarray(rgb)
-        with self.torch.no_grad():
-            x = self.torch.stack([self.pre(im.crop(w)) for w in windows]).to(self.device).half()
-            return (100 * self._unit(self.model.encode_image(x)) @ self.text.T).softmax(1)[:, 0].cpu().numpy()
+
+        def judge():
+            with self.torch.no_grad():
+                x = self.torch.stack([self.pre(im.crop(w)) for w in windows]).to(self.device, self.dtype)
+                return (100 * self._unit(self.model.encode_image(x)) @ self.text.T).softmax(1)[:, 0].cpu().numpy()
+        return self._or_cpu(judge)

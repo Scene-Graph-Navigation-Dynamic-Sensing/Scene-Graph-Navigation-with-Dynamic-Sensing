@@ -69,3 +69,23 @@ def test_without_the_setting_nothing_changes():
 def test_pose_offset():
     B = np.eye(4); B[:3, 3] = [0.03, 0.04, 0]
     assert pose_offset(np.random.default_rng(0).random((20, 3)), np.eye(4), B) == pytest.approx(0.05)
+
+
+def test_a_voxel_on_a_person_is_known():
+    import people
+    p = voxels()
+    o, mask = frame(), np.zeros((120, 160), bool)
+    mask[50:70, 60:80] = True       # the left half of the box
+    share = people.person_share(p, [(o["depth"], o["valid"], o["pose"], K, mask)] * 2, lambda z: 0.1 + 0 * z)
+    left = p[:, 0] < -0.005
+    assert (share[left] == 1).all() and (share[~left] == 0).all()
+    assert (people.person_share(p, [(o["depth"] - 1, o["valid"], o["pose"], K, mask)], lambda z: 0.1 + 0 * z) == 0).all()   # hidden
+
+
+def test_near_and_judged():
+    import hypotheses as H
+    p = np.array([[0, 0, 0], [0.1, 0, 0], [1, 0, 0]], float)
+    assert H.near_any(p, p[:1], 0.15).tolist() == [True, True, False]
+    assert not H.near_any(p, p[:1], 0.0).any() and not H.near_any(p, p[:0], 0.15).any()
+    tot = np.array([[0, 4, 0], [1, 1, 9], [4, 0, 0], [0, 9, 0]])
+    assert H.judged_voxels(np.arange(4), tot, np.array([True, True, True, False]), 4) == 2
