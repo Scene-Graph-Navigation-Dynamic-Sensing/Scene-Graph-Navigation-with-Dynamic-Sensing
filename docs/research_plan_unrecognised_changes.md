@@ -569,7 +569,8 @@ solution: 12.3 -> 2.5 cm (explore_9), 22.5 -> 3.3 cm (explore_7). This is an off
 | **3 x measured error (4.2-5.4 cm) + all rules** | **6** | **2** | **10/16** | **11/16** | **3** |
 
 - The simulated rows above leave the people rules out and keep the default `frame_icp`; the real rows use corrected poses and
-  `frame_icp=false`.
+  `frame_icp=false`. For the last row the episodes were run again with exactly the real visits' settings: the same 10/16, 11/16
+  and 3 false.
 - **Not every region is false.** From pictures (judged by Claude, to be checked by a person): in explore_7 one is a laptop that
   was on the floor and is gone; in explore_9 four are a blue mattress that sagged in the first half and stood up in the
   second. That leaves about 1 and 2 false or unclear. The earlier labels called these regions false, so the "before" counts
