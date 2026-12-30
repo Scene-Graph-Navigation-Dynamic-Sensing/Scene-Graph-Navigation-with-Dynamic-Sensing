@@ -106,6 +106,10 @@ DEFAULT_CFG = {
     "max_depth_m": 6.0,
     "colour_refine": True,          # a hit with a different colour is a through (§6.3 guards)
     "colour_thresh": 0.45,          # RGB distance after the exposure gain; lap_in_1 -> lap_remove_2: removed laptop median 0.66, present objects <= 0.35
+    "pose_err_m": 0.0,              # > 0: a voxel is not "seen through" when a surface of its depth and colour shows this
+                                    # close by (evidence.still_there); batch only, online/gpu_evidence.py ignores it
+    "pose_err_auto": False,         # measure pose_err_m on this visit with image features (frame_align.visit_pose_error)
+    "pose_err_colour": 0.35,        # "of its colour": present objects stay below this (see colour_thresh)
     "evidence_frame_stride": 2,     # every 2nd frame gives evidence (neighbouring frames are near duplicates)
     "reliability_mask": True,       # judge only voxels the memory's own frames confirm (projection_method's self-test)
     # §4 belief
@@ -385,6 +389,10 @@ def main():
     good = [k for k in ev_keys if fit[k] >= ccfg["min_frame_fit"]]
     icp.update({"frames_fit_median": round(float(np.median(list(fit.values()))), 3), "frames_used": len(good),
                 "frames_judged": len(ev_keys), "frames_left_out": [observations[k]["frame"] for k in ev_keys if k not in good]})
+    if ccfg["pose_err_auto"]:
+        icp["pose_error"] = frame_align.visit_pose_error([observations[k] for k in good], memory_frames, ccfg)
+        ccfg["pose_err_m"] = icp["pose_error"]["pose_err_m"]
+        logger.info(f"[2 refine] pose error of this visit: {icp['pose_error']}")
     summary["steps"]["2_refine"] = icp
     timings["refine_s"] = round(time.time() - t, 1)
     for k in (viz_keys if ccfg["viz"] != "off" else []):

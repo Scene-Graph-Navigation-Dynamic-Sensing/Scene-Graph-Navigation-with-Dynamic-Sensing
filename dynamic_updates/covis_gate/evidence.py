@@ -34,12 +34,44 @@ RELATION_WEIGHT = {"belongs": 0.9, "belong": 0.9, "inside": 0.9, "on": 0.8}
 
 # ─── §6 projection + signed residual ───
 
+def _disk(n: int = 64) -> np.ndarray:
+    """n points spread evenly over the unit disk (sunflower), nearest first."""
+    k = np.arange(1, n + 1)
+    a = k * np.pi * (3 - np.sqrt(5))
+    return np.sqrt(k / n)[:, None] * np.stack([np.sin(a), np.cos(a)], 1)
+
+
+def still_there(o: dict, r, c, z, tol, rgb, err_m: float, colour_dist: float | None) -> np.ndarray:
+    """Per voxel seen at pixel (r, c), depth z: does a pixel within err_m sideways show a surface at that depth (within
+    tol) and of the voxel's colour rgb (None in colour_dist: any colour)? Then a frame that is err_m off cannot tell
+    "gone" from "drawn beside itself". The real Go2's visits were 11 and 28 cm off after alignment, and 26 of 38 false
+    vanished regions were voxels drawn beside their object (results log, 2026-12-30)."""
+    h, w = o["depth"].shape
+    ok = o.get("mask", o["valid"])
+    px = o["intrinsic"][0, 0] * err_m / np.maximum(z, 0.1)
+    found = np.zeros(len(r), bool)
+    left = np.arange(len(r))
+    for dr, dc in _disk():
+        rr, cc = np.round(r[left] + dr * px[left]).astype(int), np.round(c[left] + dc * px[left]).astype(int)
+        inside = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
+        k, rr, cc = left[inside], rr[inside], cc[inside]
+        same = ok[rr, cc] & (np.abs(o["depth"][rr, cc] - z[k]) <= tol[k])
+        if colour_dist is not None:
+            same &= np.linalg.norm(o["rgb"][rr, cc] - rgb[k], axis=1) <= colour_dist
+        found[k[same]] = True
+        left = left[~found[left]]
+        if len(left) == 0:
+            break
+    return found
+
+
 def classify_frame(o: dict, pts: np.ndarray, cols: np.ndarray, ecfg: dict):
     """One frame: (rows of `pts` with a measurement, rows, cols, outcome).
     Invalid depth and depth discontinuities (o["valid"] is edge-free, §6.3
     guards) are discarded, not treated as measurements. A hit whose colour
     differs (after the frame's exposure gain) is a through for the stored
-    object: something else is there now."""
+    object: something else is there now. With ecfg["pose_err_m"] > 0 a through
+    whose surface still shows that close by is no measurement (still_there())."""
     from change_detection import project
 
     h, w = o["valid"].shape
@@ -49,14 +81,21 @@ def classify_frame(o: dict, pts: np.ndarray, cols: np.ndarray, ecfg: dict):
     res = o["depth"][r, c] - z
     sigma = T.depth_sigma(z, ecfg["sigma0_m"], ecfg["sigma_k1"], ecfg["sigma_k2"])
     out = T.classify_residual(res, sigma, signed=ecfg["residual"] == "signed")
+    gain = np.ones(3)
     if ecfg["colour_refine"]:
         hit = np.where(out == T.HIT)[0]
         new_rgb, mem_rgb = o["rgb"][r[hit], c[hit]], cols[ii[hit]]
-        gain = np.ones(3)
         if len(hit) >= 500:
             gain = np.clip(np.median(new_rgb, 0) / np.maximum(np.median(mem_rgb, 0), 1e-3), 0.5, 2.0)
         dist = np.linalg.norm(new_rgb - np.clip(mem_rgb * gain, 0, 1), axis=1)
         out[hit[dist > ecfg["colour_thresh"]]] = T.THROUGH
+    if ecfg.get("pose_err_m", 0) > 0:
+        thr = np.where(out == T.THROUGH)[0]
+        near = still_there(o, r[thr], c[thr], z[thr], 2 * sigma[thr], np.clip(cols[ii[thr]] * gain, 0, 1),
+                           ecfg["pose_err_m"], ecfg["pose_err_colour"] if ecfg["colour_refine"] else None)
+        keep = np.ones(len(ii), bool)
+        keep[thr[near]] = False
+        ii, r, c, out = ii[keep], r[keep], c[keep], out[keep]
     return ii, r, c, out
 
 

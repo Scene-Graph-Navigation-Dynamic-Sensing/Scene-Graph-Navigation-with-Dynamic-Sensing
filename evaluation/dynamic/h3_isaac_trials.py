@@ -344,7 +344,7 @@ def run_layouts(args) -> None:
     done = {(r["layout"], r["target"], r["cond"]) for r in map(json.loads, res_path.read_text().splitlines())} \
         if res_path.exists() else set()
     mem_sg = REPO / "outputs" / "scene_graphs" / f"{MEMORY}.pkl"
-    for k in range(args.layouts):
+    for k in range(args.first_layout, args.first_layout + args.layouts):
         name = f"{args.tag}L{k}"
         L = out / name; L.mkdir(exist_ok=True)
         log = L / "driver.log"
@@ -441,6 +441,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--layouts", type=int, default=4)
+    ap.add_argument("--first_layout", type=int, default=0, help="start at this layout number (its seed is 1000 + number)")
     ap.add_argument("--rounds", type=int, default=8, help="exploration rounds of the new visit")
     ap.add_argument("--seen_floor", type=Path, help="memory_seen_floor.py output: where targets may go")
     ap.add_argument("--places", type=int, default=5, help="places a search may try")

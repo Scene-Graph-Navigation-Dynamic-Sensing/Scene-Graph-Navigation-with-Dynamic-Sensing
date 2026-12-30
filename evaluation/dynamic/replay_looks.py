@@ -53,21 +53,28 @@ def read_depth(p: Path) -> np.ndarray:
     return np.asarray(Image.open(p), dtype=np.float32) / 1000.0
 
 
-def scan_cloud(trial: Path, voxel: float = 0.01) -> np.ndarray:
-    pts = []
-    for rec in sorted((trial / "shared").glob("explore_*_0*")):
-        K, (w, h) = intrinsics(rec)
-        poses = rows_of(rec)
-        v, u = np.mgrid[0:h:4, 0:w:4]
-        for p in sorted((rec / "depth").glob("*.png")):
-            if int(p.stem) not in poses:
-                continue
+def scan_cloud(trial: Path, voxel: float = 0.01, most: int = 450) -> np.ndarray:
+    """One point per voxel of the exploration's depth frames (at most `most` of them, spread evenly), merged as it goes."""
+    files = [(rec, p) for rec in sorted((trial / "shared").glob("explore_*_0*")) for p in sorted((rec / "depth").glob("*.png"))]
+    files = [files[i] for i in np.unique(np.linspace(0, len(files) - 1, min(most, len(files))).astype(int))]
+    info, cloud, new = {}, np.zeros((0, 3), np.float32), []
+
+    def merge(parts):
+        pts = np.concatenate(parts)
+        _, i = np.unique(np.floor(pts / voxel).astype(np.int64) @ np.array([1, 100003, 100003 ** 2]), return_index=True)
+        return pts[i]
+    for n, (rec, p) in enumerate(files):
+        if rec not in info:
+            info[rec] = (*intrinsics(rec), rows_of(rec))
+        K, (w, h), poses = info[rec]
+        if int(p.stem) in poses:
+            v, u = np.mgrid[0:h:4, 0:w:4]
             d = read_depth(p)[::4, ::4]
             ok = (d > 0.15) & (d < 5)
-            pts.append(camera_points_to_world(u[ok], v[ok], d[ok], poses[int(p.stem)], K).astype(np.float32))
-    pts = np.concatenate(pts)
-    _, i = np.unique(np.floor(pts / voxel).astype(np.int64) @ np.array([1, 100003, 100003 ** 2]), return_index=True)
-    return pts[i]
+            new.append(camera_points_to_world(u[ok], v[ok], d[ok], poses[int(p.stem)], K).astype(np.float32))
+        if new and (len(new) == 50 or n == len(files) - 1):
+            cloud, new = merge([cloud, *new]), []
+    return cloud
 
 
 def render(cloud: np.ndarray, pose, K, size) -> np.ndarray:
@@ -150,11 +157,15 @@ def work(a) -> None:
                                 "win": {t: bool(target_probs(d.embedding[None], e, logit_scale=sp["logit_scale"])[0] > 0)
                                         for t, e in names_text.items()}})
 
+    if a.dets_only:     # another layout: where every moved object stands is a region too (not all of them were detected)
+        truth = json.loads((trial / "layout.json").read_text())
+        regions = {**regions, **{f"true:{k}": [*truth["truth"][k], 0.2] for k in truth["moved"]}}
+        out["regions"] = regions
     looks = [x for x in sorted((trial / "shared").glob("search_*")) if (x / "frames").is_dir()]
     for rec in looks[i::n]:
         K, size = intrinsics(rec)
         poses = rows_of(rec)
-        fr = [f for f in sorted((rec / "frames").glob("*.jpg")) if int(f.stem) in poses]
+        fr = [f for f in sorted((rec / "frames").glob("*.jpg")) if int(f.stem) in poses and int(f.stem) % 20 == 0]
         views[str(rec)] = (K, size, {f.name: (poses[int(f.stem)], render(cloud, poses[int(f.stem)], K, size)) for f in fr})
         if (rec / "depth").is_dir():
             for p in sorted((rec / "depth").glob("*.png"))[::10]:
@@ -167,6 +178,9 @@ def work(a) -> None:
         saved = json.loads((rec / "verify.json").read_text()) if (rec / "verify.json").exists() else None
         for f in fr:
             score(np.asarray(Image.open(f).convert("RGB")), *views[str(rec)][2][f.name], K, rec.name, f.stem)
+        if a.dets_only:
+            views.pop(str(rec)); cache.clear()
+            continue
         target = saved["target"] if saved else None
         for t, (_, guess) in TARGETS.items():
             base = ["--frames_dir", str(rec / "frames"), "--target", t, "--scene_graph", a.scene_graph, "--alignment", a.alignment,
@@ -180,7 +194,7 @@ def work(a) -> None:
         views.pop(str(rec)); cache.clear()
     print(f"looks done, {time.time() - t0:.0f} s", flush=True)
 
-    ex = [(rec, p) for rec in sorted((trial / "shared").glob("explore_*_0*")) for p in sorted((rec / "depth").glob("*.png"))]
+    ex = [(rec, p) for rec in sorted((trial / "shared").glob("explore_*_0*")) for p in sorted((rec / "depth").glob("*.png"))[::a.explore_stride]]
     info = {}
     for rec, p in ex[i::n]:
         if rec not in info:
@@ -240,6 +254,15 @@ def report(a) -> None:
                 print(f"  {t:14s} {g} {'<- target ' if dist(c, t) <= 0.35 else '          '} frames {len(best):3d}  >=0.5 {int((w >= .5).sum()):3d}  "
                       f">=0.3 {int((w >= .3).sum()):3d}  >=0.1 {int((b >= .1).sum()):3d}  best {b.max():.2f}  median {np.median(b):.3f}")
 
+    sweep(a, S)
+
+
+def sweep(a, S) -> None:
+    dets, regions = [d for s in S for d in s["dets"]], S[0]["regions"]
+    truth = json.loads((Path(a.trial) / "layout.json").read_text())["truth"]
+    dist = lambda p, t: float(np.hypot(p[0] - truth[TARGETS[t][0]][0], p[1] - truth[TARGETS[t][0]][1]))
+    print(f"recordings: {len({d['src'] for d in dets if d['src'].startswith('search')})} looks, "
+          f"{len({d['src'] for d in dets if d['src'].startswith('explore')})} exploration; regions {', '.join(regions)}")
     print("\n## accepted at the right / a wrong region if the name scored at least this (2 frames of one recording, within 3 m)")
     for kind in ("search", "explore"):
         for t in TARGETS:
@@ -259,6 +282,11 @@ def report(a) -> None:
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--trial"); p.add_argument("--scene_graph"); p.add_argument("--alignment"); p.add_argument("--out", required=True)
+    p.add_argument("--dets_only", action="store_true", help="only the name scores (sweep), with the moved objects' true places as regions")
+    p.add_argument("--explore_stride", type=int, default=1, help="every n-th exploration frame with depth")
     p.add_argument("--shard", default="0/1"); p.add_argument("--report", action="store_true"); p.add_argument("--success_m", type=float, default=0.5)
     a = p.parse_args()
-    report(a) if a.report else work(a)
+    if a.report and a.dets_only:
+        sweep(a, [pickle.loads(q.read_bytes()) for q in sorted(Path(a.out).glob("shard_*.pkl"))])
+    else:
+        report(a) if a.report else work(a)

@@ -101,3 +101,40 @@ def test_a_find_away_from_the_regions_waits_until_the_last_place(run):
 def test_near_regions_radius_and_height():
     g = [(np.array([0.0, 0.0, 0.2]), 3), (np.array([0.31, 0.0, 0.2]), 2), (np.array([0.0, 0.0, 0.9]), 1)]
     assert [n for _, n in near_regions(g, [np.array([0.0, 0.0, 0.2])])] == [3]
+
+
+def test_a_lower_name_threshold_counts_at_the_regions_only(run, monkeypatch):
+    monkeypatch.setattr(vt, "target_probs", lambda emb, text, logit_scale=100.0, must_win=True:
+                        np.zeros(len(emb), np.float32) if must_win else np.full(len(emb), 0.35, np.float32))    # another name wins
+    assert run("jar", "--guessed", f"--regions={run.at}")[0] == 3
+    assert run("jar", "--guessed", f"--regions={run.at}", "--region_prob", "0.3")[0] == 0
+    assert run("jar", "--guessed", f"--regions={run.at}", "--region_prob", "0.4")[0] == 3
+    assert run("jar", "--guessed", f"--regions={run.away}", "--region_prob", "0.3")[0] == 3
+
+
+def test_the_second_model_must_agree(run, monkeypatch):
+    seen = {}
+
+    def model(p):
+        class Second:
+            def __init__(self, tag, classes, crop_m):
+                self.crop_m = crop_m
+                seen["classes"] = classes
+
+            def __call__(self, rgb, windows):
+                return np.full(len(windows), p)
+        return Second
+    args = ("jar", "--guessed", f"--regions={run.at}")
+    assert run(*args)[0] == 0
+    monkeypatch.setattr(vt, "SecondOpinion", model(0.9))
+    assert run(*args, "--second_model", "m")[0] == 0 and seen["classes"][0] == "jar"
+    monkeypatch.setattr(vt, "SecondOpinion", model(0.1))
+    rc, out = run(*args, "--second_model", "m")[:2]
+    assert rc == 3 and not out["found"] and out["second_opinion"]["refused"] == out["second_opinion"]["asked"] > 0
+    assert run(*args, "--second_model", "m", "--accept_anywhere")[0] == 3
+
+
+def test_the_window_has_a_real_size():
+    from task_planning.second_opinion import object_window
+    assert object_window((100, 100, 110, 120), 2.0, 400, (640, 360), 0.5) == (55, 60, 155, 160)      # 0.5 m at 2 m: 100 px
+    assert object_window((0, 0, 300, 200), 2.0, 400, (640, 360), 0.5) == (0, 0, 300, 250)             # never less than the box

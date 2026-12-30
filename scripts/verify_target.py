@@ -39,6 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
+from task_planning.second_opinion import SecondOpinion, box_depth, object_window
 from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize, localize_clusters,
                                          localize_views, near_regions, nearest_view, neighbour_frames, obstacle_points, search_params,
                                          target_found, target_probs, visible_nodes)
@@ -154,10 +155,21 @@ def backed_by_memory(probs, margins, dets: list, seen_at: list, K, min_prob: flo
     return probs
 
 
+def agreed(second, rgb, boxes: list, depth: np.ndarray, fx: float, wanted: list, min_prob: float) -> set:
+    """Of the detections `wanted` (indices), those the second model also calls the target (second_opinion.py). One without
+    depth has no size: it is judged by its box."""
+    if not wanted:
+        return set()
+    size = (rgb.shape[1], rgb.shape[0])
+    windows = [object_window(boxes[i][0], box_depth(depth, boxes[i]) or 1e6, fx, size, second.crop_m) for i in wanted]
+    return {i for i, p in zip(wanted, second(rgb, windows)) if p >= min_prob}
+
+
 def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
                        logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None,
-                       margins: list | None = None, own_text: np.ndarray | None = None, own: list | None = None):
+                       margins: list | None = None, own_text: np.ndarray | None = None, own: list | None = None,
+                       own_must_win: bool = True):
     """(target probability per kept crop, their (box, mask), number of detections,
     probabilities from the name alone) for one RGB frame.
     class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
@@ -182,7 +194,7 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
     emb = decoder.embed_crops([c for c, _ in kept])
     raw = np.max([target_probs(emb, t, logit_scale=logit_scale) for t in class_text], axis=0)
     if own is not None:
-        own.extend(target_probs(emb, own_text, logit_scale=logit_scale))
+        own.extend(target_probs(emb, own_text, logit_scale=logit_scale, must_win=own_must_win))
     if near is not None:        # the target's best probability in this frame, also where another name won
         near.append(max(float(target_probs(emb, t, logit_scale=logit_scale, must_win=False).max()) for t in class_text))
     probs = raw
@@ -239,6 +251,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--regions", default="",
                    help="with --guessed: places (map frame, 'x,y,z;x,y,z') where something the detector did not name "
                         "appeared, not searched yet. A find away from all of them waits (deferred_xyz)")
+    p.add_argument("--region_prob", type=float, default=None,
+                   help="with --regions: at one of them the target's name counts from this probability, even when another "
+                        "name scores higher (default: --min_prob, and it must win)")
+    p.add_argument("--second_model", default="",
+                   help="with --guessed: an open_clip model that must agree with every name match (hf-hub:apple/DFN5B-CLIP-ViT-H-14-378)")
+    p.add_argument("--second_prob", type=float, default=0.5)
+    p.add_argument("--second_crop_m", type=float, default=0.5, help="real size of the window the second model sees")
     p.add_argument("--accept_anywhere", action="store_true", help="the search's last place: no find waits")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--max_found_range", type=float, default=3.0,
@@ -312,16 +331,25 @@ def main() -> int:
 
     regions = places(args.regions) if args.guessed else []
     own_text = models[1].embed_text([target] + classes[1:] + aliases) if regions else None
-    own_hits = []
+    own_hits, region_prob = [], args.min_prob if args.region_prob is None else args.region_prob
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,
                       logit_scale=sp["logit_scale"], min_margin=sp["moved_margin" if gone else "min_margin"])
+    second = SecondOpinion(args.second_model, [target] + classes[1:], args.second_crop_m) if args.second_model and args.guessed else None
+    asked = refused = 0
     soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
         near, margins, own = [], [], [] if regions else None
         probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, margins=margins,
-                                                      own_text=own_text, own=own, **score_args)
+                                                      own_text=own_text, own=own,
+                                                      own_must_win=args.region_prob is None, **score_args)
+        if second is not None and f.name in views:
+            wanted = [i for i in range(len(boxes)) if probs[i] >= args.min_prob or (own and own[i] >= region_prob)]
+            yes = agreed(second, rgb, boxes, views[f.name][1], K[0], wanted, args.second_prob)
+            asked, refused = asked + len(wanted), refused + len(wanted) - len(yes)
+            probs = np.array([0.0 if i in wanted and i not in yes else p for i, p in enumerate(probs)], np.float32)
+            own = own and [0.0 if i in wanted and i not in yes else p for i, p in enumerate(own)]
         if seen_at and margins and f.name in views:
             probs = backed_by_memory(probs, margins, [(views[f.name][0], *on_object(views[f.name][1], b)) for b in boxes],
                                      seen_at, K, args.min_prob)
@@ -333,7 +361,7 @@ def main() -> int:
         if f.name in views:
             pose, depth = views[f.name]
             hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
-            own_hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(own or [], boxes) if p >= args.min_prob]
+            own_hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(own or [], boxes) if p >= region_prob]
             raw_hits += [(pose, *on_object(depth, b)) for p, b in zip(raw, boxes) if p >= args.min_prob]
             weak_hits += [(pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
@@ -352,6 +380,8 @@ def main() -> int:
     summary = {"target": target, "found": found, "frames": report, "classes": len(classes),
                "instance_match": memory is not None,
                "min_prob": args.min_prob, "min_frames": args.min_frames}
+    if second is not None:
+        summary["second_opinion"] = {"model": args.second_model, "asked": asked, "refused": refused}
     if loaded is not None and args.obstacles_out:
         Ti = np.linalg.inv(T)
         obs = obstacle_points(list(views.values()), K) @ Ti[:3, :3].T + Ti[:3, 3]

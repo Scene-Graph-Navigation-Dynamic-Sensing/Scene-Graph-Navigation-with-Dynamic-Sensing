@@ -18,6 +18,8 @@ DEFAULTS = {
     "frame_icp_start_m": 0.20,       # matching distance of the first pass; then a third of it, then frame_fit_distance_m
     "frame_icp_max_m": 0.40,         # a larger correction is a wrong match, not drift
     "frame_icp_max_deg": 10.0,
+    "pose_err_frames": 24,           # visit_pose_error(): evidence frames measured
+    "pose_err_unknown_m": 0.10,      # ... and its answer when fewer than 5 of them can be
 }
 
 
@@ -73,3 +75,54 @@ def align_frames(observations: dict, anchor_pts: np.ndarray, cfg: dict) -> dict:
     med = lambda k, rs: round(float(np.median([r[k] for r in rs])), 3) if rs else None
     return {"frames": len(rows), "corrected": len(used), "shift_m_median": med("shift_m", used), "deg_median": med("deg", used),
             "fit_before_median": med("fit_before", rows), "fit_after_median": med("fit_after", used)}
+
+
+def feature_pose(o: dict, memory, matcher, neighbours: int = 8, inlier_m: float = 0.05, min_inliers: int = 60):
+    """One frame's camera pose in the memory's map from image features (SuperPoint + LightGlue against the nearest memory
+    frames, lifted to 3D on both sides, RANSAC), or None: independent of the surfaces align_frames() slides on.
+    matcher: relocalize.AnchorMatcher. Returns {"pose", "points" (inliers, camera frame), "residual_m", "matches", "inliers"}."""
+    from relocalize import ransac_umeyama
+    from run_projection_update import lift, nearest_memory_frames
+
+    f, S, D = matcher.new_feature(o), [], []
+    for j in nearest_memory_frames(o["pose"], memory.poses, neighbours, 1.0):
+        kn, km = matcher.match(f, int(j))
+        if len(kn) < 20:
+            continue
+        s, vs = lift(kn, o["point"], o["valid"])
+        d, vd = lift(km, *memory.geometry(int(j)))
+        k = vs & vd & (s[:, 2] < 5) & (d[:, 2] < 5)
+        M = memory.poses[int(j)]
+        S.append(s[k]); D.append(d[k] @ M[:3, :3].T + M[:3, 3])
+    n = int(sum(map(len, S)))
+    if n < min_inliers:
+        return None
+    S, D = np.concatenate(S), np.concatenate(D)
+    T, inl, _ = ransac_umeyama(S, D, inlier_m, False)
+    if T is None or inl.sum() < max(min_inliers, 0.3 * n):
+        return None
+    T = np.asarray(T, float)
+    res = np.linalg.norm(S[inl] @ T[:3, :3].T + T[:3, 3] - D[inl], axis=1)
+    return {"pose": T, "points": S[inl], "residual_m": float(np.median(res)), "matches": n, "inliers": int(inl.sum())}
+
+
+def pose_offset(points: np.ndarray, A: np.ndarray, B: np.ndarray) -> float:
+    """Median distance between points (camera frame) placed by pose A and by pose B."""
+    return float(np.median(np.linalg.norm(points @ (A[:3, :3] - B[:3, :3]).T + A[:3, 3] - B[:3, 3], axis=1)))
+
+
+def visit_pose_error(frames: list, memory, cfg: dict) -> dict:
+    """How far this visit's frames still are from the memory after alignment: the median offset from their feature poses."""
+    from relocalize import AnchorMatcher
+
+    pick = sorted(set(np.linspace(0, len(frames) - 1, min(cfg["pose_err_frames"], len(frames))).round().astype(int))) if frames else []
+    matcher = AnchorMatcher(memory, None, None, cfg)
+    off = []
+    for i in pick:
+        fp = feature_pose(frames[i], memory, matcher)
+        if fp is not None:
+            off.append(pose_offset(fp["points"], frames[i]["pose"], fp["pose"]))
+    known = len(off) >= 5
+    return {"pose_err_m": round(float(np.median(off)), 3) if known else cfg["pose_err_unknown_m"], "measured": known,
+            "frames": len(pick), "with_feature_pose": len(off),
+            "quartiles_m": [round(float(v), 3) for v in np.percentile(off, [25, 75])] if off else None}

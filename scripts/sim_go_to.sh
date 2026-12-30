@@ -367,7 +367,8 @@ EOF
         --max_frames "$([[ $SPIN == 0 ]] && echo 16 || echo "${SEARCH_LOOK_FRAMES:-32}")" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" \
         --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" \
-        --seen_at="$SEEN_AT" --check_place="${2:-}" ${GUESSED:+--guessed} --regions="$(regions_left)" \
+        --seen_at="$SEEN_AT" --check_place="${2:-}" ${GUESSED:+--guessed} --regions="$(regions_left)" ${SEARCH_REGION_PROB:+--region_prob "$SEARCH_REGION_PROB"} \
+        ${SEARCH_SECOND_MODEL:+--second_model "$SEARCH_SECOND_MODEL"} \
         $([[ $ATTEMPT -lt $SEARCH ]] || echo --accept_anywhere) > /dev/null
     VRC=$?
     set -e

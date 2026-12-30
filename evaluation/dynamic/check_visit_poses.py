@@ -40,7 +40,8 @@ def main():
     import run_projection_update as PR
     import targeted
     from navigation.voxel_map import PersistedVoxelMap
-    from relocalize import AnchorMatcher, ransac_umeyama
+    from frame_align import feature_pose, pose_offset
+    from relocalize import AnchorMatcher
     from scene_graph.storage.serializer import load_scene_graph
     from scipy.spatial import cKDTree
 
@@ -60,32 +61,15 @@ def main():
     mem = PR.MemoryFrames(REPO / "data/processed" / memory)
     am = AnchorMatcher(mem, cKDTree(pts[::50]), owner[::50], c)
     say("loaded")
-    apply = lambda T, x: x @ T[:3, :3].T + T[:3, 3]
     rows = []
     for o in frames:
-        f, S, D = am.new_feature(o), [], []
-        for j in PR.nearest_memory_frames(o["pose"], mem.poses, a.neighbours, 1.0):
-            kn, km = am.match(f, int(j))
-            if len(kn) < 20:
-                continue
-            s, vs = PR.lift(kn, o["point"], o["valid"])
-            g, gv = mem.geometry(int(j))
-            d, vd = PR.lift(km, g, gv)
-            k = vs & vd & (s[:, 2] < 5) & (d[:, 2] < 5)
-            S.append(s[k]); D.append(apply(mem.poses[int(j)], d[k]))
-        row = {"frame": o["frame"], "matches": int(sum(map(len, S))), "inliers": 0}
+        fp = feature_pose(o, mem, am, a.neighbours, a.inlier_m, a.min_inliers)
+        row = {"frame": o["frame"]}
         rows.append(row)
-        if row["matches"] < a.min_inliers:
-            continue
-        S, D = np.concatenate(S), np.concatenate(D)
-        T, inl, _ = ransac_umeyama(S, D, a.inlier_m, False)
-        row["inliers"] = int(inl.sum())
-        if T is None or inl.sum() < max(a.min_inliers, 0.3 * len(S)):
-            continue
-        T = np.asarray(T, float)
-        off = lambda P: float(np.median(np.linalg.norm(apply(P, S[inl]) - apply(T, S[inl]), axis=1)))
-        row.update(pose=T, offset_final_m=round(off(o["pose"]), 3), offset_robot_m=round(off(np.array(o["c2b"], float)), 3),
-                   residual_m=round(float(np.median(np.linalg.norm(apply(T, S[inl]) - D[inl], axis=1))), 3))
+        if fp is not None:
+            row.update(pose=fp["pose"], matches=fp["matches"], inliers=fp["inliers"], residual_m=round(fp["residual_m"], 3),
+                       offset_final_m=round(pose_offset(fp["points"], o["pose"], fp["pose"]), 3),
+                       offset_robot_m=round(pose_offset(fp["points"], np.array(o["c2b"], float), fp["pose"]), 3))
     ok = [r for r in rows if "pose" in r]
     say(f"{len(ok)} of {len(rows)} evidence frames have a feature pose")
     q = lambda k: " / ".join(f"{100 * v:.0f}" for v in np.percentile([r[k] for r in ok], [25, 50, 75, 90]))
