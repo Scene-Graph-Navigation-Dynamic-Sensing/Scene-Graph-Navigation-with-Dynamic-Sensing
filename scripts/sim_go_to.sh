@@ -305,6 +305,24 @@ print(f'{np.asarray(Image.open(f[-1]).convert(\"L\"), dtype=float).std():.1f}' i
     echo "camera ok (pixel std $STD)"
 fi
 
+# the appeared regions not searched yet, "x,y,z;x,y,z" (REGIONS: "id x,y,z" each, from the task plan)
+regions_left() {
+    local R OUT=""
+    for R in ${REGIONS[@]+"${REGIONS[@]}"}; do
+        [[ " ${SEARCHED[*]:-} " == *" ${R%% *} "* ]] || OUT+="${OUT:+;}${R#* }"
+    done
+    echo "$OUT"
+}
+
+# whether "x,y,z" is within 0.5 m of a deferred find: each place is gone back to once
+near_deferred() {
+    local R
+    for R in ${DEFERRED[@]+"${DEFERRED[@]}"}; do
+        awk -F'[, ]' '{exit !(($1-$4)^2 + ($2-$5)^2 < 0.25)}' <<< "$1 $R" && return 0
+    done
+    return 1
+}
+
 # Record a look (turning SPIN deg, or standing SEARCH_LOOK_S s when 0) and run verify_target.py
 # on it. Sets LOOK (the recording) and VRC (0 found, 3 not found, else an error).
 look_and_verify() {
@@ -349,9 +367,14 @@ EOF
         --max_frames "$([[ $SPIN == 0 ]] && echo 16 || echo "${SEARCH_LOOK_FRAMES:-32}")" \
         --alignment "$ALIGN" --out_json "$SHARED/$LOOK/verify.json" --obstacles_out "$OBST_DIR/$LOOK.npy" \
         --target_nodes ${TARGET_NODES[@]+"${TARGET_NODES[@]}"} --searched "${SEARCHED[@]:-}" --rejected="$(IFS=';'; echo "${REJECTED[*]:-}")" \
-        --seen_at="$SEEN_AT" --check_place="${2:-}" > /dev/null
+        --seen_at="$SEEN_AT" --check_place="${2:-}" ${GUESSED:+--guessed} --regions="$(regions_left)" \
+        $([[ $ATTEMPT -lt $SEARCH ]] || echo --accept_anywhere) > /dev/null
     VRC=$?
     set -e
+    # seen, but away from the places that changed, which come first: kept for when they are done
+    local D; D=$(python -c "import json,sys; print(','.join(map(str, json.load(open(sys.argv[1])).get('deferred_xyz', []))))" "$SHARED/$LOOK/verify.json" 2> /dev/null || true)
+    [[ -z $D ]] || { echo "   \"$TARGET\" may be at map $D, but nothing appeared there: the places that changed first"
+                         near_deferred "$D" || DEFERRED+=("$D"); }
     [[ -f $OBST_DIR/$LOOK.npy ]] && OBSTACLES+=("$OBST_DIR/$LOOK.npy") && nav_args
     [[ -z $DYNAMIC ]] || { RECS+=("$SHARED/$LOOK"); PENDING+=("$SHARED/$LOOK"); }
     # depth is ~1 MB a frame and the root disk is small: keep it only when asked (files are the container's)
@@ -565,6 +588,7 @@ EOF
 
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
 REJECTED=() TRIED=() SEEN_AT="" STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
+GUESSED="" REGIONS=() DEFERRED=()    # GUESSED: none of them has its name; DEFERRED: finds away from the regions, "x,y,z"
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
@@ -572,6 +596,9 @@ GOAL_ARGS=()
 if [[ -n ${DYN_GOAL:-} ]]; then
     echo "== 1/4 goal: where the memory update saw the \"$TARGET\" ($DYN_GOAL)"
     GOAL_ARGS=(--goal_xyz $DYN_GOAL); NODE="seen:$TARGET"; NODE_CLASS=$TARGET; DYN_GOAL=""
+elif [[ ${#DEFERRED[@]} -gt 0 && ( -z $(regions_left) || $ATTEMPT -eq $SEARCH ) ]]; then
+    echo "== 1/4 goal: where the \"$TARGET\" was seen earlier (${DEFERRED[0]})"
+    GOAL_ARGS=(--goal_xyz ${DEFERRED[0]//,/ }); NODE="seen:$TARGET"; NODE_CLASS=$TARGET; DEFERRED=("${DEFERRED[@]:1}")
 elif [[ -n $GOAL_ID && $ATTEMPT -eq 1 ]]; then
     echo "== 1/4 goal: scene-graph node \"$GOAL_ID\" (no task planning)"
     GOAL=$(python - "$SG" "$GOAL_ID" <<'EOF'
@@ -591,8 +618,8 @@ EOF
 else
     echo "== 1/4 task planning: \"$CMD\""
     set +e
-    ROBOT_XY=()     # the belief-search baseline (TASK_BELIEF=1) weighs places by their distance from here
-    if [[ ${TASK_BELIEF:-0} == 1 ]]; then
+    ROBOT_XY=()     # the belief-search baseline and the appeared regions weigh places by their distance from here
+    if [[ ${TASK_BELIEF:-0} == 1 || ${TASK_HYPOTHESES:-0} == 1 ]]; then
         read -r BX BY _ <<< "$(docker exec "$CONTAINER" bash -lc "source /opt/ros/humble/setup.bash; \
           timeout 20 /usr/bin/python3 /home/ubuntu/isaac-go2-ros2/waypoint_follower.py --print_pose 2>/dev/null" | tail -1)"
         read -r MX MY _ <<< "$(python -m navigation.sim_alignment --scene_dir "$SCENE_DIR" --replica_scene "$REPLICA" \
@@ -608,9 +635,11 @@ else
         GOAL_ARGS=(--task_plan "$TP")
         NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
         NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")
+        mapfile -t REGIONS < <(python -c "import json,sys; [print(k, ','.join(map(str, c))) for k, c in json.load(open(sys.argv[1])).get('regions', {}).items()]" "$TP")
         if [[ $ATTEMPT -eq 1 ]]; then
+            GUESSED=$(python -c "import json,sys; print('1' if json.load(open(sys.argv[1])).get('target_guessed') else '')" "$TP")
             mapfile -t TARGET_NODES < <(python -c "import json,sys; [print(i) for i in json.load(open(sys.argv[1])).get('target_ids', [])]" "$TP")
-            echo "target in memory: ${TARGET_NODES[*]:-none, $NODE is only a likely place}"
+            echo "target in memory: ${TARGET_NODES[*]:-none, $NODE is only a likely place}${GUESSED:+${TARGET_NODES[*]:+ (a guess: none has that name)}}"
         fi
     elif [[ $SEARCH -gt 1 && ${#SEARCHED[@]} -gt 0 ]]; then
         # the planner had no new place (or named a searched one): cover the rest of the memory,

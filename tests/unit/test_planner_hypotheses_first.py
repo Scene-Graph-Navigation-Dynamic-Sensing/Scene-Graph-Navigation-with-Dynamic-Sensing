@@ -1,5 +1,5 @@
-"""planner.plan(hypotheses=True): an appeared region is searched before guessed furniture, but never before a place
-the memory has for the target itself."""
+"""planner.plan(hypotheses=True): the appeared regions are searched before guesses (furniture, or a node of another
+class), but never before a place the memory has for the target under its own name."""
 import json
 from types import SimpleNamespace
 
@@ -50,14 +50,46 @@ def test_a_known_target_keeps_its_own_place(sg):
                         searched=("chair_0",)).receptacle_id == "chair_1"
 
 
-def test_a_target_known_under_another_name_keeps_its_place(sg):
-    p = planner.plan(sg, "find the basket", Client("bed_0", names="handbag"), hypotheses=True)
-    assert (p.receptacle_id, p.target_ids) == ("handbag_0", ["handbag_0"])
+def test_a_guess_at_another_name_waits_for_the_regions(sg):
+    c = Client("bed_0", names="handbag")
+    p = planner.plan(sg, "find the basket", c, hypotheses=True)
+    assert (p.receptacle_id, p.target_ids, p.target_guessed) == ("appeared_1", ["handbag_0"], True)
+    assert p.regions == {"appeared_0": [5.0, 0.0, 0.1], "appeared_1": [6.0, 0.0, 0.1]}
+    p = planner.plan(sg, "find the basket", c)      # without hypotheses the guess is still the best place
+    assert (p.receptacle_id, p.target_ids, p.regions) == ("handbag_0", ["handbag_0"], {})
 
 
-def test_the_model_may_answer_a_region_itself(sg):
-    p = planner.plan(sg, "find the jar", Client("appeared_0", "appeared_0"), hypotheses=True)
-    assert (p.receptacle_id, p.target_ids) == ("appeared_0", [])
+def test_a_look_alike_the_model_matches_is_a_guess_too(sg):
+    p = planner.plan(sg, "find the ceramic jar", Client("handbag_0", "handbag_0, chair_0"), hypotheses=True)
+    assert p.receptacle_id == "appeared_1" and p.target_guessed
+
+
+def test_a_known_target_is_no_guess(sg):
+    p = planner.plan(sg, "find the chair", Client("chair_0", "chair_0, chair_1"), hypotheses=True)
+    assert (p.target_guessed, p.regions) == (False, {})
+
+
+def test_regions_go_by_the_ranking_not_by_the_model(sg):
+    c = Client("appeared_0", "appeared_0")
+    p = planner.plan(sg, "find the jar", c, hypotheses=True)
+    assert (p.receptacle_id, p.target_ids) == ("appeared_1", [])        # P 0.9 against 0.7
+    assert planner.plan(sg, "find the jar", c, hypotheses=True, robot_xy=(-1.0, 0.0)).receptacle_id == "appeared_1"
+    near = planner.plan(sg, "find the jar", c, hypotheses=True, robot_xy=(3.0, 0.0), searched=("appeared_1",))
+    assert near.receptacle_id == "appeared_0"
+
+
+@pytest.mark.parametrize("command, name", [
+    ("find the ceramic jar", "ceramic jar"), ("go to the white pot next to the flowers", "white pot"),
+    ("bring me the mug on the kitchen table", "mug"), ("find a basket", "basket")])
+def test_wanted_name(command, name):
+    assert planner.wanted_name(command) == name
+
+
+@pytest.mark.parametrize("name, cls, same", [
+    ("ceramic jar", "vase", False), ("ceramic jar", "jar", True), ("basket", "handbag", False), ("sofa", "couch", True),
+    ("flower pot", "flower", False), ("stools", "stool", True), ("tv", "television", True), ("coffee table", "table", True)])
+def test_is_called(name, cls, same):
+    assert planner.is_called(name, cls) is same
 
 
 def test_belief_baseline_ranks_places_and_keeps_known_targets(sg):

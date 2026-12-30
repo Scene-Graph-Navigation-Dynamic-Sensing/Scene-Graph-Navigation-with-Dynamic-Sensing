@@ -50,6 +50,10 @@ class TaskPlan:
     thought: str
     raw_response: str
     target_ids: list[str] = field(default_factory=list)     # nodes that are the target itself (parse_matches())
+    target_guessed: bool = False    # no target_id has the requested name (or there is none): what they look like must
+    #                                 not rule the target out (scripts/verify_target.py --guessed)
+    regions: dict = field(default_factory=dict)     # appeared regions not searched yet, {id: centroid}, when the
+    #                                                 memory has no place for the target under its own name
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -89,6 +93,32 @@ def parse_matches(response: str, node_ids, answer: str, missing=()) -> list[str]
 
 _VERB_RE = re.compile(r"^\s*(please\s+)?(go|walk|navigate|move|drive)\s+to\s+|^\s*(please\s+)?"
                       r"(find|get|fetch|bring|take|locate|look for|search for)\s+(me\s+)?", re.IGNORECASE)
+
+
+_PLACE_RE = re.compile(r"\b(next to|in front of|near|beside|by|on|in|at|under|behind|with|from|of|to|that|which|"
+                       r"where|between|above|below|inside)\b.*", re.IGNORECASE)
+# words for one thing: a memory that says "couch" does know the sofa
+_SAME_NAME = ({"sofa", "couch"}, {"tv", "television"}, {"pillow", "cushion"}, {"cup", "mug"}, {"nightstand", "bedside table"},
+              {"ottoman", "footstool"}, {"fridge", "refrigerator"}, {"rug", "carpet"})
+
+
+def wanted_name(command: str) -> str:
+    """The requested thing's own name: "go to the white pot next to the flowers" -> "white pot"."""
+    q = _VERB_RE.sub("", command.splitlines()[0].lower()).strip(" .?!")
+    q = re.sub(r"^(the|a|an|my|some|any)\s+", "", q)
+    return _PLACE_RE.sub("", q).strip() or q
+
+
+def is_called(name: str, node_class: str) -> bool:
+    """Whether a memory class is the requested name, not a guess at it: the same last word (the kind of thing:
+    "ceramic jar" is a "jar", a "flower pot" is no "flower") or a synonym of it. "basket" and "handbag" are not."""
+    def words(s):
+        return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in s.lower().split()]
+    a, b = words(name), words(node_class)
+    if not a or not b:
+        return False
+    forms = [{x[-1], " ".join(x), " ".join(x[-2:])} for x in (a, b)]
+    return a[-1] == b[-1] or any(forms[0] & g and forms[1] & g for g in _SAME_NAME)
 
 
 def one_if_detailed(command: str, ids: list[str], answer: str, classes: dict) -> list[str]:
@@ -229,9 +259,10 @@ def plan(
     by default what appeared since the last visit. All anonymous objects
     (~180 in an Infinigen living room) would make the room JSON ~14x longer;
     they are for the search ranking (hypothesis_memory.rank_candidates).
-    hypotheses_first: when the memory holds no place for the target itself (never
-    named, or known to be missing), go to the likeliest hypothesis left before
-    any guessed furniture. The LLM put them 3rd to 5th, and two of four searches
+    hypotheses_first: when the memory holds no place for the target under its own
+    name (never named, only guessed at as another class, or known to be missing), go
+    to the hypotheses left before any guess: the best by size, P and distance from
+    robot_xy (hypothesis_memory.rank_candidates). The LLM put them 3rd to 5th, and two of four searches
     that listed one ran out of time or places first (H3 layouts 0-1, 2026-12-17).
     belief: the detection-only baseline B3 (task_planning/belief_search.py): when
     the memory holds no place for the target, the next place comes from
@@ -348,8 +379,14 @@ def plan(
             receptacle_id, scores = belief_search.next_place(wanted, places, gemini_client, robot_xy)
             thought += f" [belief search: {receptacle_id} scores {scores[receptacle_id]:.2f} of {len(scores)} places]"
     left = {k: n for k, n in hyp_nodes.items() if k in valid_ids}
-    if hypotheses_first and left and receptacle_id not in left and not known:
-        first = max(sorted(left), key=lambda k: left[k]["P"])
+    # a node of another class is a guess: "basket" became handbag_0 and vase_1, "ceramic jar" vase_0, and the search
+    # went to those first and then refused the jar at its real place as unlike vase_0 (H3 layout h3bL0, 2026-12-23)
+    wanted = wanted_name(command)
+    named = [k for k in target_ids if is_called(wanted, classes[k])]
+    known = any(k in scene_graph.object_nodes for k in named)
+    if hypotheses_first and left and not known:
+        first = HM.rank_candidates(wanted, {}, left, robot_xy)[0]["id"]
+    if hypotheses_first and left and not known and receptacle_id != first:
         logger.info(f"the memory has no place for the target: {first} (P {left[first]['P']}) before {receptacle_id}")
         thought += f" [no known place for it; {first} appeared since the last visit, so look there first]"
         receptacle_id = first
@@ -371,4 +408,6 @@ def plan(
         thought=thought,
         raw_response=response,
         target_ids=target_ids,
+        target_guessed=not named,
+        regions={k: [float(v) for v in n["centroid"]] for k, n in left.items()} if not known else {},
     )

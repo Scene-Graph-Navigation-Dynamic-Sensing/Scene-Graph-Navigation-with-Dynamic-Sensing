@@ -40,7 +40,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from object_fusion._dovsg_import import ensure_dovsg_importable
 from task_planning.object_search import (candidate_classes, drop_rejected, instance_margin, localize, localize_clusters,
-                                         localize_views, nearest_view, neighbour_frames, obstacle_points, search_params,
+                                         localize_views, near_regions, nearest_view, neighbour_frames, obstacle_points, search_params,
                                          target_found, target_probs, visible_nodes)
 
 logger = logging.getLogger("verify_target")
@@ -157,7 +157,7 @@ def backed_by_memory(probs, margins, dets: list, seen_at: list, K, min_prob: flo
 def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, crop_mode: str | None,
                        memory=None, strong_margin: float | None = None, min_prob: float = 0.5,
                        logit_scale: float = 100.0, min_margin: float = 0.03, near: list | None = None,
-                       margins: list | None = None):
+                       margins: list | None = None, own_text: np.ndarray | None = None, own: list | None = None):
     """(target probability per kept crop, their (box, mask), number of detections,
     probabilities from the name alone) for one RGB frame.
     class_text: one (C, F) array per name of the target, that name first; a crop scores its best name.
@@ -169,6 +169,8 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
     +0.04..+0.08, and every crop named "vase" that was not it by -0.09 or less."""
     from semantic_decoding.novic.crop_utils import extract_crop
 
+    # own_text: the target's name first, every other name after it (its aliases too); own gets each crop's
+    # probability under it: the name alone, no look-alike test (--guessed)
     dets = detector.detect(rgb)
     if getattr(decoder, "space", None) == "yoloe":       # each detection's own YOLOE embedding
         kept = [(d.embedding, (d.bbox, d.mask)) for d in dets]
@@ -179,6 +181,8 @@ def frame_target_probs(rgb: np.ndarray, class_text: list, detector, decoder, cro
         return np.zeros(0, np.float32), [], len(dets), np.zeros(0, np.float32)
     emb = decoder.embed_crops([c for c, _ in kept])
     raw = np.max([target_probs(emb, t, logit_scale=logit_scale) for t in class_text], axis=0)
+    if own is not None:
+        own.extend(target_probs(emb, own_text, logit_scale=logit_scale))
     if near is not None:        # the target's best probability in this frame, also where another name won
         near.append(max(float(target_probs(emb, t, logit_scale=logit_scale, must_win=False).max()) for t in class_text))
     probs = raw
@@ -228,6 +232,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "that matches the remembered instance counts whatever its name scores")
     p.add_argument("--check_place", default="",
                    help="a place (map frame, 'x,y,z'): writes place_in_view, whether the camera saw it")
+    p.add_argument("--guessed", action="store_true",
+                   help="no target node has the requested name (the planner only guessed at them, or found none). At one "
+                        "of --regions the name alone then counts: the ceramic jar was refused at its real place for not "
+                        "looking like vase_0 (H3 layout h3bL0, 2026-12-23)")
+    p.add_argument("--regions", default="",
+                   help="with --guessed: places (map frame, 'x,y,z;x,y,z') where something the detector did not name "
+                        "appeared, not searched yet. A find away from all of them waits (deferred_xyz)")
+    p.add_argument("--accept_anywhere", action="store_true", help="the search's last place: no find waits")
     p.add_argument("--min_frames", type=int, default=2, help="Frames that must show the target")
     p.add_argument("--max_found_range", type=float, default=3.0,
                    help="seen only from further away than this (m): a candidate to look at from close by, not found")
@@ -298,14 +310,18 @@ def main() -> int:
         return 1
     class_text = [models[1].embed_text([name] + classes[1:]) for name in [target] + aliases]
 
+    regions = places(args.regions) if args.guessed else []
+    own_text = models[1].embed_text([target] + classes[1:] + aliases) if regions else None
+    own_hits = []
     per_frame, report, hits, raw_frames, raw_hits, weak_hits = [], [], [], [], [], []
     score_args = dict(memory=memory, strong_margin=args.strong_margin, min_prob=args.min_prob,
                       logit_scale=sp["logit_scale"], min_margin=sp["moved_margin" if gone else "min_margin"])
     soft = {}
     for f in frames:
         rgb = np.asarray(Image.open(f).convert("RGB"))
-        near, margins = [], []
-        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, margins=margins, **score_args)
+        near, margins, own = [], [], [] if regions else None
+        probs, boxes, n_det, raw = frame_target_probs(rgb, class_text, *models, near=near, margins=margins,
+                                                      own_text=own_text, own=own, **score_args)
         if seen_at and margins and f.name in views:
             probs = backed_by_memory(probs, margins, [(views[f.name][0], *on_object(views[f.name][1], b)) for b in boxes],
                                      seen_at, K, args.min_prob)
@@ -317,6 +333,7 @@ def main() -> int:
         if f.name in views:
             pose, depth = views[f.name]
             hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.min_prob]
+            own_hits += [(f.name, pose, *on_object(depth, b)) for p, b in zip(own or [], boxes) if p >= args.min_prob]
             raw_hits += [(pose, *on_object(depth, b)) for p, b in zip(raw, boxes) if p >= args.min_prob]
             weak_hits += [(pose, *on_object(depth, b)) for p, b in zip(probs, boxes) if p >= args.weak_prob]
 
@@ -349,15 +366,32 @@ def main() -> int:
         if args.check_place:    # its own point only, hidden does not count: a place not seen is not ruled out
             summary["place_in_view"] = bool(visible_nodes({"p": places(args.check_place)[0]}, list(views.values()), K, size,
                                                           near=0.0, ring_min=0))
+        # a target the memory only guesses at: at a place where something appeared its name is enough, and so is the
+        # guessed node itself (the usual test: name or alias, and its look), which was then the right guess
+        at_region = []
+        for some in (own_hits, hits) if regions else ():
+            at_region = at_region or [g for g in drop_rejected(near_regions(localize_views(some, K), regions), rejected)
+                                      if g[1] >= args.min_frames]
+            if at_region:
+                found = summary["found"] = True
+                hits = some
+                break
+        if at_region:
+            summary["found_why"] = "seen where something appeared since the last visit"
         if found:
             # min_frames frames must see the target at one place, not each a different look-alike
-            groups = localize_views(hits, K)
+            groups = at_region or localize_views(hits, K)
             kept = drop_rejected(groups, rejected)
             if groups and not kept:
                 found = summary["found"] = False
                 summary["not_found_why"] = "seen only at places already rejected from close by"
             groups = kept
-            if groups and groups[0][1] >= args.min_frames and (
+            if groups and groups[0][1] >= args.min_frames and regions and not at_region and not args.accept_anywhere:
+                # the bird figurine was "found" 5.6 m from it with its own region still to be looked at (h3bL0)
+                found = summary["found"] = False
+                summary["deferred_xyz"] = [round(float(x), 3) for x in Ti[:3, :3] @ groups[0][0] + Ti[:3, 3]]
+                summary["not_found_why"] = "seen away from every place where something appeared: those first"
+            elif groups and groups[0][1] >= args.min_frames and (
                     dist := nearest_view(groups[0][0], hits, K=K)) > args.max_found_range:
                 # the robot has to walk there anyway: look again from close by before calling it found
                 found = summary["found"] = False
@@ -379,6 +413,8 @@ def main() -> int:
                 cands += [(p, n, "name match, instance mismatch") for p, n in localize_clusters(raw_hits, K)]
             cands += [(p, n, f"weak: {n} detection(s) >= {args.weak_prob}") for p, n in localize_clusters(weak_hits, K)]
             cands += [(p, n, f"near miss: {n} neighbouring frame(s)") for p, n in localize_clusters(near_hits, K)]
+            if regions and not args.accept_anywhere:    # look again only where something appeared; no time for the rest yet
+                cands = [c for c in cands if near_regions([c[:2]], regions)]
             seen = []
             summary["candidates"] = []
             for p_sim, n, why in cands:

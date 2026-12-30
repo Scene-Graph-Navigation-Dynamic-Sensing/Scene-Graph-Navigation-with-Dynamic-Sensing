@@ -337,6 +337,14 @@ def drop_rejected(groups: list, rejected: list, radius: float = 0.5) -> list:
             if all(np.hypot(p[0] - r[0], p[1] - r[1]) >= radius for r in rejected)]
 
 
+def near_regions(groups: list, regions: list, radius: float = 0.3, dz: float = 0.5) -> list:
+    """The (point, n) groups at one of the regions (points in the same frame): within radius on the floor plane and
+    dz in height. A region is a place where geometry appeared that no detection explains
+    (task_planning/hypothesis_memory.py); its centroid is that of the part that is new, so dz is loose."""
+    return [(p, n) for p, n in groups
+            if any(np.hypot(p[0] - r[0], p[1] - r[1]) <= radius and abs(p[2] - r[2]) <= dz for r in regions)]
+
+
 def neighbour_frames(names: list, scored: dict, min_prob: float = 0.1, reach: int = 2, most: int = 4) -> list:
     """The frames to score next to near misses. names: every usable frame in order; scored: name -> the
     target's best probability there (whether or not it won). Returns the unscored frames within reach of
