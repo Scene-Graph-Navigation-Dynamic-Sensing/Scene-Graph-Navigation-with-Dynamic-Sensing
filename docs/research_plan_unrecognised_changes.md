@@ -488,3 +488,56 @@ vanished, no named object removed. Its other setups were not run.
 - Two recordings are too few to choose settings on. Next: recordings with a known unchanged and a known changed visit,
   localised in one saved map; then a joint pose graph over both visits, or vanished regions confirmed from several
   directions.
+
+### The new target check on the saved looks of h3bL0 (2026-12-30)
+
+`evaluation/dynamic/replay_looks.py`: no simulator. The trial kept every 20th RGB frame and deleted the depth of nearly every
+look, so depth is rendered from the layout's exploration scan (against the looks that kept depth: median error 8.5 cm, 54% of
+pixels within 10 cm). The old check replayed finds 26 of the 55 places written at the time, so this compares old and new on
+the same input; it does not repeat the trial. 44 looks, each scored for all three targets:
+
+| Target | old: right / wrong | new: right / wrong | new: waits (seen away from the regions) |
+|---|---:|---:|---:|
+| basket | 1 / 2 | 1 / 0 | 3 |
+| ceramic jar | 0 / 12 | 1 / 0 | 17 |
+| bird figurine | 7 / 4 | 7 / 0 | 4 |
+
+- The wrong bird figurine of 23 December, 5.6 m away, is no longer accepted.
+- The jar's own look is not refused for `vase_0` any more, but it is not accepted either: its name rarely scores 0.5.
+- Accepted at the right / a wrong region with a lower name threshold at regions only (2 frames, within 3 m):
+
+| | 0.5 | 0.4 | 0.3 | 0.2 | 0.1 |
+|---|---:|---:|---:|---:|---:|
+| ceramic jar | 1/0 | 2/0 | 7/0 | 9/0 | 11/0 |
+| bird figurine | 7/0 | 8/0 | 9/0 | 9/2 | 10/3 |
+| basket | 0/0 | 0/0 | 0/0 | 0/0 | 0/1 |
+
+  The exploration's frames (real depth) also give no wrong region at 0.3. One layout, used to pick the value: confirm on another.
+- The basket has a usable close view of its region in one look only, and no name score there; from 3.2 m it does score.
+- Planner (Qwen2.5-7B, new code): all three go to the regions first. The right one is 3rd for the basket, 2nd for the jar and
+  1st for the figurine. The known stool and chair keep their places.
+
+### What the false "vanished" regions on the real Go2 are (2026-12-30)
+
+`diagnose_real_vanish.py` (evidence recomputed, 100% of the votes equal to the stored ones) and `check_visit_poses.py` on
+explore_9 (third row above, 23 regions) and explore_7 (15). Labels, made by Claude from pictures and not yet checked by a
+person: `evaluation/dynamic/real_vanish_labels_2026-12-30.json`.
+
+| Cause | explore_9 | explore_7 | all 38 |
+|---|---:|---:|---:|
+| shifted, seen beside its object at another depth | 11 | 3 | 14 |
+| shifted along a surface, other colour there (`colour_refine`) | 2 | 10 | 12 |
+| window: unreliable depth, and shifted | 7 | 0 | 7 |
+| a person who moved | 3 | 2 | 5 |
+
+- **The visits are still misaligned.** Against poses from image features, the frames are off by a median of 11 cm (explore_9)
+  and 28 cm (explore_7) after `frame_icp`; 21 and 29 cm with the robot's own poses. ICP reports 91-95% fit all the same: it
+  probably slides along flat walls and floor (not tested).
+- **Better frame poses alone do not fix it.** On the same frames, feature poses give 7 regions against 7, and 22 against 14.
+  The reason is not known; the memory's own frames also see through many of these voxels, so its poses may be off too.
+- **Colour votes:** without them 13 regions become 5 (explore_7) and 19 become 15 (explore_9).
+- **Both rules at the measured error** (no colour votes, and no see-through when the surface is still there within 11 / 28 cm):
+  3 of the 38 keep any voxel, two of them a person's leg. This counts only the existing regions, and so wide a window also
+  hides real removals of small things. Its cost in recall is not measured.
+- A 5 cm window, as planned for B2, is too small for these visits.
+- "Thin" describes most regions but was not a cause of its own. A chair (two regions) and shoes (one) may really have moved.

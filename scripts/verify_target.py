@@ -405,6 +405,7 @@ def main() -> int:
                 summary["not_found_why"] = f"no place seen in {args.min_frames} frames: {[n for _, n in groups]}"
                 one_view = [(p, n, f"seen in {n} frame(s) only") for p, n in groups]
         if not found:
+            summary.pop("found_why", None)
             # every place the target may be, best first: name matches that failed the instance check
             # (min_frames frames), then weak detections; the search tries the first not yet rejected
             # (in room_0 a rejected look-alike hid the real vase when only one was kept)
