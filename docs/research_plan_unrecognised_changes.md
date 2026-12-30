@@ -622,9 +622,13 @@ One run per cell.
 - **Runs differ by chance.** The second model is asked only for targets the memory does not name. It was never asked for the
   stool or chair, yet the stool went from "no" to "yes" without regions and from 3.3 to 14.4 m with them. One run per cell
   cannot show small differences.
-- **The jar is hidden and ambiguous.** It stands behind white furniture: of the nearest view from each of four looks, three do
-  not show it. The moved vase is a round clay-coloured pot and fits "ceramic jar"; the second model accepts it (4 of 8 crops
+- **The jar is hidden and ambiguous.** It stands behind the arm of a white sofa: of this trial's 16 looks that pointed at it
+  from within 2.2 m, 5 show it (all searches, not only the jar's). The moved vase is a round clay-coloured pot and fits "ceramic jar"; the second model accepts it (4 of 8 crops
   passed). For the test layouts, choose targets that nothing else fits, before any run. These rows stay as they are.
 - `appeared_1` and `appeared_3` are both the figurine: a search spent two of its five places on them. Fixed after this trial
   (`same_place` in `sim_go_to.sh`), not yet run in the simulator.
 - The second model costs about 20 s per look, which counts towards the 30-minute limit.
+- **Standing where the target can be seen** (plan step A4, `NAV2_LOOK_SIGHT=1`, off by default): the goal picker only looked for
+  room to turn. Now a goal with something of the map in the way gives way to the nearest one with a free line. Checked on the
+  16 looks above: free line for 4 of the 5 that show the jar and for 4 of the 11 that do not. The map has no heights, so it
+  misses some. On this layout it changes the ring goal for the basket, not for the jar. Not yet run in the simulator.

@@ -14,6 +14,9 @@ picked on a ring around the target in Nav2's own map (MAP_YAML, sim frame):
 a free cell with clearance, about stop_distance from the target, nearest the
 robot. Nav2 then finds its own way there with the real footprint.
 
+NAV2_LOOK_SIGHT=1: a pose with something of the map between it and the target gives way to the nearest one on the
+ring with a free line to it, when there is one (the map knows no heights, so a low thing counts as in the way too).
+
     python -m navigation.nav2_goal_pose PLAN.json ALIGN.json STOP_DISTANCE [MAP_YAML]
     -> "x y yaw" in the sim frame
 """
@@ -79,11 +82,24 @@ def load_nav2_map(yaml_path):
     return img > 250, res, origin
 
 
+def sees(free, res, origin, xy, goal_xy, near_m: float = 0.35) -> bool:
+    """A free line on the map from xy to near_m short of goal_xy (the target itself, or what it leans on, is not free)."""
+    d = math.hypot(goal_xy[0] - xy[0], goal_xy[1] - xy[1])
+    if d <= near_m:
+        return True
+    t = np.arange(0.0, (d - near_m) / d, 0.5 * res / d)
+    c = ((xy[0] + t * (goal_xy[0] - xy[0]) - origin[0]) / res).astype(int)
+    r = ((xy[1] + t * (goal_xy[1] - xy[1]) - origin[1]) / res).astype(int)
+    ok = (r >= 0) & (r < free.shape[0]) & (c >= 0) & (c < free.shape[1])
+    return bool(ok.all() and free[r, c].all())
+
+
 def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, clearance: float = 0.3,
-              avoid=None, avoid_m: float = 0.8):
+              avoid=None, avoid_m: float = 0.8, sight: bool = False):
     """A free pose about stop_distance from goal_xy with clearance m to the nearest
     non-free cell, nearest robot_xy, facing the goal. None when there is none.
-    avoid: (x, y) of a goal the robot could not reach; nothing within avoid_m of it is picked."""
+    avoid: (x, y) of a goal the robot could not reach; nothing within avoid_m of it is picked.
+    sight: only poses with a free line to the goal (sees)."""
     from scipy.ndimage import distance_transform_edt
     clear = distance_transform_edt(free) * res
     best = None
@@ -96,6 +112,8 @@ def ring_pose(free, res, origin, goal_xy, robot_xy, stop_distance: float, cleara
             if not (0 <= rw < free.shape[0] and 0 <= c < free.shape[1]) or clear[rw, c] < clearance:
                 continue
             if avoid is not None and math.hypot(x - avoid[0], y - avoid[1]) < avoid_m:
+                continue
+            if sight and not sees(free, res, origin, (x, y), goal_xy):
                 continue
             d = math.hypot(x - robot_xy[0], y - robot_xy[1])
             if best is None or d < best[0]:
@@ -184,6 +202,12 @@ def main() -> int:
             print(f"goal moved {math.hypot(moved[0] - pose[0], moved[1] - pose[1]):.2f} m to {clearance} m "
                   "clearance (room to turn)", file=sys.stderr)
             pose = moved
+        if g and os.environ.get("NAV2_LOOK_SIGHT") == "1" and not sees(free, res, origin, pose, g[:2]):
+            robot = map_pose_to_sim(tuple(plan["waypoints"][0]), T)
+            ring = ring_pose(free, res, origin, g[:2], robot[:2], stop, clearance=clearance, avoid=avoid, sight=True)
+            print("something stands between the goal and the target: " + ("no place sees it" if ring is None else
+                  f"{math.hypot(ring[0] - pose[0], ring[1] - pose[1]):.2f} m further round it"), file=sys.stderr)
+            pose = ring or pose
     print(" ".join(f"{v:.4f}" for v in pose))
     return 0
 

@@ -93,3 +93,16 @@ def test_describe_commands():
     assert describe_commands([]) == "no speed command"
     assert "100% walk, 0% turn" in describe_commands([(0, 0.3, 0, 0), (1, 0.3, 0, 0)])
     assert "0% walk, 100% turn" in describe_commands([(0, 0.0, 0, 0.8)])
+
+
+def test_a_pose_that_sees_the_target():
+    from navigation.nav2_goal_pose import ring_pose, sees
+    free = np.ones((80, 80), bool)                       # 4 x 4 m, 5 cm cells; a wall at x = 1.5 up to y = 2.6
+    free[:52, 30] = False
+    o, goal = (0.0, 0.0), (2.0, 2.0)
+    assert not sees(free, 0.05, o, (0.9, 2.0), goal) and sees(free, 0.05, o, (3.0, 2.0), goal)
+    blind = ring_pose(free, 0.05, o, goal, (0.5, 2.0), 1.0)
+    clear = ring_pose(free, 0.05, o, goal, (0.5, 2.0), 1.0, sight=True)
+    assert not sees(free, 0.05, o, blind[:2], goal) and sees(free, 0.05, o, clear[:2], goal)
+    free[:, 30] = free[:, 50] = free[30, 30:51] = free[50, 30:51] = False      # walled in on every side
+    assert ring_pose(free, 0.05, o, goal, (0.5, 2.0), 1.0, sight=True) is None
