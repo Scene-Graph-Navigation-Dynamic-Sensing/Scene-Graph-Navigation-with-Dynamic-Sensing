@@ -603,3 +603,28 @@ solution: 12.3 -> 2.5 cm (explore_9), 22.5 -> 3.3 cm (explore_7). This is an off
 (looks right / wrong): bird figurine 40/13 against 33/16, jar 4/0 against 1/0. Chosen on those layouts. On the nine exploration
 recordings of h3cL1, not used to choose it: figurine 2 right, 0 wrong (old check 2 and 1); jar 0 right, 0 wrong (old 0 and 1).
 So it removes wrong finds; it does not find more there. It adds about 20 s per look, and is not tested on the Jetson.
+
+### Search trial, layout h3cL1 again, new target check (2026-12-30)
+
+Same layout, graph and exploration grid as above; `SEARCH_REGION_PROB=0.3` and `SEARCH_SECOND_MODEL` = DFN5B CLIP ViT-H.
+One run per cell.
+
+| Target | `hyp`, old check | `hyp`, new check | `named`, old | `named`, new |
+|---|---|---|---|---|
+| basket (unnamed) | no | no | no | no |
+| ceramic jar (unnamed) | wrong (vase) | wrong (vase) | wrong (book) | no, 30 min limit |
+| bird figurine (unnamed) | yes, 2.7 m | yes, 3.6 m | yes, 26.0 m | yes, 12.1 m |
+| stool | yes, 3.3 m | yes, 14.4 m | no (wrong place) | yes, 6.6 m |
+| chair (unchanged) | yes, 6.6 m | yes, 7.4 m | yes, 6.0 m | yes, 7.7 m |
+
+- **The new check does not raise the number of unnamed targets found:** 1 of 3 in every column. The aim (3 of 6, and more with
+  regions than without) is not met on this layout.
+- **Runs differ by chance.** The second model is asked only for targets the memory does not name. It was never asked for the
+  stool or chair, yet the stool went from "no" to "yes" without regions and from 3.3 to 14.4 m with them. One run per cell
+  cannot show small differences.
+- **The jar is hidden and ambiguous.** It stands behind white furniture: of the nearest view from each of four looks, three do
+  not show it. The moved vase is a round clay-coloured pot and fits "ceramic jar"; the second model accepts it (4 of 8 crops
+  passed). For the test layouts, choose targets that nothing else fits, before any run. These rows stay as they are.
+- `appeared_1` and `appeared_3` are both the figurine: a search spent two of its five places on them. Fixed after this trial
+  (`same_place` in `sim_go_to.sh`), not yet run in the simulator.
+- The second model costs about 20 s per look, which counts towards the 30-minute limit.
