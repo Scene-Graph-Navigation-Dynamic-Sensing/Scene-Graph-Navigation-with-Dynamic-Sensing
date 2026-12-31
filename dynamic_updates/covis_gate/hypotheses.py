@@ -23,6 +23,8 @@ DEFAULTS = {
     "hypotheses": False,             # on: anonymous objects, vanished and appeared hypotheses (M1-M3)
     "hyp_grid_m": 0.02,              # background voxels are grouped on this grid
     "hyp_floor_band_m": 0.04,        # cells below this height are floor
+    "hyp_floor_fit": False,          # on: that height is above the floor plane fitted to the map, not above z = 0 (on the
+                                     # robot's maps the floor lay at 5-10 cm, so none of it was removed)
     "hyp_ceiling_m": 2.2,            # cells above this height are ceiling / structure
     "hyp_plane_dist_m": 0.03,        # RANSAC inlier distance for walls
     "hyp_plane_min_area_m2": 0.6,    # a vertical plane at least this big is a wall
@@ -108,13 +110,46 @@ def _plane_area(p: np.ndarray, n: np.ndarray, grid: float) -> tuple[float, float
     return covered, float(span[0] * span[1]), float(p[:, 2].max() - p[:, 2].min() + grid)
 
 
+def height_above_floor(xyz: np.ndarray, cfg: dict, seed: int = 0) -> np.ndarray:
+    """(N,) height of each cell above the floor: the near-horizontal plane (at most 3 degrees) within 0.3 m of z = 0 with
+    the most cells, if it covers hyp_plane_min_area_m2. Otherwise, or with hyp_floor_fit off, the cell's own z."""
+    z = xyz[:, 2]
+    low = xyz[np.abs(z) < 0.3]
+    if not cfg.get("hyp_floor_fit") or len(low) < 100:
+        return z
+    grid, dist = cfg["hyp_grid_m"], cfg["hyp_split_plane_dist_m"]
+    rng = np.random.default_rng(seed)
+    some = low if len(low) <= 20000 else low[rng.choice(len(low), 20000, replace=False)]
+    best, plane = 0, None
+    for _ in range(cfg["hyp_plane_iters"]):
+        a, b, c = some[rng.choice(len(some), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        size = np.linalg.norm(n)
+        if size < 1e-6 or abs(n[2]) / size < np.cos(np.radians(3)):
+            continue
+        n = n * np.sign(n[2]) / size
+        k = int((np.abs((some - a) @ n) < dist).sum())
+        if k > best:
+            best, plane = k, (n, a)
+    if plane is None:
+        return z
+    n, a = plane
+    on = low[np.abs((low - a) @ n) < dist]
+    c = on.mean(0)
+    n = np.linalg.svd((on - c).T @ (on - c))[2][2]          # refined on every inlier
+    n = n * np.sign(n[2])
+    if len(np.unique(np.floor(on[:, :2] / grid).astype(np.int64), axis=0)) * grid * grid < cfg["hyp_plane_min_area_m2"]:
+        return z
+    return (xyz - c) @ n
+
+
 def structure_mask(cells_xyz: np.ndarray, cfg: dict, seed: int = 0, walls: list | None = None) -> np.ndarray:
     """Cells (centres, metres) that are floor, ceiling or a wall: a vertical plane that covers at least
     hyp_plane_min_area_m2, is at least hyp_wall_min_height_m tall, and fills at least hyp_wall_min_fill of its
     bounding rectangle (the front edges of a shelf's boards line up too, but fill little of theirs)."""
     grid = cfg["hyp_grid_m"]
     z = cells_xyz[:, 2]
-    struct = (z < cfg["hyp_floor_band_m"]) | (z > cfg["hyp_ceiling_m"])
+    struct = (height_above_floor(cells_xyz, cfg, seed) < cfg["hyp_floor_band_m"]) | (z > cfg["hyp_ceiling_m"])
     rng = np.random.default_rng(seed)
     min_cells = cfg["hyp_plane_min_area_m2"] / (grid * grid)
     rest = np.where(~struct)[0]
