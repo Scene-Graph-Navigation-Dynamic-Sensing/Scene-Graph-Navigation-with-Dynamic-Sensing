@@ -603,6 +603,28 @@ EOF
 TTY=$([[ -t 0 ]] && echo -it || echo -i)
 REJECTED=() TRIED=() SEEN_AT="" STOP_ARGS=() TARGET_NODES=()     # TARGET_NODES: the memory nodes that are the target itself
 GUESSED="" REGIONS=() DEFERRED=()    # GUESSED: none of them has its name; DEFERRED: finds away from the regions, "x,y,z"
+# SEARCH_REGION_VIEWS=<processed visit the appeared regions come from>: its pictures of them, compared with the target's
+# name, order the regions (planner) and name a best guess once all of them were searched without a find
+export TASK_REGION_SCORES=""
+if [[ -n ${SEARCH_REGION_VIEWS:-} && ${TASK_HYPOTHESES:-0} == 1 && -n $TARGET ]]; then
+    TASK_REGION_SCORES=$OBST_DIR/region_scores_$$.json
+    python -m task_planning.region_pictures --scene_graph "$SG" --dataset_dir "$SEARCH_REGION_VIEWS" --target "$TARGET" \
+        ${SEARCH_SECOND_MODEL:+--model "$SEARCH_SECOND_MODEL"} --out "$TASK_REGION_SCORES" || echo "no pictures of the regions: ordered without them"
+fi
+# "id x y z" of the region whose pictures look most like the target, when one does
+best_guess() {
+    [[ -s ${TASK_REGION_SCORES:-} && -n $GUESSED && $# -gt 0 ]] || return 0
+    python - "$TASK_REGION_SCORES" "$@" <<'EOF'
+import json, sys
+from task_planning.hypothesis_memory import LOOKS_LIKE
+s, at = json.load(open(sys.argv[1])), dict(r.split(" ", 1) for r in sys.argv[2:])
+k = max(at, key=lambda i: s.get(i, 0.0))
+if s.get(k, 0.0) >= LOOKS_LIKE:
+    print(k, at[k].replace(",", " "))
+EOF
+}
+ALL_REGIONS=()      # as REGIONS, from the first plan: later plans leave the searched ones out
+
 for (( ATTEMPT=1; ATTEMPT<=SEARCH; ATTEMPT++ )); do
 [[ $SEARCH -gt 1 ]] && echo "######## place $ATTEMPT/$SEARCH (searched: ${SEARCHED[*]:-none})"
 
@@ -650,6 +672,7 @@ else
         NODE=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_id'])" "$TP")
         NODE_CLASS=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['receptacle_class'])" "$TP")
         mapfile -t REGIONS < <(python -c "import json,sys; [print(k, ','.join(map(str, c))) for k, c in json.load(open(sys.argv[1])).get('regions', {}).items()]" "$TP")
+        [[ ${#ALL_REGIONS[@]} -gt 0 ]] || ALL_REGIONS=(${REGIONS[@]+"${REGIONS[@]}"})
         if [[ $ATTEMPT -eq 1 ]]; then
             GUESSED=$(python -c "import json,sys; print('1' if json.load(open(sys.argv[1])).get('target_guessed') else '')" "$TP")
             mapfile -t TARGET_NODES < <(python -c "import json,sys; [print(i) for i in json.load(open(sys.argv[1])).get('target_ids', [])]" "$TP")
@@ -764,6 +787,15 @@ SEEN=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).g
 echo "\"$TARGET\" not at $NODE; marking it and the nodes seen from there searched: ${SEEN:-none} ($SHARED/$LOOK/verify.json)"
 for n in "$NODE" $SEEN $(same_place "$NODE"); do [[ " ${SEARCHED[*]:-} " == *" $n "* ]] || SEARCHED+=("$n"); done
 [[ -z $DYNAMIC ]] || memory_update
+if [[ -z $(regions_left) && ${#DEFERRED[@]} -eq 0 && ${#ALL_REGIONS[@]} -gt 0 ]]; then
+    read -r GN GX <<< "$(best_guess "${ALL_REGIONS[@]}")" || true
+    if [[ -n ${GX:-} ]]; then
+        echo "FOUND \"$TARGET\" as a best guess at $GN (place $ATTEMPT) at map $GX; no look confirmed it, its pictures look like one"
+        GOAL_ARGS=(--goal_xyz $GX)
+        walk_to || echo "could not plan to it (exit $?); the robot stays at $NODE"
+        exit 0
+    fi
+fi
 done
 
 [[ -n $DYNAMIC ]] && explore_fallback && exit 0

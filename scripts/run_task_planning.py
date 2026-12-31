@@ -104,6 +104,10 @@ def main() -> None:
     # (<scene>_hypotheses.json next to the pkl; appeared ones, prompt rule 8) as places to go
     hyps = args.hypotheses or os.environ.get("TASK_HYPOTHESES", "") not in ("", "0")
 
+    # TASK_REGION_SCORES: task_planning/region_pictures.py's output for this target
+    scores = os.environ.get("TASK_REGION_SCORES", "")
+    scores = json.loads(Path(scores).read_text()) if scores and Path(scores).exists() else None
+
     # TASK_HYP_FIRST=0: leave their order among the places to the LLM (ablation)
     def run(c):
         for attempt in range(2):     # an answer without a parseable CALL line (a small local model): ask once more
@@ -112,7 +116,7 @@ def main() -> None:
                             with_relations=not args.names_only, searched=tuple(args.searched), hypotheses=hyps,
                             hypotheses_first=os.environ.get("TASK_HYP_FIRST", "1") != "0",
                             belief=os.environ.get("TASK_BELIEF", "0") == "1",
-                            robot_xy=tuple(args.robot_xy) if args.robot_xy else None)
+                            robot_xy=tuple(args.robot_xy) if args.robot_xy else None, region_scores=scores)
             except ValueError as e:
                 if attempt or "Every node" in str(e):
                     raise

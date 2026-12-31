@@ -243,6 +243,7 @@ def plan(
     hypotheses_first: bool = True,
     belief: bool = False,
     robot_xy: tuple[float, float] | None = None,
+    region_scores: dict[str, float] | None = None,
 ) -> TaskPlan:
     """semantic_decoding_cfg: the pipeline config's `semantic_decoding:`
     section -- its YOLOE text model ranks the objects by how much they look
@@ -264,6 +265,8 @@ def plan(
     to the hypotheses left before any guess: the best by size, P and distance from
     robot_xy (hypothesis_memory.rank_candidates). The LLM put them 3rd to 5th, and two of four searches
     that listed one ran out of time or places first (H3 layouts 0-1, 2026-12-17).
+    region_scores: how much each appeared region's pictures look like the target (task_planning/region_pictures.py);
+    the one that does goes first.
     belief: the detection-only baseline B3 (task_planning/belief_search.py): when
     the memory holds no place for the target, the next place comes from
     CMAR-search's score over likelihood and distance from robot_xy (map frame).
@@ -385,7 +388,7 @@ def plan(
     named = [k for k in target_ids if is_called(wanted, classes[k])]
     known = any(k in scene_graph.object_nodes for k in named)
     if hypotheses_first and left and not known:
-        first = HM.rank_candidates(wanted, {}, left, robot_xy)[0]["id"]
+        first = HM.first_region(wanted, left, robot_xy, region_scores)
     if hypotheses_first and left and not known and receptacle_id != first:
         logger.info(f"the memory has no place for the target: {first} (P {left[first]['P']}) before {receptacle_id}")
         thought += f" [no known place for it; {first} appeared since the last visit, so look there first]"

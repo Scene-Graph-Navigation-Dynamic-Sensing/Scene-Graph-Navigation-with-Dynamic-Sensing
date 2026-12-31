@@ -280,7 +280,7 @@ def new_visit(L: Path, name: str, moved: dict, rounds: int, min_frames: int, gpu
 
 
 def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places: int, gpu: str, log: Path,
-           timeout: float) -> dict:
+           timeout: float, views: Path | None = None) -> dict:
     (SHARED / "h3_odom.py").write_text(ODOM_LOGGER)
     odom = f"{C_SHARED}/h3_odom_{os.getpid()}.json"
     (SHARED / f"h3_odom_{os.getpid()}.json.stop").unlink(missing_ok=True)
@@ -290,7 +290,8 @@ def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places:
     rc = sh(f"bash scripts/sim_go_to.sh {json.dumps('find the ' + cls)} {MEMORY} --scene_graph {upd} --search {n_places} "
             f"--nav2 --target {json.dumps(cls)} > {slog} 2>&1", log, timeout,
             {"TASK_LLM": "ollama", **CONDS[cond], "SEARCH_FRESH": "1",
-             "CUDA_VISIBLE_DEVICES": gpu, **({"NAV2_GRID": str(grid)} if grid else {})})
+             "CUDA_VISIBLE_DEVICES": gpu, **({"NAV2_GRID": str(grid)} if grid else {}),
+             **({"SEARCH_REGION_VIEWS": str(views)} if views and cond.startswith("hyp") else {})})
     (SHARED / f"h3_odom_{os.getpid()}.json.stop").touch()
     time.sleep(4)
     try:
@@ -311,7 +312,7 @@ def search(L: Path, upd: Path, grid: Path | None, cls: str, cond: str, n_places:
     before = {d.name for d in shared.iterdir()} if shared.exists() else set()
     archive(mark, shared)
     return {"looks_xy": look_places(shared, {d.name for d in shared.iterdir()} - before), "rc": rc, "found_xyz": found_xyz, "places": places, "dist_m": dist, "time_s": round(time.time() - t0),
-            "planned": planned, "log": str(slog)}
+            "planned": planned, "log": str(slog), "best_guess": " as a best guess at " in text}
 
 
 def check_disk(out: Path) -> None:
@@ -375,7 +376,8 @@ def run_layouts(args) -> None:
             check_disk(args.out)
             for _ in range(3):                           # lost to the sim: again from a fresh one
                 reset_world(lay["moved"], log)
-                r = search(L, upd, grid, cls, cond, args.places, args.gpu, log, args.search_timeout)
+                r = search(L, upd, grid, cls, cond, args.places, args.gpu, log, args.search_timeout,
+                           REPO / "data" / "processed" / f"{name}_new" if args.region_pictures else None)
                 if r["rc"] not in LOST:
                     break
             else:
@@ -452,6 +454,7 @@ def main() -> int:
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--rejudge", action="store_true", help="with --report: score the stored finds again")
     ap.add_argument("--conds", nargs="+", default=["named", "hyp"], choices=sorted(CONDS))
+    ap.add_argument("--region_pictures", action="store_true", help="hyp conditions: order the regions by their pictures")
     ap.add_argument("--tag", default="h3b", help="names the layouts' graphs; h3 is the 2026-12-17 run's")
     ap.add_argument("--min_frames", type=int, default=120, help="frames a new visit must keep (layout 1 kept ~200)")
     ap.add_argument("--max_searches", type=int, default=0, help="smoke test: at most this many searches per layout")

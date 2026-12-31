@@ -72,6 +72,17 @@ def as_nodes(hypotheses: list[dict], min_P_present: float = 0.3) -> dict[str, di
     return out
 
 
+LOOKS_LIKE = 0.15    # a region's picture score (region_pictures.py) from which it says something about the target
+
+
+def first_region(target: str, left: dict[str, dict], robot_xy=None, scores: dict[str, float] | None = None) -> str:
+    """The appeared region to visit first: the one whose pictures look most like the target when one does (scores), else
+    the best by size, P and distance."""
+    seen = {k: (scores or {}).get(k, 0.0) for k in left}
+    best = max(seen, key=seen.get)
+    return best if seen[best] >= LOOKS_LIKE else rank_candidates(target, {}, left, robot_xy)[0]["id"]
+
+
 def vanished_places(hypotheses: list[dict], max_P: float = 0.3) -> list[dict]:
     """Places the new visit saw through, where something the memory held is now gone: [{"centroid", "size_m", "P"}]
     for each vanished hypothesis (or anonymous one judged absent) with P < max_P. rank_candidates uses them to

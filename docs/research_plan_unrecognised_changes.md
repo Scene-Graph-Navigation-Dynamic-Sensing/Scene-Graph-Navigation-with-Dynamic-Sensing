@@ -632,3 +632,40 @@ One run per cell.
   room to turn. Now a goal with something of the map in the way gives way to the nearest one with a free line. Checked on the
   16 looks above: free line for 4 of the 5 that show the jar and for 4 of the 11 that do not. The map has no heights, so it
   misses some. On this layout it changes the ring goal for the basket, not for the jar. Not yet run in the simulator.
+
+### Search trial, new layout h3eL2 (2026-12-31)
+
+Same code and settings as h3cL1's second trial; 30-minute limit per search.
+
+| Target | `hyp` | `named` |
+|---|---|---|
+| basket (unnamed) | no | no, time limit |
+| ceramic jar (unnamed) | no | no, time limit |
+| bird figurine (unnamed) | yes, 24.1 m, 5th place | no, time limit |
+| stool | no, time limit | yes, 8.0 m |
+| chair (unchanged) | yes, 8.0 m | yes, 9.4 m |
+
+- **Two layouts, unnamed targets: 2 of 6 with regions, 1 of 6 without.** Gate 1 asks for 3 of 6 and more than `named`: not met.
+- **Regions:** 4, each at an object that moved (5, 5, 28 and 33 cm away): both stools, the jar, the figurine. The basket has none.
+- The jar's and the figurine's regions were visited, but looks there did not confirm the target.
+- The stool search with regions had found the stool in its first run; that run was lost to the simulator, and the repeats
+  ran out of time.
+
+### Pictures of the regions (2026-12-31)
+
+`task_planning/region_pictures.py`: cut the new visit's own pictures around each region (no detector needed), compare them with
+the target's name (DFN5B CLIP ViT-H, against the memory's class names; mean of the 3 best of the 10 nearest clear views).
+
+| Layout | jar: its region / best other | figurine: its region / best other |
+|---|---|---|
+| h3L0 | 0.73 / - | no region / 0.01 |
+| h3L1 | no region / **0.56 (vase)** | no region / **0.995 (vase)** |
+| h3bL0 | 0.83 / 0.02 | 0.64 / 0.00 |
+| h3cL1 | no region / 0.06 | 0.99 / 0.02 |
+| h3eL2 | 0.18 / 0.00 | 0.97 / 0.05 |
+
+- **Order:** the target's own region scores highest in all 6 cases that have one (one of them has no rival). The basket never
+  scores above 0.02.
+- **Confirming:** at 0.15 the pictures are right 6 times and wrong twice (the vase in h3L1). So they only order the regions, and name
+  a "best guess" once every region was searched without a find. Best guesses are marked in the results: report them apart.
+- The limit of 0.15 was chosen on these layouts. Layouts 3 and 4 are run with the code frozen at this commit.
