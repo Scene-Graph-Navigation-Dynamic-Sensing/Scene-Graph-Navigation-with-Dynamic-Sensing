@@ -669,3 +669,48 @@ the target's name (DFN5B CLIP ViT-H, against the memory's class names; mean of t
 - **Confirming:** at 0.15 the pictures are right 6 times and wrong twice (the vase in h3L1). So they only order the regions, and name
   a "best guess" once every region was searched without a find. Best guesses are marked in the results: report them apart.
 - The limit of 0.15 was chosen on these layouts. Layouts 3 and 4 are run with the code frozen at this commit.
+
+### Change detection under pose error (E-pose, 2026-12-31)
+
+Slowly drifting pose error added to the new visit (`drift_poses.py`), 7 episodes, 16 unnamed changes, 16 in memory.
+"Corrected" = `joint_poses.py` before the update; "fitted floor" = `hyp_floor_fit=true`.
+
+| Median error added | Rules | Unnamed | In memory | False |
+|---|---|---|---|---|
+| 0 | old / new | 10 / 9-10 of 16 | 11 / 11 | 8 / 3 |
+| 1.5 cm | new | 8 | 11 | 4 |
+| 2.5 cm | old / new / new, corrected | 9 / **4** / 8 | 11 / 11 / 11 | **82** / 7 / 5 |
+| 5 cm | old / new / new, corrected | 8 / **1** / 8 | 12 / 9 / 11 | **200** / 20 / 4 |
+| 10 cm | old / new / new, corrected | 6 / **0** / 8 | 4 / 2 / 11 | **176** / 22 / 7 |
+
+- **Without correcting the poses neither rule set works:** the old one floods, the new one misses. Correction is part of the method.
+- 0 cm, new rules: 10 with the visit's own detections, 9 when they are rebuilt as in the other rows.
+- **Visible changes** (`visible_changes.py`): 5 of the 16 had neither the old place in clear view nor the object at its new place in
+  4 or more frames (all four of house_s7003, one in ep000; the house's jar shows in 2 frames). Of the 11 visible ones **8 are found**.
+  This split was made after seeing the results: always report 8 of 16 next to 8 of 11.
+- Visible and missed: decoration 42 (ep002, ep003), decoration 44 (ep003; only its new place is seen).
+
+**Two faults found on the way**
+- **Wrong matches.** house_s7003: 77 of 240 feature pairs join places that only look alike (up to 5 m), and the solver followed them.
+  Leaving out pairs far from the robot's poses fixed that but broke explore_7, where tracking really jumped by about 2.9 m over the
+  last nine frames. Now: solve from all pairs and from the believable ones, keep the solution most pairs agree with, and every
+  jump of more than 0.5 m has to win 5 pairs. Margin on explore_7 is thin (cost 378 against 395), and both numbers were chosen on
+  these visits. At 10 cm of drift a few house frames stay up to 84 cm off.
+- **Floor.** Cells under z = 0.04 m counted as floor, but the robot's maps have it at 9 cm (explore_7) and 5 cm (explore_9), so it was
+  never removed and things on it were cut up differently with each small pose change. `hyp_floor_fit` fits it (default off).
+
+**Real visits with both fixes** (labels by Claude from the pictures; a person has to check them)
+
+| Visit | Held-out pose error | Regions | Really changed | False or unclear |
+|---|---|---|---|---|
+| explore_7 | 3.0 cm | 4 | 1 (laptop) | 3 |
+| explore_9 | 2.7 cm | 5 | 3 (blue mattress) | 2 |
+
+At the limit of 3 false per visit for explore_7 (1 in the earlier best run). Both visits were used for tuning: new recordings decide.
+
+### Search with region pictures, layouts 2 and 3 (2026-12-31)
+
+- **Layout 2 again (not counted, used to build it):** jar found as a best guess (23.9 m, 4 places); basket not found.
+- **Layout 3, unfinished:** figurine found by both (14.7 m with regions, 13.8 m without); stool by both (9.7 / 11.2 m); basket and jar not
+  found without regions. Basket and jar with regions were lost to the simulator three times each and are to be repeated, as are
+  both chair searches: the NVIDIA driver was updated under the running server at 07:00 UTC and the simulator needs a reboot.
